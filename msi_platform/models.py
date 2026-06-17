@@ -44,6 +44,22 @@ class InformationUnit:
 
 
 @dataclass(frozen=True)
+class TrainingExample:
+    example_id: str
+    task: TaskSpec
+    prompt: str
+    units: list[InformationUnit]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.example_id,
+            "task": asdict(self.task),
+            "prompt": self.prompt,
+            "units": [unit.to_dict() for unit in self.units],
+        }
+
+
+@dataclass(frozen=True)
 class ExperimentResult:
     example_id: str
     task: TaskSpec
@@ -61,4 +77,3 @@ class ExperimentResult:
             "policies": dict(self.policies),
             "metrics": dict(self.metrics),
         }
-

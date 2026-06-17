@@ -1,0 +1,20 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Test and coverage artifacts
+.coverage
+htmlcov/
+.pytest_cache/
+
+# Local experiment outputs
+results/
+trained_policy.json
+*.log
+
+# Virtual environments
+.venv/
+venv/
+env/
+
