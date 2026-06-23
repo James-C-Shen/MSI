@@ -1,0 +1,10 @@
+project:
+  name: "TE-MSI"
+  seed: 42
+
+task:
+  default_utility_threshold: 0.8
+
+cloud:
+  mode: "mock"
+

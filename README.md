@@ -1,6 +1,22 @@
-# MSI Experiment Platform
+# TE-MSI Experiment Platform
 
-This repository contains a runnable prototype for Task-driven Minimum Information Exposure (MSI) in cloud-edge LLM inference.
+This repository contains a runnable prototype for True-Exposure-aware Minimum Sufficient Information (TE-MSI) in cloud-edge LLM inference.
+
+## Milestone 1 Status
+
+Milestone 1 is implemented as a rule-based end-to-end system under `te_msi/`.
+
+The complete local-first inference chain is:
+
+1. Rule Information Parser
+2. Rule Task Semantic Parser
+3. Local / Abstract / Obfuscate / Cloud transforms
+4. Rule Utility Estimator
+5. Rule Unit Exposure, Joint Exposure, Metadata Exposure, and TIE
+6. Progressive Disclosure
+7. Backward Minimality Verification
+8. Mock Cloud Inference
+9. Local Fusion and JSON output
 
 ## What It Does
 
@@ -19,6 +35,14 @@ Implemented methods:
 ```powershell
 conda run -n prism python -m msi_platform.cli examples/medical_examples.jsonl
 ```
+
+## Run TE-MSI Milestone 1 Inference
+
+```powershell
+conda run -n prism python scripts/run_inference.py --config configs/debug.yaml --prompt "Zhang San visited Beijing Union Hospital yesterday, diagnosed with HIV, CD4=123, generate treatment advice." --task-type medical_recommendation --threshold 0.8
+```
+
+The output includes structured information units, interpretable policy decisions, cloud observation, TIE breakdown, predicted utility, mock cloud output, and final fused output.
 
 Export results:
 
@@ -101,6 +125,15 @@ conda run -n prism python -m unittest discover -s tests -v
 
 ## Key Files
 
+- `te_msi/schemas.py`: TE-MSI core data structures.
+- `te_msi/parser/rule_parser.py`: rule-based Information Parser.
+- `te_msi/parser/task_semantic_parser.py`: rule-based Task Semantic Parser.
+- `te_msi/transforms/`: Local / Abstract / Obfuscate / Cloud observation construction.
+- `te_msi/exposure/`: rule-based unit exposure, joint exposure, and TIE.
+- `te_msi/utility/utility_estimator.py`: rule-based utility estimator.
+- `te_msi/policy/`: progressive disclosure, backward verifier, and policy runner.
+- `te_msi/cloud/local_mock_llm.py`: mock cloud inference and local fusion.
+- `scripts/run_inference.py`: Milestone 1 end-to-end CLI.
 - `msi_platform/parser.py`: rule-based information-unit extraction.
 - `msi_platform/selector.py`: greedy MSI selector.
 - `msi_platform/policy.py`: upload, abstract, obfuscate, and local-only policy assignment.
@@ -114,4 +147,3 @@ conda run -n prism python -m unittest discover -s tests -v
 - `msi_platform/train.py`: RL training CLI and reusable `run_training` entry point.
 - `examples/medical_examples.jsonl`: starter medical examples.
 - `examples/rl_training_examples.jsonl`: starter RL training examples with explicit information units.
-
