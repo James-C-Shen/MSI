@@ -44,13 +44,17 @@ conda run -n prism python scripts/run_inference.py --config configs/debug.yaml -
 
 The output includes structured information units, interpretable policy decisions, cloud observation, TIE breakdown, predicted utility, mock cloud output, and final fused output.
 
-Use the optional NER + local LLM Information Unit parser:
+Use the optional GLiNER + local LLM Information Unit parser:
+
+```bash
+pip install gliner
+```
 
 ```powershell
 conda run -n prism python scripts/run_inference.py --parser ner_llm --llm-model-path "/home/shenchenxi/LLaDA-8B-Instruct" --prompt "张三昨天在北京协和医院确诊HIV CD4=123，请生成治疗建议。" --task-type medical_recommendation --instruction "生成治疗建议" --threshold 0.8
 ```
 
-The parser first extracts local NER candidates and then asks the local Llama model to return formal Information Units `I_i=(x_i,c_i,r_i,d_i,u_i)`. If the LLM output is invalid, it falls back to the local rule parser.
+The parser first extracts open-category NER candidates with GLiNER, then asks the local LLM to infer the task and return formal Information Units. If GLiNER is not installed or the LLM output is invalid, it falls back to the local rule parser. The extraction-stage IU output remains the five-tuple `id, raw_content, semantic_category, privacy_risk, task_dependency`, with `privacy_risk=0.0` and `task_dependency=0.0`.
 
 Parse Information Units only:
 
@@ -58,6 +62,8 @@ Parse Information Units only:
 conda run -n thor python scripts/parse_iu.py \
   --parser ner_llm \
   --model-path /home/shenchenxi/LLaDA-8B-Instruct \
+  --gliner-model-path urchade/gliner_multi-v2.1 \
+  --gliner-threshold 0.45 \
   --prompt "张三昨天在北京协和医院确诊HIV，CD4=123，请生成治疗建议。"
 ```
 

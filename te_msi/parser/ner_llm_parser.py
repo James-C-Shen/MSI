@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from te_msi.parser.gliner_extractor import DEFAULT_GLINER_MODEL, GLiNERCandidateExtractor
 from te_msi.parser.rule_parser import RuleInformationParser
 from te_msi.parser.task_parser import RuleBasedTaskParser
 from te_msi.schemas import InformationUnit, Task
@@ -89,10 +90,18 @@ class NERLLMInformationParser:
     def __init__(
         self,
         llm_client: LLMClient | None = None,
+        candidate_extractor: GLiNERCandidateExtractor | None = None,
         fallback_parser: RuleInformationParser | None = None,
+        gliner_model_name: str = DEFAULT_GLINER_MODEL,
+        gliner_threshold: float = 0.45,
     ) -> None:
         self.llm_client = llm_client if llm_client is not None else TransformersLLMClient()
         self.fallback_parser = fallback_parser or RuleInformationParser()
+        self.candidate_extractor = candidate_extractor or GLiNERCandidateExtractor(
+            model_name=gliner_model_name,
+            threshold=gliner_threshold,
+            fallback_parser=self.fallback_parser,
+        )
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
         _, units = self.parse_with_task(prompt, task)
@@ -100,7 +109,7 @@ class NERLLMInformationParser:
 
     def parse_with_task(self, prompt: str, task: Task) -> tuple[Task, list[InformationUnit]]:
         local_task = self._infer_local_task(prompt, task)
-        candidates = self.fallback_parser.parse(prompt, local_task)
+        candidates = self.candidate_extractor.parse(prompt, local_task)
         llm_prompt = self._build_llm_prompt(prompt, local_task, candidates)
         try:
             raw = self.llm_client.generate(llm_prompt)

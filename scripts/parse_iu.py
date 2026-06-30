@@ -10,6 +10,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from te_msi import Task
+from te_msi.parser.gliner_extractor import DEFAULT_GLINER_MODEL
 from te_msi.parser.ner_llm_parser import DEFAULT_LOCAL_MODEL_PATH, NERLLMInformationParser, TransformersLLMClient
 from te_msi.parser.rule_parser import RuleInformationParser
 from te_msi.parser.task_parser import RuleBasedTaskParser
@@ -26,7 +27,9 @@ def build_parser(args):
             device_map=args.device_map,
             torch_dtype=args.torch_dtype,
             trust_remote_code=not args.no_trust_remote_code,
-        )
+        ),
+        gliner_model_name=args.gliner_model_path,
+        gliner_threshold=args.gliner_threshold,
     )
 
 
@@ -44,6 +47,8 @@ def main() -> None:
     parser.add_argument("--device-map", default="auto")
     parser.add_argument("--torch-dtype", default="auto")
     parser.add_argument("--no-trust-remote-code", action="store_true")
+    parser.add_argument("--gliner-model-path", default=DEFAULT_GLINER_MODEL)
+    parser.add_argument("--gliner-threshold", type=float, default=0.45)
     args = parser.parse_args()
 
     prompt = args.prompt if args.prompt is not None else sys.stdin.read().strip()
