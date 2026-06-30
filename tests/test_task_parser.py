@@ -32,6 +32,14 @@ class RuleBasedTaskParserTests(unittest.TestCase):
         self.assertEqual(task.task_type, "document_polishing")
         self.assertEqual(task.instruction, "润色下面这段论文摘要，使其更加学术化")
 
+    def test_infers_study_planning_task_goal(self):
+        prompt = "张三计划申请美国硕士，需要准备托福、GRE、推荐信和个人陈述，请给出申请规划。"
+
+        task = RuleBasedTaskParser().parse(prompt)
+
+        self.assertEqual(task.task_type, "study_planning")
+        self.assertEqual(task.instruction, "给出申请规划")
+
 
 if __name__ == "__main__":
     unittest.main()

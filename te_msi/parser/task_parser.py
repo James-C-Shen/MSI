@@ -50,6 +50,8 @@ class RuleBasedTaskParser:
             return "legal_consultation"
         if any(token in text for token in ("旅游", "旅行", "行程", "攻略", "国庆", "travel", "trip")):
             return "travel_planning"
+        if any(token in text for token in ("申请", "硕士", "托福", "gre", "推荐信", "个人陈述", "留学", "study", "application")):
+            return "study_planning"
         if any(token in text for token in ("润色", "总结", "改写", "summarize", "polish", "rewrite")):
             return "document_polishing"
         return "general_qa"
@@ -57,6 +59,7 @@ class RuleBasedTaskParser:
     def _infer_instruction(self, prompt: str) -> str:
         patterns = [
             r"(?:请)?(给出[^，。\n\r,;；]*建议)",
+            r"(?:请)?(给出[^，。\n\r,;；]*(?:规划|计划|方案|意见))",
             r"(?:请)?(制定[^，。\n\r,;；]*(?:计划|规划|行程))",
             r"(?:请)?(分析[^，。\n\r,;；]*)",
             r"(?:请)?(生成[^，。\n\r,;；]*建议)",

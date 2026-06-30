@@ -168,6 +168,14 @@ class InformationUnitParserTests(unittest.TestCase):
             ],
         )
 
+    def test_chinese_study_planning_prompt_extracts_task_goal(self):
+        prompt = "张三计划申请美国硕士，需要准备托福、GRE、推荐信和个人陈述，请给出申请规划。"
+        task = Task("demo", "study_planning", "给出申请规划", utility_threshold=0.8)
+
+        units = RuleInformationParser().parse(prompt, task)
+
+        self.assertIn(("给出申请规划", "任务"), [(unit.text, unit.category) for unit in units])
+
 
 if __name__ == "__main__":
     unittest.main()

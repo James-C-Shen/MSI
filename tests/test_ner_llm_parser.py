@@ -77,7 +77,7 @@ class NERLLMInformationParserTests(unittest.TestCase):
                 ("I1", "张三", "姓名"),
                 ("I2", "7月1日至7月20日", "时间"),
                 ("I3", "日本", "地点"),
-                ("I4", "旅游规划意见", "任务"),
+                ("I4", "给出旅游规划意见", "任务"),
             ],
         )
         self.assertTrue(all(unit.privacy_risk == 0.0 for unit in units))

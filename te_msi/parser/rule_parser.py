@@ -66,6 +66,7 @@ class RuleInformationParser:
             ("投资目标", re.compile(r"(稳健收益|高收益|长期增值|保值增值)")),
             ("风险约束", re.compile(r"(?:不希望|避免|控制)(本金出现大幅亏损|大幅亏损|本金亏损)")),
             ("任务", re.compile(r"(?:请)?(给出[^，。\n\r,;；]*建议)")),
+            ("任务", re.compile(r"(?:请)?(给出[^，。\n\r,;；]*(?:规划|计划|方案|意见))")),
             ("任务", re.compile(r"(?:请)?(制定[^，。\n\r,;；]*(?:计划|规划|行程))")),
             ("任务", re.compile(r"(?:请)?(生成[^，。\n\r,;；]*建议)")),
             ("任务", re.compile(r"(?:请)?(分析[^，。\n\r,;；]*)")),
@@ -119,7 +120,7 @@ class RuleInformationParser:
     def _dedupe_chinese(self, matches: list[tuple[int, int, str, str]]) -> list[tuple[int, int, str, str]]:
         result: list[tuple[int, int, str, str]] = []
         occupied: list[tuple[int, int]] = []
-        for start, end, category, text in sorted(matches, key=lambda item: (item[0], item[1] - item[0])):
+        for start, end, category, text in sorted(matches, key=lambda item: (item[0], -(item[1] - item[0]))):
             if any(not (end <= used_start or start >= used_end) for used_start, used_end in occupied):
                 continue
             result.append((start, end, category, text))

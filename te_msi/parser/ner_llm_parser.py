@@ -221,7 +221,10 @@ class NERLLMInformationParser:
             "  ]\n"
             "}\n"
             "For this extraction stage, privacy_risk and task_dependency must be 0.0.\n"
-            "Use the NER/rule candidates only as optional evidence.\n\n"
+            "Always include the user's task goal/instruction as one Information Unit, "
+            'usually with semantic_category "task goal" or "任务". Do not return only '
+            "background entities when the prompt asks for advice, planning, polishing, or analysis.\n"
+            "Use the NER/rule candidates as evidence, and add missing task-goal units when needed.\n\n"
             f"Seed task type: {task.task_type}\n"
             f"Seed instruction: {task.instruction}\n"
             f"Prompt: {prompt}\n"
