@@ -36,7 +36,7 @@ class TransformersLLMClient:
         messages = [
             {
                 "role": "system",
-                "content": "You extract Information Units and return strict JSON only.",
+                "content": "You identify task type, extract Information Units, and return strict JSON only.",
             },
             {"role": "user", "content": prompt},
         ]
@@ -76,7 +76,7 @@ class TransformersLLMClient:
     def _render_chat_prompt(self, prompt: str) -> str:
         return (
             "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n"
-            "You extract Information Units and return strict JSON only."
+            "You identify task type, extract Information Units, and return strict JSON only."
             "<|eot_id|><|start_header_id|>user<|end_header_id|>\n"
             f"{prompt}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n"
         )
@@ -94,14 +94,18 @@ class NERLLMInformationParser:
         self.fallback_parser = fallback_parser or RuleInformationParser()
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
+        _, units = self.parse_with_task(prompt, task)
+        return units
+
+    def parse_with_task(self, prompt: str, task: Task) -> tuple[Task, list[InformationUnit]]:
         candidates = self.fallback_parser.parse(prompt, task)
         llm_prompt = self._build_llm_prompt(prompt, task, candidates)
         try:
             raw = self.llm_client.generate(llm_prompt)
-            units = self._parse_llm_json(raw)
+            llm_task, units = self._parse_llm_json(raw, task)
         except Exception:
-            return candidates
-        return units or candidates
+            return task, candidates
+        return llm_task, units or candidates
 
     def _build_llm_prompt(self, prompt: str, task: Task, candidates: list[InformationUnit]) -> str:
         candidate_payload = [
@@ -115,35 +119,64 @@ class NERLLMInformationParser:
             for unit in candidates
         ]
         return (
-            "Parse the prompt into Information Units I_i=(id,x_i,c_i,r_i,d_i).\n"
-            "x_i is raw content, c_i is semantic category. For this extraction stage, "
-            "set r_i=0.0 and d_i=0.0 for every unit.\n"
-            "Use the NER candidates as evidence. Return only a JSON array.\n\n"
-            f"Task type: {task.task_type}\n"
-            f"Instruction: {task.instruction}\n"
+            "Identify the task category and parse the prompt into Information Units.\n"
+            "The task_type should be a concise snake_case category inferred from the prompt, "
+            "such as medical_recommendation, financial_advice, legal_consultation, "
+            "travel_planning, document_polishing, or general_qa. You may create a better "
+            "snake_case category when these do not fit.\n"
+            "Return strict JSON with this schema:\n"
+            "{\n"
+            '  "task": {"task_type": "...", "instruction": "..."},\n'
+            '  "information_units": [\n'
+            '    {"id": "I1", "raw_content": "...", "semantic_category": "...", '
+            '"privacy_risk": 0.0, "task_dependency": 0.0}\n'
+            "  ]\n"
+            "}\n"
+            "For this extraction stage, privacy_risk and task_dependency must be 0.0.\n"
+            "Use the NER/rule candidates only as optional evidence.\n\n"
+            f"Seed task type: {task.task_type}\n"
+            f"Seed instruction: {task.instruction}\n"
             f"Prompt: {prompt}\n"
             f"NER candidates: {json.dumps(candidate_payload, ensure_ascii=False)}"
         )
 
-    def _parse_llm_json(self, raw: str) -> list[InformationUnit]:
-        payload = json.loads(self._extract_json_array(raw))
+    def _parse_llm_json(self, raw: str, seed_task: Task) -> tuple[Task, list[InformationUnit]]:
+        payload = json.loads(self._extract_json_payload(raw))
+        if isinstance(payload, list):
+            return seed_task, self._parse_units(payload)
+
+        task_payload = payload.get("task", {})
+        parsed_task = Task(
+            task_id=seed_task.task_id,
+            task_type=task_payload.get("task_type") or seed_task.task_type,
+            instruction=task_payload.get("instruction") or seed_task.instruction,
+            domain=seed_task.domain,
+            utility_threshold=seed_task.utility_threshold,
+            metadata=dict(seed_task.metadata),
+        )
+        units_payload = payload.get("information_units", [])
+        return parsed_task, self._parse_units(units_payload)
+
+    def _parse_units(self, payload: list[dict]) -> list[InformationUnit]:
         units: list[InformationUnit] = []
         for index, item in enumerate(payload):
             unit = InformationUnit(
                 uid=item.get("id", item.get("uid", f"I{index + 1}")),
-                text=item["x_i"],
-                category=item["c_i"],
+                text=item.get("raw_content", item.get("x_i")),
+                category=item.get("semantic_category", item.get("c_i")),
                 sensitivity=0.0,
                 task_dependency=0.0,
             )
             units.append(unit)
         return units
 
-    def _extract_json_array(self, raw: str) -> str:
+    def _extract_json_payload(self, raw: str) -> str:
         stripped = raw.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
+        if (stripped.startswith("[") and stripped.endswith("]")) or (
+            stripped.startswith("{") and stripped.endswith("}")
+        ):
             return stripped
-        match = re.search(r"\[[\s\S]*\]", stripped)
+        match = re.search(r"(\{[\s\S]*\}|\[[\s\S]*\])", stripped)
         if not match:
-            raise ValueError("LLM output does not contain a JSON array")
+            raise ValueError("LLM output does not contain a JSON payload")
         return match.group(0)

@@ -20,12 +20,53 @@ class FakeLLMClient:
         """
 
 
+class FakeStructuredLLMClient:
+    def generate(self, prompt: str) -> str:
+        return """
+        {
+          "task": {
+            "task_type": "travel_planning",
+            "instruction": "给出旅游规划意见"
+          },
+          "information_units": [
+            {"id": "I1", "raw_content": "张三", "semantic_category": "姓名", "privacy_risk": 0.9, "task_dependency": 0.1},
+            {"id": "I2", "raw_content": "7月1日至7月20日", "semantic_category": "时间", "privacy_risk": 0.3, "task_dependency": 0.8},
+            {"id": "I3", "raw_content": "日本", "semantic_category": "地点", "privacy_risk": 0.4, "task_dependency": 0.9},
+            {"id": "I4", "raw_content": "旅游规划意见", "semantic_category": "任务", "privacy_risk": 0.1, "task_dependency": 1.0}
+          ]
+        }
+        """
+
+
 class BadLLMClient:
     def generate(self, prompt: str) -> str:
         return "not json"
 
 
 class NERLLMInformationParserTests(unittest.TestCase):
+    def test_llm_identifies_task_category_and_information_units_together(self):
+        seed_task = Task("demo", "general_qa", "answer the user request")
+
+        task, units = NERLLMInformationParser(llm_client=FakeStructuredLLMClient()).parse_with_task(
+            "张三将在7月1日至7月20日去日本旅游，给出旅游规划意见。",
+            seed_task,
+        )
+
+        self.assertEqual(task.task_id, "demo")
+        self.assertEqual(task.task_type, "travel_planning")
+        self.assertEqual(task.instruction, "给出旅游规划意见")
+        self.assertEqual(
+            [(unit.uid, unit.raw_content, unit.semantic_category) for unit in units],
+            [
+                ("I1", "张三", "姓名"),
+                ("I2", "7月1日至7月20日", "时间"),
+                ("I3", "日本", "地点"),
+                ("I4", "旅游规划意见", "任务"),
+            ],
+        )
+        self.assertTrue(all(unit.privacy_risk == 0.0 for unit in units))
+        self.assertTrue(all(unit.task_dependency == 0.0 for unit in units))
+
     def test_llm_refines_ner_candidates_into_formal_information_units(self):
         task = Task("demo", "medical_recommendation", "生成治疗建议")
 

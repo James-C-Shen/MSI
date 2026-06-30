@@ -55,7 +55,10 @@ def main() -> None:
         threshold=args.threshold,
     )
     iu_parser = build_parser(args)
-    units = iu_parser.parse(prompt, task)
+    if args.parser == "ner_llm":
+        task, units = iu_parser.parse_with_task(prompt, task)
+    else:
+        units = iu_parser.parse(prompt, task)
     payload = {
         "task": task.to_dict(),
         "information_units": [unit.to_dict() for unit in units],
