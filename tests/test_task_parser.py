@@ -40,6 +40,14 @@ class RuleBasedTaskParserTests(unittest.TestCase):
         self.assertEqual(task.task_type, "study_planning")
         self.assertEqual(task.instruction, "给出申请规划")
 
+    def test_infers_english_medical_diagnosis_task_goal(self):
+        prompt = "A 51-year-old woman presents the symptoms of cough, pain, nasal congestion. What is the likely diagnosis?"
+
+        task = RuleBasedTaskParser().parse(prompt)
+
+        self.assertEqual(task.task_type, "medical_diagnosis")
+        self.assertEqual(task.instruction, "What is the likely diagnosis?")
+
 
 if __name__ == "__main__":
     unittest.main()

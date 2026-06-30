@@ -9,6 +9,8 @@ class RuleInformationParser:
     """Local-first rule parser for the Milestone 1 runnable system."""
 
     patterns = [
+        ("age", re.compile(r"\b[0-9]{1,3}-year-old\b", re.IGNORECASE)),
+        ("gender", re.compile(r"\b(?:woman|man|female|male|girl|boy)\b", re.IGNORECASE)),
         ("lab_test", re.compile(r"\b(?:CD4|HbA1c|ALT|AST|CRP)\s*=\s*[0-9.]+", re.IGNORECASE)),
         ("disease", re.compile(r"\b(?:HIV|diabetes|hypertension|pneumonia|hepatitis)\b", re.IGNORECASE)),
         ("hospital", re.compile(r"\b[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)*\s+Hospital\b")),
@@ -21,6 +23,8 @@ class RuleInformationParser:
             if task.task_type == "document_polishing":
                 return self._parse_chinese_document_prompt(prompt, task)
             return self._parse_chinese_medical_prompt(prompt, task)
+        if task.task_type == "medical_diagnosis" or re.search(r"\bpresents?\s+(?:the\s+)?symptoms?\s+of\b", prompt, re.IGNORECASE):
+            return self._parse_english_medical_diagnosis_prompt(prompt, task)
 
         matches: list[tuple[int, int, str, str]] = []
         for category, pattern in self.patterns:
@@ -127,12 +131,56 @@ class RuleInformationParser:
             occupied.append((start, end))
         return result
 
+    def _parse_english_medical_diagnosis_prompt(self, prompt: str, task: Task) -> list[InformationUnit]:
+        matches: list[tuple[int, int, str, str]] = []
+
+        for category, pattern in self.patterns:
+            for match in pattern.finditer(prompt):
+                if category in {"age", "gender", "lab_test", "disease", "hospital", "time", "name"}:
+                    matches.append((match.start(), match.end(), category, match.group(0)))
+
+        symptom_match = re.search(
+            r"\bpresents?\s+(?:the\s+)?symptoms?\s+of\s+(.+?)(?:\.|\?|$)",
+            prompt,
+            re.IGNORECASE,
+        )
+        if symptom_match:
+            symptom_text = symptom_match.group(1)
+            for part in re.split(r",|\band\b", symptom_text):
+                symptom = part.strip(" .;:")
+                if not symptom:
+                    continue
+                start = prompt.find(symptom, symptom_match.start(1))
+                if start >= 0:
+                    matches.append((start, start + len(symptom), "symptom", symptom))
+
+        task_goal = self._task_goal(prompt, task)
+        if task_goal:
+            start = prompt.lower().find(task_goal.lower())
+            if start >= 0:
+                matches.append((start, start + len(task_goal), "task_goal", task_goal))
+
+        matches = self._dedupe(matches)
+        if not matches:
+            matches = [(0, len(prompt), "prompt_content", prompt)]
+
+        return [
+            InformationUnit(
+                uid=f"I{index + 1}",
+                text=text,
+                category=category,
+                start=start,
+                end=end,
+            )
+            for index, (start, end, category, text) in enumerate(sorted(matches))
+        ]
+
     def _contains_chinese(self, prompt: str) -> bool:
         return any("\u4e00" <= char <= "\u9fff" for char in prompt)
 
     def _task_goal(self, prompt: str, task: Task) -> str | None:
         lower = prompt.lower()
-        for phrase in ("generate treatment advice", "treatment advice", "summarize", "polish"):
+        for phrase in ("what is the likely diagnosis?", "what is the diagnosis?", "generate treatment advice", "treatment advice", "summarize", "polish"):
             if phrase in lower:
                 return prompt[lower.index(phrase) : lower.index(phrase) + len(phrase)]
         return task.instruction if task.instruction and task.instruction.lower() in lower else None
@@ -140,7 +188,17 @@ class RuleInformationParser:
     def _dedupe(self, matches: list[tuple[int, int, str, str]]) -> list[tuple[int, int, str, str]]:
         result: list[tuple[int, int, str, str]] = []
         occupied: list[tuple[int, int]] = []
-        priority = {"lab_test": 0, "disease": 1, "hospital": 2, "name": 3, "time": 4, "task_goal": 5}
+        priority = {
+            "age": 0,
+            "gender": 1,
+            "symptom": 2,
+            "lab_test": 3,
+            "disease": 4,
+            "hospital": 5,
+            "name": 6,
+            "time": 7,
+            "task_goal": 8,
+        }
         for start, end, category, text in sorted(matches, key=lambda item: (priority.get(item[2], 99), item[0])):
             if any(not (end <= used_start or start >= used_end) for used_start, used_end in occupied):
                 continue

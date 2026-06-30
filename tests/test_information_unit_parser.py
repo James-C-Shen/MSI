@@ -176,6 +176,24 @@ class InformationUnitParserTests(unittest.TestCase):
 
         self.assertIn(("给出申请规划", "任务"), [(unit.text, unit.category) for unit in units])
 
+    def test_english_medical_diagnosis_prompt_extracts_structured_candidates(self):
+        prompt = "A 51-year-old woman presents the symptoms of cough, pain, nasal congestion. What is the likely diagnosis?"
+        task = Task("demo", "medical_diagnosis", "What is the likely diagnosis?", utility_threshold=0.8)
+
+        units = RuleInformationParser().parse(prompt, task)
+
+        self.assertEqual(
+            [(unit.text, unit.category) for unit in units],
+            [
+                ("51-year-old", "age"),
+                ("woman", "gender"),
+                ("cough", "symptom"),
+                ("pain", "symptom"),
+                ("nasal congestion", "symptom"),
+                ("What is the likely diagnosis?", "task_goal"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

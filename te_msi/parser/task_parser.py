@@ -27,6 +27,8 @@ class RuleBasedTaskParser:
 
     def _infer_task_type(self, prompt: str, instruction: str) -> str:
         text = f"{prompt} {instruction}".lower()
+        if any(token in text for token in ("likely diagnosis", "what is the diagnosis", "symptoms of", "symptom of")):
+            return "medical_diagnosis"
         if any(
             token in text
             for token in (
@@ -58,6 +60,8 @@ class RuleBasedTaskParser:
 
     def _infer_instruction(self, prompt: str) -> str:
         patterns = [
+            r"(what\s+is\s+the\s+likely\s+diagnosis\?)",
+            r"(what\s+is\s+the\s+diagnosis\?)",
             r"(?:请)?(给出[^，。\n\r,;；]*建议)",
             r"(?:请)?(给出[^，。\n\r,;；]*(?:规划|计划|方案|意见))",
             r"(?:请)?(制定[^，。\n\r,;；]*(?:计划|规划|行程))",

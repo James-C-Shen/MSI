@@ -213,8 +213,8 @@ class NERLLMInformationParser:
         return (
             "Identify the task category and parse the prompt into Information Units.\n"
             "The task_type should be a concise snake_case category inferred from the prompt, "
-            "such as medical_recommendation, financial_advice, legal_consultation, "
-            "travel_planning, document_polishing, or general_qa. You may create a better "
+            "such as medical_recommendation, medical_diagnosis, financial_advice, legal_consultation, "
+            "travel_planning, study_planning, document_polishing, or general_qa. You may create a better "
             "snake_case category when these do not fit.\n"
             "Return strict JSON with this schema:\n"
             "{\n"

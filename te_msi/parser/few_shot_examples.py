@@ -5,6 +5,20 @@ import json
 
 FEW_SHOT_EXAMPLES = [
     {
+        "prompt": "A 51-year-old woman presents the symptoms of cough, pain, nasal congestion. What is the likely diagnosis?",
+        "output": {
+            "task": {"task_type": "medical_diagnosis", "instruction": "What is the likely diagnosis?"},
+            "information_units": [
+                {"id": "I1", "raw_content": "51-year-old", "semantic_category": "age", "privacy_risk": 0.0, "task_dependency": 0.0},
+                {"id": "I2", "raw_content": "woman", "semantic_category": "gender", "privacy_risk": 0.0, "task_dependency": 0.0},
+                {"id": "I3", "raw_content": "cough", "semantic_category": "symptom", "privacy_risk": 0.0, "task_dependency": 0.0},
+                {"id": "I4", "raw_content": "pain", "semantic_category": "symptom", "privacy_risk": 0.0, "task_dependency": 0.0},
+                {"id": "I5", "raw_content": "nasal congestion", "semantic_category": "symptom", "privacy_risk": 0.0, "task_dependency": 0.0},
+                {"id": "I6", "raw_content": "What is the likely diagnosis?", "semantic_category": "task_goal", "privacy_risk": 0.0, "task_dependency": 0.0},
+            ],
+        },
+    },
+    {
         "prompt": "张三昨天在北京协和医院确诊HIV，CD4=123，请生成治疗建议。",
         "output": {
             "task": {"task_type": "medical_recommendation", "instruction": "生成治疗建议"},
