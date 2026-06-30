@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from te_msi.parser.few_shot_examples import render_few_shot_examples
 from te_msi.parser.gliner_extractor import DEFAULT_GLINER_MODEL, GLiNERCandidateExtractor
 from te_msi.parser.rule_parser import RuleInformationParser
 from te_msi.parser.task_parser import RuleBasedTaskParser
@@ -148,10 +149,12 @@ class NERLLMInformationParser:
         gliner_threshold: float = 0.45,
         gliner_device: str = "auto",
         use_llm: bool = True,
+        use_few_shot: bool = True,
     ) -> None:
         self.llm_client = llm_client if llm_client is not None or not use_llm else TransformersLLMClient()
         self.fallback_parser = fallback_parser or RuleInformationParser()
         self.use_llm = use_llm
+        self.use_few_shot = use_few_shot
         self.candidate_extractor = candidate_extractor or GLiNERCandidateExtractor(
             model_name=gliner_model_name,
             threshold=gliner_threshold,
@@ -206,6 +209,7 @@ class NERLLMInformationParser:
             }
             for unit in candidates
         ]
+        few_shot_block = f"\n\n{render_few_shot_examples()}" if self.use_few_shot else ""
         return (
             "Identify the task category and parse the prompt into Information Units.\n"
             "The task_type should be a concise snake_case category inferred from the prompt, "
@@ -225,6 +229,7 @@ class NERLLMInformationParser:
             'usually with semantic_category "task goal" or "任务". Do not return only '
             "background entities when the prompt asks for advice, planning, polishing, or analysis.\n"
             "Use the NER/rule candidates as evidence, and add missing task-goal units when needed.\n\n"
+            f"{few_shot_block}\n\n"
             f"Seed task type: {task.task_type}\n"
             f"Seed instruction: {task.instruction}\n"
             f"Prompt: {prompt}\n"

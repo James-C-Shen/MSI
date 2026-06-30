@@ -37,6 +37,7 @@ def build_parser(args):
         gliner_threshold=args.gliner_threshold,
         gliner_device=args.gliner_device,
         use_llm=not args.skip_llm,
+        use_few_shot=not args.no_few_shot,
     )
 
 
@@ -100,6 +101,7 @@ def main() -> None:
     parser.add_argument("--gliner-threshold", type=float, default=0.45)
     parser.add_argument("--gliner-device", default="auto")
     parser.add_argument("--skip-llm", action="store_true", help="Use GLiNER/rule candidates only without loading the local LLM.")
+    parser.add_argument("--no-few-shot", action="store_true", help="Disable few-shot examples in the LLM IU parsing prompt.")
     parser.add_argument("--interactive", action="store_true", help="Keep models loaded and parse prompts from stdin until exit.")
     args = parser.parse_args()
 

@@ -60,6 +60,32 @@ class PartialMedicalLLMClient:
 
 
 class NERLLMInformationParserTests(unittest.TestCase):
+    def test_llm_prompt_includes_few_shot_examples_by_default(self):
+        parser = NERLLMInformationParser(llm_client=FakeStructuredLLMClient())
+        task = Task("demo", "study_planning", "给出申请规划")
+
+        prompt = parser._build_llm_prompt(
+            "张三计划申请美国硕士，需要准备托福、GRE、推荐信和个人陈述，请给出申请规划。",
+            task,
+            [],
+        )
+
+        self.assertIn("Few-shot examples", prompt)
+        self.assertIn("study_planning", prompt)
+        self.assertIn("给出申请规划", prompt)
+
+    def test_llm_prompt_can_disable_few_shot_examples(self):
+        parser = NERLLMInformationParser(llm_client=FakeStructuredLLMClient(), use_few_shot=False)
+        task = Task("demo", "study_planning", "给出申请规划")
+
+        prompt = parser._build_llm_prompt(
+            "张三计划申请美国硕士，需要准备托福、GRE、推荐信和个人陈述，请给出申请规划。",
+            task,
+            [],
+        )
+
+        self.assertNotIn("Few-shot examples", prompt)
+
     def test_llm_identifies_task_category_and_information_units_together(self):
         seed_task = Task("demo", "general_qa", "answer the user request")
 
