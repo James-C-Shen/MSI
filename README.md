@@ -67,6 +67,16 @@ conda run -n thor python scripts/parse_iu.py \
   --prompt "张三昨天在北京协和医院确诊HIV，CD4=123，请生成治疗建议。"
 ```
 
+For faster candidate-layer debugging, skip the local LLM and run GLiNER/rule extraction only:
+
+```bash
+conda run -n thor python scripts/parse_iu.py \
+  --parser ner_llm \
+  --skip-llm \
+  --gliner-model-path /home/shenchenxi/models/gliner_multi-v2.1 \
+  --prompt "赵女士有50万元闲置资金，希望在未来3年内获得稳健收益，但不希望本金出现大幅亏损，请给出投资配置建议。"
+```
+
 `parse_iu.py` first infers the task from the prompt, then extracts Information Units. Its output is:
 
 ```json

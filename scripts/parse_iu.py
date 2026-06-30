@@ -19,17 +19,21 @@ from te_msi.parser.task_parser import RuleBasedTaskParser
 def build_parser(args):
     if args.parser == "rule":
         return RuleInformationParser()
-    return NERLLMInformationParser(
-        llm_client=TransformersLLMClient(
+    llm_client = None
+    if not args.skip_llm:
+        llm_client = TransformersLLMClient(
             model_path=args.model_path,
             max_new_tokens=args.max_new_tokens,
             temperature=args.temperature,
             device_map=args.device_map,
             torch_dtype=args.torch_dtype,
             trust_remote_code=not args.no_trust_remote_code,
-        ),
+        )
+    return NERLLMInformationParser(
+        llm_client=llm_client,
         gliner_model_name=args.gliner_model_path,
         gliner_threshold=args.gliner_threshold,
+        use_llm=not args.skip_llm,
     )
 
 
@@ -49,6 +53,7 @@ def main() -> None:
     parser.add_argument("--no-trust-remote-code", action="store_true")
     parser.add_argument("--gliner-model-path", default=DEFAULT_GLINER_MODEL)
     parser.add_argument("--gliner-threshold", type=float, default=0.45)
+    parser.add_argument("--skip-llm", action="store_true", help="Use GLiNER/rule candidates only without loading the local LLM.")
     args = parser.parse_args()
 
     prompt = args.prompt if args.prompt is not None else sys.stdin.read().strip()

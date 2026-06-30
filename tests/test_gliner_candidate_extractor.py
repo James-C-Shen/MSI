@@ -14,6 +14,13 @@ class FakeGLiNERModel:
         ]
 
 
+class BadChineseGLiNERModel:
+    def predict_entities(self, text, labels, threshold=0.5):
+        return [
+            {"text": "赵女士有50万元闲置资金", "label": "person", "start": 0, "end": 11, "score": 0.91},
+        ]
+
+
 class EmptyLLMClient:
     def __init__(self):
         self.prompt = ""
@@ -26,6 +33,11 @@ class EmptyLLMClient:
           "information_units": []
         }
         """
+
+
+class FailingLLMClient:
+    def generate(self, prompt: str) -> str:
+        raise AssertionError("LLM should not be called")
 
 
 class GLiNERCandidateExtractorTests(unittest.TestCase):
@@ -58,6 +70,38 @@ class GLiNERCandidateExtractorTests(unittest.TestCase):
 
         self.assertEqual(parsed_task.task_type, "financial_advice")
         self.assertIn('"text": "Alice"', llm_client.prompt)
+        self.assertEqual([unit.raw_content for unit in units], ["Alice", "50,000 USD", "low risk"])
+
+    def test_gliner_candidates_are_supplemented_by_rule_candidates(self):
+        task = Task("demo", "financial_advice", "给出投资配置建议")
+        prompt = "赵女士有50万元闲置资金，希望在未来3年内获得稳健收益，但不希望本金出现大幅亏损，请给出投资配置建议。"
+        extractor = GLiNERCandidateExtractor(model=BadChineseGLiNERModel())
+
+        units = extractor.parse(prompt, task)
+
+        self.assertEqual(
+            [(unit.raw_content, unit.semantic_category) for unit in units],
+            [
+                ("赵女士", "姓名"),
+                ("50万元闲置资金", "资产"),
+                ("未来3年内", "时间"),
+                ("稳健收益", "投资目标"),
+                ("本金出现大幅亏损", "风险约束"),
+                ("给出投资配置建议", "任务"),
+            ],
+        )
+
+    def test_ner_llm_parser_can_skip_llm_for_fast_candidate_debugging(self):
+        task = Task("demo", "financial_advice", "give investment advice")
+        extractor = GLiNERCandidateExtractor(model=FakeGLiNERModel(), labels=["person", "asset", "risk preference"])
+
+        parsed_task, units = NERLLMInformationParser(
+            llm_client=FailingLLMClient(),
+            candidate_extractor=extractor,
+            use_llm=False,
+        ).parse_with_task("Alice has 50,000 USD and prefers low risk.", task)
+
+        self.assertEqual(parsed_task.task_type, "financial_advice")
         self.assertEqual([unit.raw_content for unit in units], ["Alice", "50,000 USD", "low risk"])
 
 

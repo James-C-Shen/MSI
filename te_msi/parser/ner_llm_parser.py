@@ -94,9 +94,11 @@ class NERLLMInformationParser:
         fallback_parser: RuleInformationParser | None = None,
         gliner_model_name: str = DEFAULT_GLINER_MODEL,
         gliner_threshold: float = 0.45,
+        use_llm: bool = True,
     ) -> None:
-        self.llm_client = llm_client if llm_client is not None else TransformersLLMClient()
+        self.llm_client = llm_client if llm_client is not None or not use_llm else TransformersLLMClient()
         self.fallback_parser = fallback_parser or RuleInformationParser()
+        self.use_llm = use_llm
         self.candidate_extractor = candidate_extractor or GLiNERCandidateExtractor(
             model_name=gliner_model_name,
             threshold=gliner_threshold,
@@ -110,6 +112,10 @@ class NERLLMInformationParser:
     def parse_with_task(self, prompt: str, task: Task) -> tuple[Task, list[InformationUnit]]:
         local_task = self._infer_local_task(prompt, task)
         candidates = self.candidate_extractor.parse(prompt, local_task)
+        if not self.use_llm:
+            return local_task, candidates
+        if self.llm_client is None:
+            return local_task, candidates
         llm_prompt = self._build_llm_prompt(prompt, local_task, candidates)
         try:
             raw = self.llm_client.generate(llm_prompt)

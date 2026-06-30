@@ -58,13 +58,14 @@ class GLiNERCandidateExtractor:
     fallback_parser: RuleInformationParser = field(default_factory=RuleInformationParser)
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
+        rule_units = self.fallback_parser.parse(prompt, task)
         try:
             entities = self._predict(prompt)
         except Exception:
-            return self.fallback_parser.parse(prompt, task)
+            return rule_units
 
         units = self._entities_to_units(entities)
-        return units or self.fallback_parser.parse(prompt, task)
+        return self._merge_units(rule_units, units)
 
     def _predict(self, prompt: str) -> list[dict[str, Any]]:
         model = self.model or self._load_model()
@@ -82,6 +83,8 @@ class GLiNERCandidateExtractor:
             text = str(entity.get("text", "")).strip()
             label = str(entity.get("label", "")).strip()
             if not text or not label:
+                continue
+            if self._is_low_quality_entity(text, label):
                 continue
             start = int(entity.get("start", -1))
             end = int(entity.get("end", start + len(text) if start >= 0 else -1))
@@ -116,3 +119,57 @@ class GLiNERCandidateExtractor:
             if start >= 0 and end >= 0:
                 occupied.append((start, end))
         return result
+
+    def _merge_units(self, rule_units: list[InformationUnit], gliner_units: list[InformationUnit]) -> list[InformationUnit]:
+        merged: list[InformationUnit] = []
+        for unit in rule_units:
+            if self._is_unit_covered(unit, merged):
+                continue
+            merged.append(unit)
+
+        for unit in gliner_units:
+            replaced = self._replace_exact_match(unit, merged)
+            if replaced or self._is_unit_covered(unit, merged):
+                continue
+            merged.append(unit)
+
+        merged.sort(key=lambda unit: unit.start if unit.start is not None else 10**9)
+        for index, unit in enumerate(merged, start=1):
+            unit.uid = f"I{index}"
+            unit.sensitivity = 0.0
+            unit.task_dependency = 0.0
+        return merged
+
+    def _replace_exact_match(self, unit: InformationUnit, merged: list[InformationUnit]) -> bool:
+        text = unit.raw_content.lower()
+        for index, existing in enumerate(merged):
+            if existing.raw_content.lower() == text:
+                merged[index] = unit
+                return True
+        return False
+
+    def _is_unit_covered(self, unit: InformationUnit, merged: list[InformationUnit]) -> bool:
+        text = unit.raw_content.lower()
+        for existing in merged:
+            existing_text = existing.raw_content.lower()
+            if text == existing_text:
+                return True
+            if text in existing_text or existing_text in text:
+                return True
+            if self._overlaps(unit, existing):
+                return True
+        return False
+
+    def _overlaps(self, left: InformationUnit, right: InformationUnit) -> bool:
+        if left.start is None or left.end is None or right.start is None or right.end is None:
+            return False
+        return not (left.end <= right.start or left.start >= right.end)
+
+    def _is_low_quality_entity(self, text: str, label: str) -> bool:
+        normalized_label = label.lower()
+        if normalized_label in {"person", "legal party"}:
+            if any(token in text for token in ("有", "希望", "收入", "资金", "存款", "房贷", "请", "给出")):
+                return True
+            if len(text) > 8 and any("\u4e00" <= char <= "\u9fff" for char in text):
+                return True
+        return False

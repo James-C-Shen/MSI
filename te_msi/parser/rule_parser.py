@@ -48,7 +48,7 @@ class RuleInformationParser:
 
     def _parse_chinese_medical_prompt(self, prompt: str, task: Task) -> list[InformationUnit]:
         specs = [
-            ("姓名", re.compile(r"([\u4e00-\u9fff]{2,4}?)(?=今年|昨天|今天|将在|将|计划|最近|在|于)")),
+            ("姓名", re.compile(r"([\u4e00-\u9fff]{1,3}?(?:先生|女士|某)?)(?=今年|有|昨天|今天|将在|将|计划|最近|在|于)")),
             ("年龄", re.compile(r"([0-9]{1,3}\s*岁)")),
             ("时间", re.compile(r"([0-9]{1,2}月[0-9]{1,2}日(?:至|到|-)[0-9]{1,2}月[0-9]{1,2}日)")),
             ("时间", re.compile(r"(国庆期间|春节期间|暑假|寒假|未来[0-9]+年内)")),
@@ -59,7 +59,10 @@ class RuleInformationParser:
             ("收入", re.compile(r"(月收入\s*[0-9.]+元?)")),
             ("负债", re.compile(r"(房贷每月\s*[0-9.]+元?)")),
             ("资产", re.compile(r"(存款\s*[0-9.]+万?元?)")),
+            ("资产", re.compile(r"([0-9.]+万?元闲置资金)")),
             ("风险偏好", re.compile(r"(风险偏好[^，。\n\r,;；]*)")),
+            ("投资目标", re.compile(r"(稳健收益|高收益|长期增值|保值增值)")),
+            ("风险约束", re.compile(r"(?:不希望|避免|控制)(本金出现大幅亏损|大幅亏损|本金亏损)")),
             ("任务", re.compile(r"(?:请)?(给出[^，。\n\r,;；]*建议)")),
             ("任务", re.compile(r"(?:请)?(制定[^，。\n\r,;；]*(?:计划|规划|行程))")),
             ("任务", re.compile(r"(?:请)?(生成[^，。\n\r,;；]*建议)")),
@@ -69,7 +72,7 @@ class RuleInformationParser:
         for category, pattern in specs:
             for match in pattern.finditer(prompt):
                 text = match.group(1).strip().replace(" ", "")
-                if category == "姓名" and text in {"昨天", "今天", "最近", "国庆", "春节", "暑假", "寒假"}:
+                if category == "姓名" and text in {"将", "将在", "昨天", "今天", "最近", "国庆", "春节", "暑假", "寒假", "希望"}:
                     continue
                 start = match.start(1)
                 end = match.end(1)
