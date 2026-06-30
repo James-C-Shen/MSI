@@ -108,6 +108,8 @@ class InformationUnitParserTests(unittest.TestCase):
         self.assertEqual(payload["information_units"][0]["privacy_risk"], 0.0)
         self.assertEqual(payload["information_units"][0]["task_dependency"], 0.0)
         self.assertEqual(payload["information_units"][2]["semantic_category"], "疾病")
+        self.assertIn("timing", payload)
+        self.assertIn("parse_seconds", payload["timing"])
 
     def test_parse_iu_script_interactive_mode_reuses_parser_for_multiple_prompts(self):
         completed = subprocess.run(
@@ -131,6 +133,7 @@ class InformationUnitParserTests(unittest.TestCase):
         self.assertEqual(first["information_units"][0]["raw_content"], "张三")
         self.assertEqual(second["task"]["task_type"], "financial_advice")
         self.assertEqual(second["information_units"][0]["raw_content"], "王五")
+        self.assertIn("parse_seconds", first["timing"])
 
     def test_chinese_financial_prompt_extracts_structured_candidates(self):
         prompt = "王五今年30岁，月收入18000元，有房贷每月6000元，存款20万元，风险偏好中等，请给出理财规划建议。"
@@ -148,6 +151,20 @@ class InformationUnitParserTests(unittest.TestCase):
                 ("存款20万元", "资产"),
                 ("风险偏好中等", "风险偏好"),
                 ("给出理财规划建议", "任务"),
+            ],
+        )
+
+    def test_chinese_document_polishing_prompt_extracts_task_and_content(self):
+        prompt = "请润色下面这段论文摘要，使其更加学术化：本文提出一种保护隐私的信息最小充分上传方法，可以减少敏感信息泄露。"
+        task = Task("demo", "document_polishing", "润色下面这段论文摘要，使其更加学术化", utility_threshold=0.8)
+
+        units = RuleInformationParser().parse(prompt, task)
+
+        self.assertEqual(
+            [(unit.text, unit.category) for unit in units],
+            [
+                ("润色下面这段论文摘要，使其更加学术化", "任务"),
+                ("本文提出一种保护隐私的信息最小充分上传方法，可以减少敏感信息泄露。", "文本内容"),
             ],
         )
 

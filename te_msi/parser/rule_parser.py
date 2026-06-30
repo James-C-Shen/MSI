@@ -18,6 +18,8 @@ class RuleInformationParser:
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
         if self._contains_chinese(prompt):
+            if task.task_type == "document_polishing":
+                return self._parse_chinese_document_prompt(prompt, task)
             return self._parse_chinese_medical_prompt(prompt, task)
 
         matches: list[tuple[int, int, str, str]] = []
@@ -93,6 +95,26 @@ class RuleInformationParser:
             )
             for index, (start, end, category, text) in enumerate(matches)
         ]
+
+    def _parse_chinese_document_prompt(self, prompt: str, task: Task) -> list[InformationUnit]:
+        separator = "：" if "：" in prompt else ":"
+        if separator in prompt:
+            task_text, content = prompt.split(separator, 1)
+            task_text = re.sub(r"^请", "", task_text.strip())
+            content = content.strip()
+            matches = []
+            if task_text:
+                task_start = prompt.find(task_text)
+                matches.append((task_start, task_start + len(task_text), "任务", task_text))
+            if content:
+                content_start = prompt.find(content)
+                matches.append((content_start, content_start + len(content), "文本内容", content))
+            return [
+                InformationUnit(uid=f"I{index + 1}", text=text, category=category, start=start, end=end)
+                for index, (start, end, category, text) in enumerate(matches)
+            ]
+
+        return [InformationUnit(uid="I1", text=prompt.strip(), category="文本内容", start=0, end=len(prompt))]
 
     def _dedupe_chinese(self, matches: list[tuple[int, int, str, str]]) -> list[tuple[int, int, str, str]]:
         result: list[tuple[int, int, str, str]] = []

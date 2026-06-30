@@ -1,4 +1,6 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from te_msi import Task
 from te_msi.parser.gliner_extractor import GLiNERCandidateExtractor
@@ -91,6 +93,16 @@ class GLiNERCandidateExtractorTests(unittest.TestCase):
         self.assertEqual(kwargs["device"], 0)
         self.assertNotIn("device_map", kwargs)
         self.assertEqual(kwargs["dtype"], "auto")
+
+    def test_llm_model_path_resolves_accidental_hf_download_cache_path(self):
+        with TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            (root / "config.json").write_text('{"model_type": "llama"}', encoding="utf-8")
+            cache_download = root / ".cache" / "huggingface" / "download"
+            cache_download.mkdir(parents=True)
+            client = TransformersLLMClient(model_path=str(cache_download))
+
+            self.assertEqual(client._resolve_model_dir(), root)
 
     def test_gliner_entities_are_converted_to_information_units(self):
         task = Task("demo", "financial_advice", "give investment advice")

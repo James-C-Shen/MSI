@@ -68,9 +68,7 @@ class TransformersLLMClient:
     def _build_pipeline(self):
         from transformers import pipeline
 
-        model_dir = Path(self.model_path)
-        if not model_dir.exists():
-            raise FileNotFoundError(f"Local model path does not exist: {self.model_path}")
+        model_dir = self._resolve_model_dir()
         return pipeline(
             "text-generation",
             model=str(model_dir),
@@ -93,6 +91,41 @@ class TransformersLLMClient:
         if self.device_map:
             kwargs["device_map"] = self.device_map
         return kwargs
+
+    def _resolve_model_dir(self) -> Path:
+        model_dir = Path(self.model_path)
+        if not model_dir.exists():
+            raise FileNotFoundError(f"Local model path does not exist: {self.model_path}")
+        if self._has_valid_config(model_dir):
+            return model_dir
+
+        parts = model_dir.parts
+        cache_suffix = (".cache", "huggingface", "download")
+        for index in range(0, len(parts) - len(cache_suffix) + 1):
+            if tuple(parts[index : index + len(cache_suffix)]) == cache_suffix:
+                candidate = Path(*parts[:index])
+                if self._has_valid_config(candidate):
+                    return candidate
+
+        for candidate in [model_dir.parent, *model_dir.glob("snapshots/*")]:
+            if self._has_valid_config(candidate):
+                return candidate
+
+        raise ValueError(
+            "Invalid local model path. Expected a model directory containing config.json "
+            f"with a model_type key, got: {self.model_path}. If you used hf download "
+            "--local-dir, pass the local-dir root, not .cache/huggingface/download."
+        )
+
+    def _has_valid_config(self, model_dir: Path) -> bool:
+        config_path = model_dir / "config.json"
+        if not config_path.exists():
+            return False
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+        except Exception:
+            return False
+        return bool(config.get("model_type"))
 
     def _render_chat_prompt(self, prompt: str) -> str:
         return (

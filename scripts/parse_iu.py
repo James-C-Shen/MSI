@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +41,7 @@ def build_parser(args):
 
 
 def parse_prompt(prompt: str, args, iu_parser) -> dict:
+    started = time.perf_counter()
     task = RuleBasedTaskParser().parse(
         prompt=prompt,
         task_id=args.task_id,
@@ -51,17 +53,23 @@ def parse_prompt(prompt: str, args, iu_parser) -> dict:
         task, units = iu_parser.parse_with_task(prompt, task)
     else:
         units = iu_parser.parse(prompt, task)
-    return {
+    payload = {
         "task": task.to_dict(),
         "information_units": [unit.to_dict() for unit in units],
     }
+    payload["timing"] = {
+        "parse_seconds": round(time.perf_counter() - started, 4),
+    }
+    return payload
 
 
 def run_interactive(args) -> None:
     iu_parser = build_parser(args)
     if hasattr(iu_parser, "preload"):
         print("Loading TE-MSI parser models...", file=sys.stderr, flush=True)
+        preload_started = time.perf_counter()
         iu_parser.preload()
+        print(f"Loaded TE-MSI parser models in {time.perf_counter() - preload_started:.2f}s.", file=sys.stderr, flush=True)
     print("TE-MSI IU parser is ready. Enter a prompt, or type 'exit'/'quit' to stop.", file=sys.stderr)
     for line in sys.stdin:
         prompt = line.strip()

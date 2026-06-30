@@ -24,6 +24,14 @@ class RuleBasedTaskParserTests(unittest.TestCase):
         self.assertEqual(task.task_type, "document_polishing")
         self.assertEqual(task.instruction, "润色文本")
 
+    def test_infers_document_polishing_instruction_before_colon(self):
+        prompt = "请润色下面这段论文摘要，使其更加学术化：本文提出一种保护隐私的信息最小充分上传方法，可以减少敏感信息泄露。"
+
+        task = RuleBasedTaskParser().parse(prompt)
+
+        self.assertEqual(task.task_type, "document_polishing")
+        self.assertEqual(task.instruction, "润色下面这段论文摘要，使其更加学术化")
+
 
 if __name__ == "__main__":
     unittest.main()
