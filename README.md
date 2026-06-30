@@ -77,6 +77,16 @@ conda run -n thor python scripts/parse_iu.py \
   --prompt "赵女士有50万元闲置资金，希望在未来3年内获得稳健收益，但不希望本金出现大幅亏损，请给出投资配置建议。"
 ```
 
+For interactive use, keep the models loaded and parse prompts until you type `exit`:
+
+```bash
+conda run -n thor python scripts/parse_iu.py \
+  --parser ner_llm \
+  --interactive \
+  --model-path /home/shenchenxi/LLaDA-8B-Instruct \
+  --gliner-model-path /home/shenchenxi/models/gliner_multi-v2.1
+```
+
 `parse_iu.py` first infers the task from the prompt, then extracts Information Units. Its output is:
 
 ```json

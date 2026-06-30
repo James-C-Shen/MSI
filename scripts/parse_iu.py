@@ -37,6 +37,37 @@ def build_parser(args):
     )
 
 
+def parse_prompt(prompt: str, args, iu_parser) -> dict:
+    task = RuleBasedTaskParser().parse(
+        prompt=prompt,
+        task_id=args.task_id,
+        task_type=args.task_type,
+        instruction=args.instruction,
+        threshold=args.threshold,
+    )
+    if args.parser == "ner_llm":
+        task, units = iu_parser.parse_with_task(prompt, task)
+    else:
+        units = iu_parser.parse(prompt, task)
+    return {
+        "task": task.to_dict(),
+        "information_units": [unit.to_dict() for unit in units],
+    }
+
+
+def run_interactive(args) -> None:
+    iu_parser = build_parser(args)
+    print("TE-MSI IU parser is ready. Enter a prompt, or type 'exit'/'quit' to stop.", file=sys.stderr)
+    for line in sys.stdin:
+        prompt = line.strip()
+        if not prompt:
+            continue
+        if prompt.lower() in {"exit", "quit", ":q"}:
+            break
+        payload = parse_prompt(prompt, args, iu_parser)
+        print(json.dumps(payload, ensure_ascii=False), flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Parse a prompt into TE-MSI Information Units.")
     parser.add_argument("--prompt", help="Prompt text. If omitted, read from stdin.")
@@ -54,25 +85,16 @@ def main() -> None:
     parser.add_argument("--gliner-model-path", default=DEFAULT_GLINER_MODEL)
     parser.add_argument("--gliner-threshold", type=float, default=0.45)
     parser.add_argument("--skip-llm", action="store_true", help="Use GLiNER/rule candidates only without loading the local LLM.")
+    parser.add_argument("--interactive", action="store_true", help="Keep models loaded and parse prompts from stdin until exit.")
     args = parser.parse_args()
 
+    if args.interactive:
+        run_interactive(args)
+        return
+
     prompt = args.prompt if args.prompt is not None else sys.stdin.read().strip()
-    task = RuleBasedTaskParser().parse(
-        prompt=prompt,
-        task_id=args.task_id,
-        task_type=args.task_type,
-        instruction=args.instruction,
-        threshold=args.threshold,
-    )
     iu_parser = build_parser(args)
-    if args.parser == "ner_llm":
-        task, units = iu_parser.parse_with_task(prompt, task)
-    else:
-        units = iu_parser.parse(prompt, task)
-    payload = {
-        "task": task.to_dict(),
-        "information_units": [unit.to_dict() for unit in units],
-    }
+    payload = parse_prompt(prompt, args, iu_parser)
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 

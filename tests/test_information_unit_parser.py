@@ -95,6 +95,30 @@ class InformationUnitParserTests(unittest.TestCase):
         self.assertEqual(payload["information_units"][0]["task_dependency"], 0.0)
         self.assertEqual(payload["information_units"][2]["semantic_category"], "疾病")
 
+    def test_parse_iu_script_interactive_mode_reuses_parser_for_multiple_prompts(self):
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "scripts/parse_iu.py",
+                "--parser",
+                "rule",
+                "--interactive",
+            ],
+            input="张三昨天在北京协和医院确诊HIV，CD4=123，请生成治疗建议。\n王五今年30岁，月收入18000元，有房贷每月6000元，存款20万元，风险偏好中等，请给出理财规划建议。\nexit\n",
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        json_lines = [line for line in completed.stdout.splitlines() if line.startswith("{")]
+        self.assertEqual(len(json_lines), 2)
+        first = json.loads(json_lines[0])
+        second = json.loads(json_lines[1])
+
+        self.assertEqual(first["task"]["task_type"], "medical_recommendation")
+        self.assertEqual(first["information_units"][0]["raw_content"], "张三")
+        self.assertEqual(second["task"]["task_type"], "financial_advice")
+        self.assertEqual(second["information_units"][0]["raw_content"], "王五")
+
     def test_chinese_financial_prompt_extracts_structured_candidates(self):
         prompt = "王五今年30岁，月收入18000元，有房贷每月6000元，存款20万元，风险偏好中等，请给出理财规划建议。"
         task = Task("demo", "financial_advice", "给出理财规划建议", utility_threshold=0.8)
