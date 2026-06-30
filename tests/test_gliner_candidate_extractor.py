@@ -14,6 +14,33 @@ class FakeGLiNERModel:
         ]
 
 
+class LazyFakeGLiNERExtractor(GLiNERCandidateExtractor):
+    def __init__(self):
+        super().__init__()
+        self.loaded = False
+
+    def _load_model(self):
+        self.loaded = True
+        self.model = FakeGLiNERModel()
+        return self.model
+
+
+class PreloadableLLMClient:
+    def __init__(self):
+        self.loaded = False
+
+    def preload(self) -> None:
+        self.loaded = True
+
+    def generate(self, prompt: str) -> str:
+        return """
+        {
+          "task": {"task_type": "financial_advice", "instruction": "give investment advice"},
+          "information_units": []
+        }
+        """
+
+
 class BadChineseGLiNERModel:
     def predict_entities(self, text, labels, threshold=0.5):
         return [
@@ -103,6 +130,16 @@ class GLiNERCandidateExtractorTests(unittest.TestCase):
 
         self.assertEqual(parsed_task.task_type, "financial_advice")
         self.assertEqual([unit.raw_content for unit in units], ["Alice", "50,000 USD", "low risk"])
+
+    def test_ner_llm_parser_preloads_candidate_extractor_and_llm(self):
+        extractor = LazyFakeGLiNERExtractor()
+        llm_client = PreloadableLLMClient()
+        parser = NERLLMInformationParser(llm_client=llm_client, candidate_extractor=extractor)
+
+        parser.preload()
+
+        self.assertTrue(extractor.loaded)
+        self.assertTrue(llm_client.loaded)
 
 
 if __name__ == "__main__":

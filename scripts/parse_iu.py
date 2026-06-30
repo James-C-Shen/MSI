@@ -57,6 +57,9 @@ def parse_prompt(prompt: str, args, iu_parser) -> dict:
 
 def run_interactive(args) -> None:
     iu_parser = build_parser(args)
+    if hasattr(iu_parser, "preload"):
+        print("Loading TE-MSI parser models...", file=sys.stderr, flush=True)
+        iu_parser.preload()
     print("TE-MSI IU parser is ready. Enter a prompt, or type 'exit'/'quit' to stop.", file=sys.stderr)
     for line in sys.stdin:
         prompt = line.strip()

@@ -32,6 +32,10 @@ class TransformersLLMClient:
     def __post_init__(self) -> None:
         self._pipeline = None
 
+    def preload(self) -> None:
+        if self._pipeline is None:
+            self._pipeline = self._build_pipeline()
+
     def generate(self, prompt: str) -> str:
         if self._pipeline is None:
             self._pipeline = self._build_pipeline()
@@ -104,6 +108,12 @@ class NERLLMInformationParser:
             threshold=gliner_threshold,
             fallback_parser=self.fallback_parser,
         )
+
+    def preload(self) -> None:
+        if hasattr(self.candidate_extractor, "preload"):
+            self.candidate_extractor.preload()
+        if self.use_llm and self.llm_client is not None and hasattr(self.llm_client, "preload"):
+            self.llm_client.preload()
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
         _, units = self.parse_with_task(prompt, task)

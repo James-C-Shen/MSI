@@ -57,6 +57,10 @@ class GLiNERCandidateExtractor:
     model: GLiNERModel | None = None
     fallback_parser: RuleInformationParser = field(default_factory=RuleInformationParser)
 
+    def preload(self) -> None:
+        if self.model is None:
+            self._load_model()
+
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
         rule_units = self.fallback_parser.parse(prompt, task)
         try:

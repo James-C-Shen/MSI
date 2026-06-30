@@ -87,6 +87,8 @@ conda run -n thor python scripts/parse_iu.py \
   --gliner-model-path /home/shenchenxi/models/gliner_multi-v2.1
 ```
 
+In interactive mode, the parser eagerly loads GLiNER and the local LLM before printing the ready message. The first prompt should therefore avoid the cold-start model loading delay.
+
 `parse_iu.py` first infers the task from the prompt, then extracts Information Units. Its output is:
 
 ```json
