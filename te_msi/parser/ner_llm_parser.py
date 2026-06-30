@@ -25,6 +25,7 @@ class TransformersLLMClient:
     model_path: str = DEFAULT_LOCAL_MODEL_PATH
     max_new_tokens: int = 768
     temperature: float = 0.0
+    device: str = "cuda"
     device_map: str = "auto"
     torch_dtype: str = "auto"
     trust_remote_code: bool = True
@@ -74,10 +75,24 @@ class TransformersLLMClient:
             "text-generation",
             model=str(model_dir),
             tokenizer=str(model_dir),
-            device_map=self.device_map,
-            torch_dtype=self.torch_dtype,
             trust_remote_code=self.trust_remote_code,
+            **self._pipeline_kwargs(),
         )
+
+    def _pipeline_kwargs(self) -> dict:
+        kwargs: dict = {"dtype": self.torch_dtype}
+        if self.device == "cuda":
+            kwargs["device"] = 0
+            return kwargs
+        if self.device == "cpu":
+            kwargs["device"] = -1
+            return kwargs
+        if self.device == "auto":
+            kwargs["device_map"] = self.device_map
+            return kwargs
+        if self.device_map:
+            kwargs["device_map"] = self.device_map
+        return kwargs
 
     def _render_chat_prompt(self, prompt: str) -> str:
         return (
@@ -98,6 +113,7 @@ class NERLLMInformationParser:
         fallback_parser: RuleInformationParser | None = None,
         gliner_model_name: str = DEFAULT_GLINER_MODEL,
         gliner_threshold: float = 0.45,
+        gliner_device: str = "auto",
         use_llm: bool = True,
     ) -> None:
         self.llm_client = llm_client if llm_client is not None or not use_llm else TransformersLLMClient()
@@ -106,6 +122,7 @@ class NERLLMInformationParser:
         self.candidate_extractor = candidate_extractor or GLiNERCandidateExtractor(
             model_name=gliner_model_name,
             threshold=gliner_threshold,
+            device=gliner_device,
             fallback_parser=self.fallback_parser,
         )
 

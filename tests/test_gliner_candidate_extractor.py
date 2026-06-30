@@ -2,10 +2,17 @@ import unittest
 
 from te_msi import Task
 from te_msi.parser.gliner_extractor import GLiNERCandidateExtractor
-from te_msi.parser.ner_llm_parser import NERLLMInformationParser
+from te_msi.parser.ner_llm_parser import NERLLMInformationParser, TransformersLLMClient
 
 
 class FakeGLiNERModel:
+    def __init__(self):
+        self.device = None
+
+    def to(self, device):
+        self.device = device
+        return self
+
     def predict_entities(self, text, labels, threshold=0.5):
         return [
             {"text": "Alice", "label": "person", "start": 0, "end": 5, "score": 0.92},
@@ -68,6 +75,23 @@ class FailingLLMClient:
 
 
 class GLiNERCandidateExtractorTests(unittest.TestCase):
+    def test_gliner_preload_moves_model_to_configured_device(self):
+        model = FakeGLiNERModel()
+        extractor = GLiNERCandidateExtractor(model=model, device="cuda")
+
+        extractor.preload()
+
+        self.assertEqual(model.device, "cuda")
+
+    def test_llm_cuda_device_uses_pipeline_device_instead_of_auto_device_map(self):
+        client = TransformersLLMClient(model_path="/tmp/model", device="cuda", device_map="auto", torch_dtype="auto")
+
+        kwargs = client._pipeline_kwargs()
+
+        self.assertEqual(kwargs["device"], 0)
+        self.assertNotIn("device_map", kwargs)
+        self.assertEqual(kwargs["dtype"], "auto")
+
     def test_gliner_entities_are_converted_to_information_units(self):
         task = Task("demo", "financial_advice", "give investment advice")
         extractor = GLiNERCandidateExtractor(model=FakeGLiNERModel(), labels=["person", "asset", "risk preference"])

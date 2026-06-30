@@ -54,12 +54,14 @@ class GLiNERCandidateExtractor:
     model_name: str = DEFAULT_GLINER_MODEL
     labels: list[str] = field(default_factory=lambda: list(DEFAULT_IU_LABELS))
     threshold: float = 0.45
+    device: str = "auto"
     model: GLiNERModel | None = None
     fallback_parser: RuleInformationParser = field(default_factory=RuleInformationParser)
 
     def preload(self) -> None:
         if self.model is None:
             self._load_model()
+        self._move_model_to_device()
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
         rule_units = self.fallback_parser.parse(prompt, task)
@@ -79,7 +81,25 @@ class GLiNERCandidateExtractor:
         from gliner import GLiNER
 
         self.model = GLiNER.from_pretrained(self.model_name)
+        self._move_model_to_device()
         return self.model
+
+    def _move_model_to_device(self) -> None:
+        if self.model is None or not hasattr(self.model, "to"):
+            return
+        device = self._resolve_device()
+        if device != "cpu":
+            self.model.to(device)
+
+    def _resolve_device(self) -> str:
+        if self.device != "auto":
+            return self.device
+        try:
+            import torch
+
+            return "cuda" if torch.cuda.is_available() else "cpu"
+        except Exception:
+            return "cpu"
 
     def _entities_to_units(self, entities: list[dict[str, Any]]) -> list[InformationUnit]:
         normalized: list[tuple[int, int, str, str]] = []

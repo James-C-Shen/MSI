@@ -25,6 +25,7 @@ def build_parser(args):
             model_path=args.model_path,
             max_new_tokens=args.max_new_tokens,
             temperature=args.temperature,
+            device=args.llm_device,
             device_map=args.device_map,
             torch_dtype=args.torch_dtype,
             trust_remote_code=not args.no_trust_remote_code,
@@ -33,6 +34,7 @@ def build_parser(args):
         llm_client=llm_client,
         gliner_model_name=args.gliner_model_path,
         gliner_threshold=args.gliner_threshold,
+        gliner_device=args.gliner_device,
         use_llm=not args.skip_llm,
     )
 
@@ -82,11 +84,13 @@ def main() -> None:
     parser.add_argument("--model-path", default=DEFAULT_LOCAL_MODEL_PATH)
     parser.add_argument("--max-new-tokens", type=int, default=768)
     parser.add_argument("--temperature", type=float, default=0.0)
+    parser.add_argument("--llm-device", choices=["cuda", "cpu", "auto"], default="cuda")
     parser.add_argument("--device-map", default="auto")
     parser.add_argument("--torch-dtype", default="auto")
     parser.add_argument("--no-trust-remote-code", action="store_true")
     parser.add_argument("--gliner-model-path", default=DEFAULT_GLINER_MODEL)
     parser.add_argument("--gliner-threshold", type=float, default=0.45)
+    parser.add_argument("--gliner-device", default="auto")
     parser.add_argument("--skip-llm", action="store_true", help="Use GLiNER/rule candidates only without loading the local LLM.")
     parser.add_argument("--interactive", action="store_true", help="Keep models loaded and parse prompts from stdin until exit.")
     args = parser.parse_args()

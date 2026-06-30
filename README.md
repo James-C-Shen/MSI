@@ -84,10 +84,12 @@ conda run -n thor python scripts/parse_iu.py \
   --parser ner_llm \
   --interactive \
   --model-path /home/shenchenxi/LLaDA-8B-Instruct \
-  --gliner-model-path /home/shenchenxi/models/gliner_multi-v2.1
+  --gliner-model-path /home/shenchenxi/models/gliner_multi-v2.1 \
+  --llm-device cuda \
+  --gliner-device cuda
 ```
 
-In interactive mode, the parser eagerly loads GLiNER and the local LLM before printing the ready message. The first prompt should therefore avoid the cold-start model loading delay.
+In interactive mode, the parser eagerly loads GLiNER and the local LLM before printing the ready message. The first prompt should therefore avoid the cold-start model loading delay. By default the local LLM uses `--llm-device cuda`, which loads the model through the pipeline `device=0` path instead of `device_map=auto`; this avoids known compatibility issues in some custom LLaDA model classes. Use `--llm-device cpu --gliner-device cpu` only for CPU debugging.
 
 `parse_iu.py` first infers the task from the prompt, then extracts Information Units. Its output is:
 
