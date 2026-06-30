@@ -47,10 +47,19 @@ The output includes structured information units, interpretable policy decisions
 Use the optional NER + local LLM Information Unit parser:
 
 ```powershell
-conda run -n prism python scripts/run_inference.py --parser ner_llm --llm-model-path "D:\LLM\Llama-3.2-3B-Instruct" --prompt "张三昨天在北京协和医院确诊HIV CD4=123，请生成治疗建议。" --task-type medical_recommendation --instruction "生成治疗建议" --threshold 0.8
+conda run -n prism python scripts/run_inference.py --parser ner_llm --llm-model-path "/home/shenchenxi/LLaDA-8B-Instruct" --prompt "张三昨天在北京协和医院确诊HIV CD4=123，请生成治疗建议。" --task-type medical_recommendation --instruction "生成治疗建议" --threshold 0.8
 ```
 
 The parser first extracts local NER candidates and then asks the local Llama model to return formal Information Units `I_i=(x_i,c_i,r_i,d_i,u_i)`. If the LLM output is invalid, it falls back to the local rule parser.
+
+Parse Information Units only:
+
+```bash
+conda run -n thor python scripts/parse_iu.py \
+  --parser ner_llm \
+  --model-path /home/shenchenxi/LLaDA-8B-Instruct \
+  --prompt "张三昨天在北京协和医院确诊HIV，CD4=123，请生成治疗建议。"
+```
 
 Export results:
 

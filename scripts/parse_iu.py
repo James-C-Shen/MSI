@@ -1,0 +1,61 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from te_msi import Task
+from te_msi.parser.ner_llm_parser import DEFAULT_LOCAL_MODEL_PATH, NERLLMInformationParser, TransformersLLMClient
+from te_msi.parser.rule_parser import RuleInformationParser
+from te_msi.parser.task_semantic_parser import RuleBasedTaskSemanticParser
+
+
+def build_parser(args):
+    if args.parser == "rule":
+        return RuleInformationParser()
+    return NERLLMInformationParser(
+        llm_client=TransformersLLMClient(
+            model_path=args.model_path,
+            max_new_tokens=args.max_new_tokens,
+            temperature=args.temperature,
+            device_map=args.device_map,
+            torch_dtype=args.torch_dtype,
+            trust_remote_code=not args.no_trust_remote_code,
+        )
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Parse a prompt into TE-MSI Information Units.")
+    parser.add_argument("--prompt", help="Prompt text. If omitted, read from stdin.")
+    parser.add_argument("--task-type", default="medical_recommendation")
+    parser.add_argument("--task-id", default="iu_parse_demo")
+    parser.add_argument("--instruction", default="生成治疗建议")
+    parser.add_argument("--parser", choices=["rule", "ner_llm"], default="ner_llm")
+    parser.add_argument("--model-path", default=DEFAULT_LOCAL_MODEL_PATH)
+    parser.add_argument("--max-new-tokens", type=int, default=768)
+    parser.add_argument("--temperature", type=float, default=0.0)
+    parser.add_argument("--device-map", default="auto")
+    parser.add_argument("--torch-dtype", default="auto")
+    parser.add_argument("--no-trust-remote-code", action="store_true")
+    args = parser.parse_args()
+
+    prompt = args.prompt if args.prompt is not None else sys.stdin.read().strip()
+    task = Task(
+        task_id=args.task_id,
+        task_type=args.task_type,
+        instruction=args.instruction,
+    )
+    iu_parser = build_parser(args)
+    units = iu_parser.parse(prompt, task)
+    units = RuleBasedTaskSemanticParser().enrich(units, task)
+    print(json.dumps([unit.to_dict() for unit in units], ensure_ascii=True, indent=2))
+
+
+if __name__ == "__main__":
+    main()

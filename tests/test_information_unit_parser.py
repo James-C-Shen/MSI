@@ -1,4 +1,7 @@
 import unittest
+import json
+import subprocess
+import sys
 
 from te_msi import Task
 from te_msi import Action, build_default_runner
@@ -47,6 +50,30 @@ class InformationUnitParserTests(unittest.TestCase):
         self.assertNotIn("张三", result.cloud_observation.text)
         self.assertIn(result.policy.actions["I3"], {Action.ABSTRACT, Action.OBFUSCATE})
         self.assertIn(result.policy.actions["I4"], {Action.ABSTRACT, Action.OBFUSCATE})
+
+    def test_parse_iu_script_outputs_units_for_prompt(self):
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "scripts/parse_iu.py",
+                "--parser",
+                "rule",
+                "--prompt",
+                CHINESE_PROMPT,
+                "--task-type",
+                "medical_recommendation",
+                "--instruction",
+                "生成治疗建议",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        payload = json.loads(completed.stdout)
+
+        self.assertEqual(payload[0]["uid"], "I1")
+        self.assertEqual(payload[0]["x_i"], "张三")
+        self.assertEqual(payload[2]["c_i"], "疾病")
 
 
 if __name__ == "__main__":

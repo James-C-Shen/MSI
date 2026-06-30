@@ -11,7 +11,7 @@ from te_msi.parser.task_semantic_parser import RuleBasedTaskSemanticParser
 from te_msi.schemas import InformationUnit, Task
 
 
-DEFAULT_LOCAL_LLAMA_PATH = r"D:\LLM\Llama-3.2-3B-Instruct"
+DEFAULT_LOCAL_MODEL_PATH = "/home/shenchenxi/LLaDA-8B-Instruct"
 
 
 class LLMClient(Protocol):
@@ -21,9 +21,12 @@ class LLMClient(Protocol):
 
 @dataclass
 class TransformersLLMClient:
-    model_path: str = DEFAULT_LOCAL_LLAMA_PATH
+    model_path: str = DEFAULT_LOCAL_MODEL_PATH
     max_new_tokens: int = 768
     temperature: float = 0.0
+    device_map: str = "auto"
+    torch_dtype: str = "auto"
+    trust_remote_code: bool = True
 
     def __post_init__(self) -> None:
         self._pipeline = None
@@ -38,15 +41,22 @@ class TransformersLLMClient:
             },
             {"role": "user", "content": prompt},
         ]
-        result = self._pipeline(
-            messages,
-            max_new_tokens=self.max_new_tokens,
-            do_sample=self.temperature > 0,
-            temperature=self.temperature if self.temperature > 0 else None,
-        )
+        generation_kwargs = {
+            "max_new_tokens": self.max_new_tokens,
+            "do_sample": self.temperature > 0,
+        }
+        if self.temperature > 0:
+            generation_kwargs["temperature"] = self.temperature
+        try:
+            result = self._pipeline(messages, **generation_kwargs)
+        except Exception:
+            rendered = self._render_chat_prompt(prompt)
+            result = self._pipeline(rendered, **generation_kwargs)
         generated = result[0]["generated_text"]
         if isinstance(generated, list):
             return generated[-1]["content"]
+        if generated.startswith(prompt):
+            return generated[len(prompt) :]
         return generated
 
     def _build_pipeline(self):
@@ -54,13 +64,22 @@ class TransformersLLMClient:
 
         model_dir = Path(self.model_path)
         if not model_dir.exists():
-            raise FileNotFoundError(f"Local Llama model path does not exist: {self.model_path}")
+            raise FileNotFoundError(f"Local model path does not exist: {self.model_path}")
         return pipeline(
             "text-generation",
             model=str(model_dir),
             tokenizer=str(model_dir),
-            device_map="auto",
-            torch_dtype="auto",
+            device_map=self.device_map,
+            torch_dtype=self.torch_dtype,
+            trust_remote_code=self.trust_remote_code,
+        )
+
+    def _render_chat_prompt(self, prompt: str) -> str:
+        return (
+            "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n"
+            "You extract Information Units and return strict JSON only."
+            "<|eot_id|><|start_header_id|>user<|end_header_id|>\n"
+            f"{prompt}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n"
         )
 
 
@@ -140,4 +159,3 @@ class NERLLMInformationParser:
             if key in value:
                 default[key] = float(value[key])
         return default
-

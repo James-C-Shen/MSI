@@ -10,7 +10,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from te_msi import Task, build_default_runner, build_runner
-from te_msi.parser.ner_llm_parser import NERLLMInformationParser, TransformersLLMClient
+from te_msi.parser.ner_llm_parser import DEFAULT_LOCAL_MODEL_PATH, NERLLMInformationParser, TransformersLLMClient
 
 
 def main() -> None:
@@ -22,7 +22,7 @@ def main() -> None:
     parser.add_argument("--instruction", default="generate treatment advice")
     parser.add_argument("--threshold", type=float, default=0.8)
     parser.add_argument("--parser", choices=["rule", "ner_llm"], default="rule")
-    parser.add_argument("--llm-model-path", default=r"D:\LLM\Llama-3.2-3B-Instruct")
+    parser.add_argument("--llm-model-path", default=DEFAULT_LOCAL_MODEL_PATH)
     args = parser.parse_args()
 
     task = Task(
