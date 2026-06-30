@@ -2,6 +2,7 @@ import unittest
 import json
 import subprocess
 import sys
+from json import JSONDecoder
 
 from te_msi import Task
 from te_msi import Action, build_default_runner
@@ -15,6 +16,19 @@ CD4=123，
 
 
 class InformationUnitParserTests(unittest.TestCase):
+    def _parse_json_documents(self, text: str):
+        decoder = JSONDecoder()
+        documents = []
+        index = 0
+        while index < len(text):
+            while index < len(text) and text[index].isspace():
+                index += 1
+            if index >= len(text):
+                break
+            payload, index = decoder.raw_decode(text, index)
+            documents.append(payload)
+        return documents
+
     def test_chinese_medical_prompt_extracts_expected_information_units(self):
         task = Task("demo", "medical_recommendation", "生成治疗建议", utility_threshold=0.8)
 
@@ -109,10 +123,9 @@ class InformationUnitParserTests(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        json_lines = [line for line in completed.stdout.splitlines() if line.startswith("{")]
-        self.assertEqual(len(json_lines), 2)
-        first = json.loads(json_lines[0])
-        second = json.loads(json_lines[1])
+        documents = self._parse_json_documents(completed.stdout)
+        self.assertEqual(len(documents), 2)
+        first, second = documents
 
         self.assertEqual(first["task"]["task_type"], "medical_recommendation")
         self.assertEqual(first["information_units"][0]["raw_content"], "张三")

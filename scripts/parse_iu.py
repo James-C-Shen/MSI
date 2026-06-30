@@ -68,7 +68,7 @@ def run_interactive(args) -> None:
         if prompt.lower() in {"exit", "quit", ":q"}:
             break
         payload = parse_prompt(prompt, args, iu_parser)
-        print(json.dumps(payload, ensure_ascii=False), flush=True)
+        print(json.dumps(payload, ensure_ascii=False, indent=2), flush=True)
 
 
 def main() -> None:
