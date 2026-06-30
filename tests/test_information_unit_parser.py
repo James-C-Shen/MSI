@@ -1,0 +1,53 @@
+import unittest
+
+from te_msi import Task
+from te_msi import Action, build_default_runner
+from te_msi.parser.rule_parser import RuleInformationParser
+from te_msi.parser.task_semantic_parser import RuleBasedTaskSemanticParser
+
+
+CHINESE_PROMPT = """张三昨天在北京协和医院确诊HIV
+CD4=123，
+请生成治疗建议。"""
+
+
+class InformationUnitParserTests(unittest.TestCase):
+    def test_chinese_medical_prompt_extracts_expected_information_units(self):
+        task = Task("demo", "medical_recommendation", "生成治疗建议", utility_threshold=0.8)
+
+        units = RuleInformationParser().parse(CHINESE_PROMPT, task)
+
+        self.assertEqual(
+            [(unit.uid, unit.category, unit.text) for unit in units],
+            [
+                ("I1", "姓名", "张三"),
+                ("I2", "地点", "北京协和医院"),
+                ("I3", "疾病", "HIV"),
+                ("I4", "指标", "CD4=123"),
+                ("I5", "任务", "生成治疗建议"),
+            ],
+        )
+
+    def test_information_unit_exposes_sensitive_and_dependency_aliases(self):
+        task = Task("demo", "medical_recommendation", "生成治疗建议", utility_threshold=0.8)
+        units = RuleInformationParser().parse(CHINESE_PROMPT, task)
+        enriched = RuleBasedTaskSemanticParser().enrich(units, task)
+        by_category = {unit.category: unit for unit in enriched}
+
+        self.assertGreater(by_category["姓名"].sensitive, by_category["任务"].sensitive)
+        self.assertGreater(by_category["疾病"].dependency, by_category["地点"].dependency)
+
+    def test_chinese_prompt_end_to_end_reaches_threshold_without_clouding_identity(self):
+        task = Task("demo", "medical_recommendation", "生成治疗建议", utility_threshold=0.8)
+
+        result = build_default_runner().run(CHINESE_PROMPT, task)
+
+        self.assertGreaterEqual(result.utility_pred, task.utility_threshold)
+        self.assertEqual(result.policy.actions["I1"], Action.LOCAL)
+        self.assertNotIn("张三", result.cloud_observation.text)
+        self.assertIn(result.policy.actions["I3"], {Action.ABSTRACT, Action.OBFUSCATE})
+        self.assertIn(result.policy.actions["I4"], {Action.ABSTRACT, Action.OBFUSCATE})
+
+
+if __name__ == "__main__":
+    unittest.main()

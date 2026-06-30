@@ -7,15 +7,15 @@ class RuleBasedAbstractor:
     def transform(self, unit: InformationUnit, task: Task) -> str:
         if unit.abstract_text:
             return unit.abstract_text
-        if unit.category == "name":
+        if unit.category in {"name", "姓名"}:
             return "a patient"
-        if unit.category == "hospital":
-            return "tertiary hospital" if "Union" in unit.text else "medical institution"
-        if unit.category == "time":
+        if unit.category in {"hospital", "地点"}:
+            return "tertiary hospital" if ("Union" in unit.text or "协和" in unit.text) else "medical institution"
+        if unit.category in {"time", "时间"}:
             return "recently"
-        if unit.category == "disease":
+        if unit.category in {"disease", "疾病"}:
             return "infectious disease" if unit.text.lower() == "hiv" else "disease"
-        if unit.category == "lab_test":
+        if unit.category in {"lab_test", "指标"}:
             return self._abstract_lab(unit.text)
         return unit.text
 
@@ -28,4 +28,3 @@ class RuleBasedAbstractor:
                 return "CD4 test result"
             return "low CD4 count" if value < 200 else "CD4 test result"
         return "lab test result"
-

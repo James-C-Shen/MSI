@@ -74,8 +74,14 @@ class PolicyRunner:
 def build_default_runner() -> PolicyRunner:
     utility = RuleBasedUtilityEstimator()
     tie = RuleBasedTIEEstimator()
+    return build_runner(parser=RuleInformationParser(), utility=utility, tie=tie)
+
+
+def build_runner(parser, utility=None, tie=None) -> PolicyRunner:
+    utility = utility or RuleBasedUtilityEstimator()
+    tie = tie or RuleBasedTIEEstimator()
     return PolicyRunner(
-        parser=RuleInformationParser(),
+        parser=parser,
         semantic_parser=RuleBasedTaskSemanticParser(),
         observation_builder=CloudObservationBuilder(),
         utility_estimator=utility,
@@ -85,4 +91,3 @@ def build_default_runner() -> PolicyRunner:
         cloud_client=LocalMockCloudLLM(),
         local_fusion=LocalMockFusion(),
     )
-

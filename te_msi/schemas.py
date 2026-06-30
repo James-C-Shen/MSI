@@ -29,10 +29,102 @@ class InformationUnit:
     end: int | None = None
     abstract_text: str | None = None
     obfuscated_text: str | None = None
+    processing_utility: dict[str, float] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def raw_content(self) -> str:
+        return self.text
+
+    @raw_content.setter
+    def raw_content(self, value: str) -> None:
+        self.text = value
+
+    @property
+    def semantic_category(self) -> str:
+        return self.category
+
+    @semantic_category.setter
+    def semantic_category(self, value: str) -> None:
+        self.category = value
+
+    @property
+    def privacy_risk(self) -> float:
+        return self.sensitivity
+
+    @privacy_risk.setter
+    def privacy_risk(self, value: float) -> None:
+        self.sensitivity = value
+
+    @property
+    def sensitive(self) -> float:
+        return self.sensitivity
+
+    @sensitive.setter
+    def sensitive(self, value: float) -> None:
+        self.sensitivity = value
+
+    @property
+    def dependency(self) -> float:
+        return self.task_dependency
+
+    @dependency.setter
+    def dependency(self, value: float) -> None:
+        self.task_dependency = value
+
+    @property
+    def x_i(self) -> str:
+        return self.raw_content
+
+    @x_i.setter
+    def x_i(self, value: str) -> None:
+        self.raw_content = value
+
+    @property
+    def c_i(self) -> str:
+        return self.semantic_category
+
+    @c_i.setter
+    def c_i(self, value: str) -> None:
+        self.semantic_category = value
+
+    @property
+    def r_i(self) -> float:
+        return self.privacy_risk
+
+    @r_i.setter
+    def r_i(self, value: float) -> None:
+        self.privacy_risk = value
+
+    @property
+    def d_i(self) -> float:
+        return self.task_dependency
+
+    @d_i.setter
+    def d_i(self, value: float) -> None:
+        self.task_dependency = value
+
+    @property
+    def u_i(self) -> dict[str, float]:
+        return self.processing_utility
+
+    @u_i.setter
+    def u_i(self, value: dict[str, float]) -> None:
+        self.processing_utility = value
+
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        payload["raw_content"] = self.raw_content
+        payload["semantic_category"] = self.semantic_category
+        payload["privacy_risk"] = self.privacy_risk
+        payload["sensitive"] = self.sensitive
+        payload["dependency"] = self.dependency
+        payload["x_i"] = self.x_i
+        payload["c_i"] = self.c_i
+        payload["r_i"] = self.r_i
+        payload["d_i"] = self.d_i
+        payload["u_i"] = dict(self.u_i)
+        return payload
 
 
 @dataclass
@@ -140,4 +232,3 @@ class InferenceResult:
             "cloud_output": self.cloud_output,
             "final_output": self.final_output,
         }
-

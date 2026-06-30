@@ -44,6 +44,14 @@ conda run -n prism python scripts/run_inference.py --config configs/debug.yaml -
 
 The output includes structured information units, interpretable policy decisions, cloud observation, TIE breakdown, predicted utility, mock cloud output, and final fused output.
 
+Use the optional NER + local LLM Information Unit parser:
+
+```powershell
+conda run -n prism python scripts/run_inference.py --parser ner_llm --llm-model-path "D:\LLM\Llama-3.2-3B-Instruct" --prompt "张三昨天在北京协和医院确诊HIV CD4=123，请生成治疗建议。" --task-type medical_recommendation --instruction "生成治疗建议" --threshold 0.8
+```
+
+The parser first extracts local NER candidates and then asks the local Llama model to return formal Information Units `I_i=(x_i,c_i,r_i,d_i,u_i)`. If the LLM output is invalid, it falls back to the local rule parser.
+
 Export results:
 
 ```powershell
@@ -127,6 +135,7 @@ conda run -n prism python -m unittest discover -s tests -v
 
 - `te_msi/schemas.py`: TE-MSI core data structures.
 - `te_msi/parser/rule_parser.py`: rule-based Information Parser.
+- `te_msi/parser/ner_llm_parser.py`: NER + local Llama Information Unit Parser.
 - `te_msi/parser/task_semantic_parser.py`: rule-based Task Semantic Parser.
 - `te_msi/transforms/`: Local / Abstract / Obfuscate / Cloud observation construction.
 - `te_msi/exposure/`: rule-based unit exposure, joint exposure, and TIE.

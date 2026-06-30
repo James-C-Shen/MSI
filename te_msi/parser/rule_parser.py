@@ -17,6 +17,9 @@ class RuleInformationParser:
     ]
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
+        if self._contains_chinese(prompt):
+            return self._parse_chinese_medical_prompt(prompt, task)
+
         matches: list[tuple[int, int, str, str]] = []
         for category, pattern in self.patterns:
             for match in pattern.finditer(prompt):
@@ -43,6 +46,41 @@ class RuleInformationParser:
             for index, (start, end, category, text) in enumerate(sorted(matches))
         ]
 
+    def _parse_chinese_medical_prompt(self, prompt: str, task: Task) -> list[InformationUnit]:
+        specs = [
+            ("姓名", re.compile(r"([\u4e00-\u9fff]{2,4}?)(?=昨天|今天|在|确诊)")),
+            ("地点", re.compile(r"在([^，。\n\r,;；]*?(?:医院|诊所|卫生院))")),
+            ("疾病", re.compile(r"(HIV|艾滋病|糖尿病|高血压|肺炎|乙肝)", re.IGNORECASE)),
+            ("指标", re.compile(r"([A-Za-z][A-Za-z0-9_-]*\s*=\s*[0-9.]+)")),
+            ("任务", re.compile(r"(?:请)?(生成[^，。\n\r,;；]*建议)")),
+        ]
+        matches: list[tuple[int, int, str, str]] = []
+        for category, pattern in specs:
+            match = pattern.search(prompt)
+            if not match:
+                continue
+            text = match.group(1).strip().replace(" ", "")
+            start = match.start(1)
+            end = match.end(1)
+            matches.append((start, end, category, text))
+
+        if not matches:
+            return [InformationUnit(uid="I1", text=prompt.strip(), category="内容", start=0, end=len(prompt))]
+
+        return [
+            InformationUnit(
+                uid=f"I{index + 1}",
+                text=text,
+                category=category,
+                start=start,
+                end=end,
+            )
+            for index, (start, end, category, text) in enumerate(matches)
+        ]
+
+    def _contains_chinese(self, prompt: str) -> bool:
+        return any("\u4e00" <= char <= "\u9fff" for char in prompt)
+
     def _task_goal(self, prompt: str, task: Task) -> str | None:
         lower = prompt.lower()
         for phrase in ("generate treatment advice", "treatment advice", "summarize", "polish"):
@@ -60,4 +98,3 @@ class RuleInformationParser:
             result.append((start, end, category, text))
             occupied.append((start, end))
         return result
-

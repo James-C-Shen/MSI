@@ -9,7 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from te_msi import Task, build_default_runner
+from te_msi import Task, build_default_runner, build_runner
+from te_msi.parser.ner_llm_parser import NERLLMInformationParser, TransformersLLMClient
 
 
 def main() -> None:
@@ -20,6 +21,8 @@ def main() -> None:
     parser.add_argument("--task-id", default="demo_001")
     parser.add_argument("--instruction", default="generate treatment advice")
     parser.add_argument("--threshold", type=float, default=0.8)
+    parser.add_argument("--parser", choices=["rule", "ner_llm"], default="rule")
+    parser.add_argument("--llm-model-path", default=r"D:\LLM\Llama-3.2-3B-Instruct")
     args = parser.parse_args()
 
     task = Task(
@@ -28,10 +31,16 @@ def main() -> None:
         instruction=args.instruction,
         utility_threshold=args.threshold,
     )
-    result = build_default_runner().run(args.prompt, task)
-    print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    runner = build_default_runner()
+    if args.parser == "ner_llm":
+        runner = build_runner(
+            parser=NERLLMInformationParser(
+                llm_client=TransformersLLMClient(model_path=args.llm_model_path)
+            )
+        )
+    result = runner.run(args.prompt, task)
+    print(json.dumps(result.to_dict(), ensure_ascii=True, indent=2))
 
 
 if __name__ == "__main__":
     main()
-
