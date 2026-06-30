@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from te_msi.parser.few_shot_examples import render_few_shot_examples
 from te_msi.parser.gliner_extractor import DEFAULT_GLINER_MODEL, GLiNERCandidateExtractor
+from te_msi.parser.iu_pipeline import InformationUnitPipeline
+from te_msi.parser.regex_extractor import RegexInformationExtractor
 from te_msi.parser.rule_parser import RuleInformationParser
-from te_msi.parser.task_parser import RuleBasedTaskParser
+from te_msi.parser.semantic_parser import LlamaSemanticParser
 from te_msi.schemas import InformationUnit, Task
 
 
@@ -160,161 +160,28 @@ class NERLLMInformationParser:
             threshold=gliner_threshold,
             device=gliner_device,
             fallback_parser=self.fallback_parser,
+            include_fallback=False,
+        )
+        self.regex_extractor = RegexInformationExtractor(self.fallback_parser)
+        self.semantic_parser = LlamaSemanticParser(self.llm_client if self.use_llm else None, use_few_shot=self.use_few_shot)
+        self.pipeline = InformationUnitPipeline(
+            regex_extractor=self.regex_extractor,
+            gliner_extractor=self.candidate_extractor,
+            semantic_parser=self.semantic_parser if self.use_llm else None,
         )
 
     def preload(self) -> None:
-        if hasattr(self.candidate_extractor, "preload"):
-            self.candidate_extractor.preload()
-        if self.use_llm and self.llm_client is not None and hasattr(self.llm_client, "preload"):
-            self.llm_client.preload()
+        self.pipeline.preload()
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
         _, units = self.parse_with_task(prompt, task)
         return units
 
     def parse_with_task(self, prompt: str, task: Task) -> tuple[Task, list[InformationUnit]]:
-        local_task = self._infer_local_task(prompt, task)
-        candidates = self.candidate_extractor.parse(prompt, local_task)
-        if not self.use_llm:
-            return local_task, candidates
-        if self.llm_client is None:
-            return local_task, candidates
-        llm_prompt = self._build_llm_prompt(prompt, local_task, candidates)
-        try:
-            raw = self.llm_client.generate(llm_prompt)
-            llm_task, units = self._parse_llm_json(raw, local_task)
-        except Exception:
-            return local_task, candidates
-        return llm_task, self._merge_units(candidates, units)
-
-    def _infer_local_task(self, prompt: str, task: Task) -> Task:
-        task_type = None if task.task_type == "general_qa" else task.task_type
-        instruction = None if self._is_placeholder_instruction(task.instruction) else task.instruction
-        return RuleBasedTaskParser().parse(
-            prompt=prompt,
-            task_id=task.task_id,
-            task_type=task_type,
-            instruction=instruction,
-            threshold=task.utility_threshold,
-        )
+        return self.pipeline.parse_with_task(prompt, task)
 
     def _build_llm_prompt(self, prompt: str, task: Task, candidates: list[InformationUnit]) -> str:
-        candidate_payload = [
-            {
-                "uid": unit.uid,
-                "text": unit.text,
-                "category": unit.category,
-                "privacy_risk": unit.privacy_risk,
-                "task_dependency": unit.task_dependency,
-            }
-            for unit in candidates
-        ]
-        few_shot_block = f"\n\n{render_few_shot_examples()}" if self.use_few_shot else ""
-        return (
-            "Identify the task category and parse the prompt into Information Units.\n"
-            "The task_type should be a concise snake_case category inferred from the prompt, "
-            "such as medical_recommendation, medical_diagnosis, financial_advice, legal_consultation, "
-            "travel_planning, study_planning, document_polishing, or general_qa. You may create a better "
-            "snake_case category when these do not fit.\n"
-            "Return strict JSON with this schema:\n"
-            "{\n"
-            '  "task": {"task_type": "...", "instruction": "..."},\n'
-            '  "information_units": [\n'
-            '    {"id": "I1", "raw_content": "...", "semantic_category": "...", '
-            '"privacy_risk": 0.0, "task_dependency": 0.0}\n'
-            "  ]\n"
-            "}\n"
-            "For this extraction stage, privacy_risk and task_dependency must be 0.0.\n"
-            "Always include the user's task goal/instruction as one Information Unit, "
-            'usually with semantic_category "task goal" or "任务". Do not return only '
-            "background entities when the prompt asks for advice, planning, polishing, or analysis.\n"
-            "Use the NER/rule candidates as evidence, and add missing task-goal units when needed.\n\n"
-            f"{few_shot_block}\n\n"
-            f"Seed task type: {task.task_type}\n"
-            f"Seed instruction: {task.instruction}\n"
-            f"Prompt: {prompt}\n"
-            f"NER candidates: {json.dumps(candidate_payload, ensure_ascii=False)}"
-        )
+        return self.semantic_parser.build_prompt(prompt, task, candidates)
 
     def _parse_llm_json(self, raw: str, seed_task: Task) -> tuple[Task, list[InformationUnit]]:
-        payload = json.loads(self._extract_json_payload(raw))
-        if isinstance(payload, list):
-            return seed_task, self._parse_units(payload)
-
-        task_payload = payload.get("task", {})
-        parsed_task = Task(
-            task_id=seed_task.task_id,
-            task_type=task_payload.get("task_type") or seed_task.task_type,
-            instruction=self._choose_instruction(task_payload.get("instruction"), seed_task.instruction),
-            domain=seed_task.domain,
-            utility_threshold=seed_task.utility_threshold,
-            metadata=dict(seed_task.metadata),
-        )
-        units_payload = payload.get("information_units", [])
-        return parsed_task, self._parse_units(units_payload)
-
-    def _parse_units(self, payload: list[dict]) -> list[InformationUnit]:
-        units: list[InformationUnit] = []
-        for index, item in enumerate(payload):
-            unit = InformationUnit(
-                uid=item.get("id", item.get("uid", f"I{index + 1}")),
-                text=item.get("raw_content", item.get("x_i")),
-                category=item.get("semantic_category", item.get("c_i")),
-                sensitivity=0.0,
-                task_dependency=0.0,
-            )
-            units.append(unit)
-        return units
-
-    def _merge_units(self, candidates: list[InformationUnit], llm_units: list[InformationUnit]) -> list[InformationUnit]:
-        if not llm_units:
-            return candidates
-
-        merged: list[InformationUnit] = []
-        seen: set[str] = set()
-        by_text = {unit.raw_content: unit for unit in llm_units}
-        for candidate in candidates:
-            unit = by_text.get(candidate.raw_content, candidate)
-            key = unit.raw_content
-            if key in seen:
-                continue
-            merged.append(unit)
-            seen.add(key)
-
-        for unit in llm_units:
-            key = unit.raw_content
-            if key in seen or self._is_text_covered(key, seen):
-                continue
-            merged.append(unit)
-            seen.add(key)
-
-        for index, unit in enumerate(merged, start=1):
-            unit.uid = f"I{index}"
-            unit.sensitivity = 0.0
-            unit.task_dependency = 0.0
-        return merged
-
-    def _is_text_covered(self, text: str, seen: set[str]) -> bool:
-        return any(text in existing or existing in text for existing in seen)
-
-    def _choose_instruction(self, llm_instruction: str | None, seed_instruction: str) -> str:
-        if llm_instruction and not self._is_placeholder_instruction(llm_instruction):
-            return llm_instruction
-        return seed_instruction
-
-    def _is_placeholder_instruction(self, instruction: str | None) -> bool:
-        if not instruction:
-            return True
-        normalized = instruction.strip().lower()
-        return normalized in {"answer the user request", "answer user request", "回答用户请求"}
-
-    def _extract_json_payload(self, raw: str) -> str:
-        stripped = raw.strip()
-        if (stripped.startswith("[") and stripped.endswith("]")) or (
-            stripped.startswith("{") and stripped.endswith("}")
-        ):
-            return stripped
-        match = re.search(r"(\{[\s\S]*\}|\[[\s\S]*\])", stripped)
-        if not match:
-            raise ValueError("LLM output does not contain a JSON payload")
-        return match.group(0)
+        return self.semantic_parser.parse_json(raw, seed_task)

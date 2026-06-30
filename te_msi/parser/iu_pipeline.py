@@ -1,0 +1,73 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Protocol
+
+from te_msi.parser.merger import InformationUnitMergerValidator
+from te_msi.parser.regex_extractor import RegexInformationExtractor
+from te_msi.parser.task_parser import RuleBasedTaskParser
+from te_msi.schemas import InformationUnit, Task
+
+
+class UnitExtractor(Protocol):
+    def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
+        ...
+
+
+class SemanticParser(Protocol):
+    def parse(self, prompt: str, task: Task, candidates: list[InformationUnit]) -> tuple[Task, list[InformationUnit]]:
+        ...
+
+
+@dataclass
+class InformationUnitPipeline:
+    """Regex + GLiNER + Llama semantic parser + merger/validator pipeline."""
+
+    regex_extractor: UnitExtractor = field(default_factory=RegexInformationExtractor)
+    gliner_extractor: UnitExtractor | None = None
+    semantic_parser: SemanticParser | None = None
+    merger: InformationUnitMergerValidator = field(default_factory=InformationUnitMergerValidator)
+    task_parser: RuleBasedTaskParser = field(default_factory=RuleBasedTaskParser)
+
+    def preload(self) -> None:
+        for component in (self.regex_extractor, self.gliner_extractor, self.semantic_parser):
+            if component is not None and hasattr(component, "preload"):
+                component.preload()
+
+    def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
+        _, units = self.parse_with_task(prompt, task)
+        return units
+
+    def parse_with_task(self, prompt: str, task: Task) -> tuple[Task, list[InformationUnit]]:
+        local_task = self._infer_local_task(prompt, task)
+        regex_units = self.regex_extractor.parse(prompt, local_task)
+        gliner_units = self.gliner_extractor.parse(prompt, local_task) if self.gliner_extractor is not None else []
+        candidates = self.merger.merge(prompt, regex_units, gliner_units, [])
+
+        semantic_task = local_task
+        semantic_units: list[InformationUnit] = []
+        if self.semantic_parser is not None:
+            try:
+                semantic_task, semantic_units = self.semantic_parser.parse(prompt, local_task, candidates)
+            except Exception:
+                semantic_task, semantic_units = local_task, []
+
+        units = self.merger.merge(prompt, regex_units, gliner_units, semantic_units)
+        return semantic_task, units
+
+    def _infer_local_task(self, prompt: str, task: Task) -> Task:
+        task_type = None if task.task_type == "general_qa" else task.task_type
+        instruction = None if self._is_placeholder_instruction(task.instruction) else task.instruction
+        return self.task_parser.parse(
+            prompt=prompt,
+            task_id=task.task_id,
+            task_type=task_type,
+            instruction=instruction,
+            threshold=task.utility_threshold,
+        )
+
+    def _is_placeholder_instruction(self, instruction: str | None) -> bool:
+        if not instruction:
+            return True
+        normalized = instruction.strip().lower()
+        return normalized in {"answer the user request", "answer user request", "回答用户请求"}

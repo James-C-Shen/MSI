@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from te_msi.schemas import InformationUnit
+
+
+@dataclass
+class InformationUnitMergerValidator:
+    """Align, deduplicate, and validate IU candidates from all parser stages."""
+
+    def merge(
+        self,
+        prompt: str,
+        regex_units: list[InformationUnit],
+        gliner_units: list[InformationUnit],
+        semantic_units: list[InformationUnit],
+    ) -> list[InformationUnit]:
+        candidates = self._merge_candidates([regex_units, gliner_units])
+        if not semantic_units:
+            return self._finalize(candidates, prompt)
+
+        merged: list[InformationUnit] = []
+        semantic_by_text = {unit.raw_content.lower(): unit for unit in semantic_units if unit.raw_content}
+        for candidate in candidates:
+            semantic_unit = semantic_by_text.get(candidate.raw_content.lower())
+            merged.append(self._choose_unit(candidate, semantic_unit, prompt))
+
+        for unit in semantic_units:
+            if not self._is_valid_semantic_unit(unit, prompt):
+                continue
+            if self._is_unit_covered(unit, merged):
+                continue
+            merged.append(unit)
+
+        return self._finalize(merged, prompt)
+
+    def _merge_candidates(self, groups: list[list[InformationUnit]]) -> list[InformationUnit]:
+        merged: list[InformationUnit] = []
+        for group in groups:
+            for unit in group:
+                if not self._is_valid_candidate(unit):
+                    continue
+                if self._is_unit_covered(unit, merged):
+                    continue
+                merged.append(unit)
+        return sorted(merged, key=self._sort_key)
+
+    def _choose_unit(self, candidate: InformationUnit, semantic_unit: InformationUnit | None, prompt: str) -> InformationUnit:
+        if semantic_unit is None or not self._is_valid_semantic_unit(semantic_unit, prompt):
+            return candidate
+        semantic_unit.start = candidate.start if semantic_unit.start is None else semantic_unit.start
+        semantic_unit.end = candidate.end if semantic_unit.end is None else semantic_unit.end
+        return semantic_unit
+
+    def _finalize(self, units: list[InformationUnit], prompt: str) -> list[InformationUnit]:
+        finalized: list[InformationUnit] = []
+        for unit in sorted(units, key=self._sort_key):
+            if not self._is_valid_candidate(unit):
+                continue
+            if unit.start is None or unit.end is None:
+                self._attach_span(unit, prompt)
+            unit.sensitivity = 0.0
+            unit.task_dependency = 0.0
+            if self._is_unit_covered(unit, finalized):
+                continue
+            finalized.append(unit)
+
+        for index, unit in enumerate(finalized, start=1):
+            unit.uid = f"I{index}"
+        return finalized
+
+    def _attach_span(self, unit: InformationUnit, prompt: str) -> None:
+        start = prompt.lower().find(unit.raw_content.lower())
+        if start >= 0:
+            unit.start = start
+            unit.end = start + len(unit.raw_content)
+
+    def _is_valid_candidate(self, unit: InformationUnit) -> bool:
+        return bool(unit.raw_content and unit.semantic_category)
+
+    def _is_valid_semantic_unit(self, unit: InformationUnit, prompt: str) -> bool:
+        if not self._is_valid_candidate(unit):
+            return False
+        if unit.raw_content.lower() in prompt.lower():
+            return True
+        return unit.semantic_category.lower().replace(" ", "_") in {
+            "task_goal",
+            "constraint",
+            "preference",
+            "reasoning_evidence",
+        }
+
+    def _is_unit_covered(self, unit: InformationUnit, merged: list[InformationUnit]) -> bool:
+        text = unit.raw_content.lower()
+        for existing in merged:
+            existing_text = existing.raw_content.lower()
+            if text == existing_text:
+                return True
+            if text in existing_text or existing_text in text:
+                return True
+            if self._overlaps(unit, existing):
+                return True
+        return False
+
+    def _overlaps(self, left: InformationUnit, right: InformationUnit) -> bool:
+        if left.start is None or left.end is None or right.start is None or right.end is None:
+            return False
+        return not (left.end <= right.start or left.start >= right.end)
+
+    def _sort_key(self, unit: InformationUnit) -> tuple[int, str]:
+        return (unit.start if unit.start is not None else 10**9, unit.raw_content)

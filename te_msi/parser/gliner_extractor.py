@@ -57,6 +57,7 @@ class GLiNERCandidateExtractor:
     device: str = "auto"
     model: GLiNERModel | None = None
     fallback_parser: RuleInformationParser = field(default_factory=RuleInformationParser)
+    include_fallback: bool = True
 
     def preload(self) -> None:
         if self.model is None:
@@ -64,7 +65,7 @@ class GLiNERCandidateExtractor:
         self._move_model_to_device()
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
-        rule_units = self.fallback_parser.parse(prompt, task)
+        rule_units = self.fallback_parser.parse(prompt, task) if self.include_fallback else []
         try:
             entities = self._predict(prompt)
         except Exception:
@@ -124,6 +125,7 @@ class GLiNERCandidateExtractor:
                 end=end if end >= 0 else None,
                 sensitivity=0.0,
                 task_dependency=0.0,
+                metadata={"source": "gliner"},
             )
             for index, (start, end, label, text) in enumerate(deduped)
         ]
@@ -147,6 +149,7 @@ class GLiNERCandidateExtractor:
     def _merge_units(self, rule_units: list[InformationUnit], gliner_units: list[InformationUnit]) -> list[InformationUnit]:
         merged: list[InformationUnit] = []
         for unit in rule_units:
+            unit.metadata["source"] = "regex"
             if self._is_unit_covered(unit, merged):
                 continue
             merged.append(unit)
