@@ -22,8 +22,8 @@ class InformationUnit:
     text: str
     category: str
     role: str | None = None
-    sensitivity: float = 0.5
-    task_dependency: float = 0.5
+    sensitivity: float = 0.0
+    task_dependency: float = 0.0
     rarity: float = 0.5
     start: int | None = None
     end: int | None = None

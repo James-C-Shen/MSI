@@ -13,7 +13,6 @@ from te_msi import Task
 from te_msi.parser.ner_llm_parser import DEFAULT_LOCAL_MODEL_PATH, NERLLMInformationParser, TransformersLLMClient
 from te_msi.parser.rule_parser import RuleInformationParser
 from te_msi.parser.task_parser import RuleBasedTaskParser
-from te_msi.parser.task_semantic_parser import RuleBasedTaskSemanticParser
 
 
 def build_parser(args):
@@ -57,12 +56,11 @@ def main() -> None:
     )
     iu_parser = build_parser(args)
     units = iu_parser.parse(prompt, task)
-    units = RuleBasedTaskSemanticParser().enrich(units, task)
     payload = {
         "task": task.to_dict(),
         "information_units": [unit.to_dict() for unit in units],
     }
-    print(json.dumps(payload, ensure_ascii=True, indent=2))
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

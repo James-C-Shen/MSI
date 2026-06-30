@@ -91,6 +91,8 @@ class InformationUnitParserTests(unittest.TestCase):
         self.assertEqual(payload["task"]["instruction"], "生成治疗建议")
         self.assertEqual(payload["information_units"][0]["id"], "I1")
         self.assertEqual(payload["information_units"][0]["raw_content"], "张三")
+        self.assertEqual(payload["information_units"][0]["privacy_risk"], 0.0)
+        self.assertEqual(payload["information_units"][0]["task_dependency"], 0.0)
         self.assertEqual(payload["information_units"][2]["semantic_category"], "疾病")
 
 

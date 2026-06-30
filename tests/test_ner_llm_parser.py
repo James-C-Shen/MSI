@@ -41,19 +41,19 @@ class NERLLMInformationParserTests(unittest.TestCase):
                 ("I5", "生成治疗建议", "推理目标"),
             ],
         )
-        self.assertEqual(units[0].privacy_risk, 0.95)
+        self.assertEqual(units[0].privacy_risk, 0.0)
         self.assertEqual(units[3].x_i, "CD4=123")
         self.assertEqual(units[3].c_i, "实验室指标")
-        self.assertEqual(units[3].r_i, 0.85)
-        self.assertEqual(units[3].d_i, 0.95)
+        self.assertEqual(units[3].r_i, 0.0)
+        self.assertEqual(units[3].d_i, 0.0)
         self.assertEqual(
             units[3].to_dict(),
             {
                 "id": "I4",
                 "raw_content": "CD4=123",
                 "semantic_category": "实验室指标",
-                "privacy_risk": 0.85,
-                "task_dependency": 0.95,
+                "privacy_risk": 0.0,
+                "task_dependency": 0.0,
             },
         )
 

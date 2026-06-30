@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Protocol
 
 from te_msi.parser.rule_parser import RuleInformationParser
-from te_msi.parser.task_semantic_parser import RuleBasedTaskSemanticParser
 from te_msi.schemas import InformationUnit, Task
 
 
@@ -90,14 +89,12 @@ class NERLLMInformationParser:
         self,
         llm_client: LLMClient | None = None,
         fallback_parser: RuleInformationParser | None = None,
-        semantic_parser: RuleBasedTaskSemanticParser | None = None,
     ) -> None:
         self.llm_client = llm_client if llm_client is not None else TransformersLLMClient()
         self.fallback_parser = fallback_parser or RuleInformationParser()
-        self.semantic_parser = semantic_parser or RuleBasedTaskSemanticParser()
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
-        candidates = self.semantic_parser.enrich(self.fallback_parser.parse(prompt, task), task)
+        candidates = self.fallback_parser.parse(prompt, task)
         llm_prompt = self._build_llm_prompt(prompt, task, candidates)
         try:
             raw = self.llm_client.generate(llm_prompt)
@@ -119,8 +116,8 @@ class NERLLMInformationParser:
         ]
         return (
             "Parse the prompt into Information Units I_i=(id,x_i,c_i,r_i,d_i).\n"
-            "x_i is raw content, c_i is semantic category, r_i is privacy risk in [0,1], "
-            "d_i is task dependency in [0,1].\n"
+            "x_i is raw content, c_i is semantic category. For this extraction stage, "
+            "set r_i=0.0 and d_i=0.0 for every unit.\n"
             "Use the NER candidates as evidence. Return only a JSON array.\n\n"
             f"Task type: {task.task_type}\n"
             f"Instruction: {task.instruction}\n"
@@ -136,8 +133,8 @@ class NERLLMInformationParser:
                 uid=item.get("id", item.get("uid", f"I{index + 1}")),
                 text=item["x_i"],
                 category=item["c_i"],
-                sensitivity=float(item["r_i"]),
-                task_dependency=float(item["d_i"]),
+                sensitivity=0.0,
+                task_dependency=0.0,
             )
             units.append(unit)
         return units
