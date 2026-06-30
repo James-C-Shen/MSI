@@ -95,6 +95,25 @@ class InformationUnitParserTests(unittest.TestCase):
         self.assertEqual(payload["information_units"][0]["task_dependency"], 0.0)
         self.assertEqual(payload["information_units"][2]["semantic_category"], "疾病")
 
+    def test_chinese_financial_prompt_extracts_structured_candidates(self):
+        prompt = "王五今年30岁，月收入18000元，有房贷每月6000元，存款20万元，风险偏好中等，请给出理财规划建议。"
+        task = Task("demo", "financial_advice", "给出理财规划建议", utility_threshold=0.8)
+
+        units = RuleInformationParser().parse(prompt, task)
+
+        self.assertEqual(
+            [(unit.text, unit.category) for unit in units],
+            [
+                ("王五", "姓名"),
+                ("30岁", "年龄"),
+                ("月收入18000元", "收入"),
+                ("房贷每月6000元", "负债"),
+                ("存款20万元", "资产"),
+                ("风险偏好中等", "风险偏好"),
+                ("给出理财规划建议", "任务"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

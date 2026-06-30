@@ -48,24 +48,37 @@ class RuleInformationParser:
 
     def _parse_chinese_medical_prompt(self, prompt: str, task: Task) -> list[InformationUnit]:
         specs = [
-            ("姓名", re.compile(r"([\u4e00-\u9fff]{2,4}?)(?=昨天|今天|在|确诊)")),
-            ("地点", re.compile(r"在([^，。\n\r,;；]*?(?:医院|诊所|卫生院))")),
-            ("疾病", re.compile(r"(HIV|艾滋病|糖尿病|高血压|肺炎|乙肝)", re.IGNORECASE)),
-            ("指标", re.compile(r"([A-Za-z][A-Za-z0-9_-]*\s*=\s*[0-9.]+)")),
+            ("姓名", re.compile(r"([\u4e00-\u9fff]{2,4}?)(?=今年|昨天|今天|将在|将|计划|最近|在|于)")),
+            ("年龄", re.compile(r"([0-9]{1,3}\s*岁)")),
+            ("时间", re.compile(r"([0-9]{1,2}月[0-9]{1,2}日(?:至|到|-)[0-9]{1,2}月[0-9]{1,2}日)")),
+            ("时间", re.compile(r"(国庆期间|春节期间|暑假|寒假|未来[0-9]+年内)")),
+            ("指标", re.compile(r"((?:空腹血糖|餐后血糖|血糖|CD4|HbA1c|ALT|AST|CRP)\s*[=＝]?\s*[0-9.]+)", re.IGNORECASE)),
+            ("地点", re.compile(r"(?:在|于)([^，。\n\r,;；]*?(?:医院|诊所|卫生院))")),
+            ("地点", re.compile(r"(?:去|前往|到)(日本|云南|北京|上海|广州|深圳|美国|欧洲|泰国|新加坡|韩国)(?=旅游|旅行|出差|留学|游玩|。|，|,|$)")),
+            ("疾病", re.compile(r"(HIV|艾滋病|[0-9一二两]?型糖尿病|糖尿病|高血压|肺炎|乙肝)", re.IGNORECASE)),
+            ("收入", re.compile(r"(月收入\s*[0-9.]+元?)")),
+            ("负债", re.compile(r"(房贷每月\s*[0-9.]+元?)")),
+            ("资产", re.compile(r"(存款\s*[0-9.]+万?元?)")),
+            ("风险偏好", re.compile(r"(风险偏好[^，。\n\r,;；]*)")),
+            ("任务", re.compile(r"(?:请)?(给出[^，。\n\r,;；]*建议)")),
+            ("任务", re.compile(r"(?:请)?(制定[^，。\n\r,;；]*(?:计划|规划|行程))")),
             ("任务", re.compile(r"(?:请)?(生成[^，。\n\r,;；]*建议)")),
+            ("任务", re.compile(r"(?:请)?(分析[^，。\n\r,;；]*)")),
         ]
         matches: list[tuple[int, int, str, str]] = []
         for category, pattern in specs:
-            match = pattern.search(prompt)
-            if not match:
-                continue
-            text = match.group(1).strip().replace(" ", "")
-            start = match.start(1)
-            end = match.end(1)
-            matches.append((start, end, category, text))
+            for match in pattern.finditer(prompt):
+                text = match.group(1).strip().replace(" ", "")
+                if category == "姓名" and text in {"昨天", "今天", "最近", "国庆", "春节", "暑假", "寒假"}:
+                    continue
+                start = match.start(1)
+                end = match.end(1)
+                matches.append((start, end, category, text))
 
         if not matches:
             return [InformationUnit(uid="I1", text=prompt.strip(), category="内容", start=0, end=len(prompt))]
+
+        matches = self._dedupe_chinese(matches)
 
         return [
             InformationUnit(
@@ -77,6 +90,16 @@ class RuleInformationParser:
             )
             for index, (start, end, category, text) in enumerate(matches)
         ]
+
+    def _dedupe_chinese(self, matches: list[tuple[int, int, str, str]]) -> list[tuple[int, int, str, str]]:
+        result: list[tuple[int, int, str, str]] = []
+        occupied: list[tuple[int, int]] = []
+        for start, end, category, text in sorted(matches, key=lambda item: (item[0], item[1] - item[0])):
+            if any(not (end <= used_start or start >= used_end) for used_start, used_end in occupied):
+                continue
+            result.append((start, end, category, text))
+            occupied.append((start, end))
+        return result
 
     def _contains_chinese(self, prompt: str) -> bool:
         return any("\u4e00" <= char <= "\u9fff" for char in prompt)

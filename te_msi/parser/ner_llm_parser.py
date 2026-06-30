@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Protocol
 
 from te_msi.parser.rule_parser import RuleInformationParser
+from te_msi.parser.task_parser import RuleBasedTaskParser
 from te_msi.schemas import InformationUnit, Task
 
 
@@ -98,14 +99,26 @@ class NERLLMInformationParser:
         return units
 
     def parse_with_task(self, prompt: str, task: Task) -> tuple[Task, list[InformationUnit]]:
-        candidates = self.fallback_parser.parse(prompt, task)
-        llm_prompt = self._build_llm_prompt(prompt, task, candidates)
+        local_task = self._infer_local_task(prompt, task)
+        candidates = self.fallback_parser.parse(prompt, local_task)
+        llm_prompt = self._build_llm_prompt(prompt, local_task, candidates)
         try:
             raw = self.llm_client.generate(llm_prompt)
-            llm_task, units = self._parse_llm_json(raw, task)
+            llm_task, units = self._parse_llm_json(raw, local_task)
         except Exception:
-            return task, candidates
-        return llm_task, units or candidates
+            return local_task, candidates
+        return llm_task, self._merge_units(candidates, units)
+
+    def _infer_local_task(self, prompt: str, task: Task) -> Task:
+        task_type = None if task.task_type == "general_qa" else task.task_type
+        instruction = None if self._is_placeholder_instruction(task.instruction) else task.instruction
+        return RuleBasedTaskParser().parse(
+            prompt=prompt,
+            task_id=task.task_id,
+            task_type=task_type,
+            instruction=instruction,
+            threshold=task.utility_threshold,
+        )
 
     def _build_llm_prompt(self, prompt: str, task: Task, candidates: list[InformationUnit]) -> str:
         candidate_payload = [
@@ -149,7 +162,7 @@ class NERLLMInformationParser:
         parsed_task = Task(
             task_id=seed_task.task_id,
             task_type=task_payload.get("task_type") or seed_task.task_type,
-            instruction=task_payload.get("instruction") or seed_task.instruction,
+            instruction=self._choose_instruction(task_payload.get("instruction"), seed_task.instruction),
             domain=seed_task.domain,
             utility_threshold=seed_task.utility_threshold,
             metadata=dict(seed_task.metadata),
@@ -169,6 +182,48 @@ class NERLLMInformationParser:
             )
             units.append(unit)
         return units
+
+    def _merge_units(self, candidates: list[InformationUnit], llm_units: list[InformationUnit]) -> list[InformationUnit]:
+        if not llm_units:
+            return candidates
+
+        merged: list[InformationUnit] = []
+        seen: set[str] = set()
+        by_text = {unit.raw_content: unit for unit in llm_units}
+        for candidate in candidates:
+            unit = by_text.get(candidate.raw_content, candidate)
+            key = unit.raw_content
+            if key in seen:
+                continue
+            merged.append(unit)
+            seen.add(key)
+
+        for unit in llm_units:
+            key = unit.raw_content
+            if key in seen or self._is_text_covered(key, seen):
+                continue
+            merged.append(unit)
+            seen.add(key)
+
+        for index, unit in enumerate(merged, start=1):
+            unit.uid = f"I{index}"
+            unit.sensitivity = 0.0
+            unit.task_dependency = 0.0
+        return merged
+
+    def _is_text_covered(self, text: str, seen: set[str]) -> bool:
+        return any(text in existing or existing in text for existing in seen)
+
+    def _choose_instruction(self, llm_instruction: str | None, seed_instruction: str) -> str:
+        if llm_instruction and not self._is_placeholder_instruction(llm_instruction):
+            return llm_instruction
+        return seed_instruction
+
+    def _is_placeholder_instruction(self, instruction: str | None) -> bool:
+        if not instruction:
+            return True
+        normalized = instruction.strip().lower()
+        return normalized in {"answer the user request", "answer user request", "回答用户请求"}
 
     def _extract_json_payload(self, raw: str) -> str:
         stripped = raw.strip()

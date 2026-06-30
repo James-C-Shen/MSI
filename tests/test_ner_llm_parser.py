@@ -43,6 +43,22 @@ class BadLLMClient:
         return "not json"
 
 
+class PartialMedicalLLMClient:
+    def generate(self, prompt: str) -> str:
+        return """
+        {
+          "task": {
+            "task_type": "medical_recommendation",
+            "instruction": "answer the user request"
+          },
+          "information_units": [
+            {"id": "I1", "raw_content": "上海瑞金医院", "semantic_category": "地点", "privacy_risk": 0.0, "task_dependency": 0.0},
+            {"id": "I2", "raw_content": "糖尿病", "semantic_category": "疾病", "privacy_risk": 0.0, "task_dependency": 0.0}
+          ]
+        }
+        """
+
+
 class NERLLMInformationParserTests(unittest.TestCase):
     def test_llm_identifies_task_category_and_information_units_together(self):
         seed_task = Task("demo", "general_qa", "answer the user request")
@@ -104,6 +120,26 @@ class NERLLMInformationParserTests(unittest.TestCase):
         units = NERLLMInformationParser(llm_client=BadLLMClient()).parse(PROMPT, task)
 
         self.assertEqual([unit.text for unit in units], ["张三", "北京协和医院", "HIV", "CD4=123", "生成治疗建议"])
+
+    def test_llm_partial_output_is_completed_with_ner_candidates(self):
+        prompt = "李四今年45岁，最近空腹血糖8.9，在上海瑞金医院被诊断为2型糖尿病，请给出用药和饮食建议。"
+        seed_task = Task("demo", "general_qa", "answer the user request")
+
+        task, units = NERLLMInformationParser(llm_client=PartialMedicalLLMClient()).parse_with_task(prompt, seed_task)
+
+        self.assertEqual(task.task_type, "medical_recommendation")
+        self.assertEqual(task.instruction, "给出用药和饮食建议")
+        self.assertEqual(
+            [(unit.raw_content, unit.semantic_category) for unit in units],
+            [
+                ("李四", "姓名"),
+                ("45岁", "年龄"),
+                ("空腹血糖8.9", "指标"),
+                ("上海瑞金医院", "地点"),
+                ("2型糖尿病", "疾病"),
+                ("给出用药和饮食建议", "任务"),
+            ],
+        )
 
 
 if __name__ == "__main__":
