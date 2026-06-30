@@ -113,18 +113,13 @@ class InformationUnit:
         self.processing_utility = value
 
     def to_dict(self) -> dict[str, Any]:
-        payload = asdict(self)
-        payload["raw_content"] = self.raw_content
-        payload["semantic_category"] = self.semantic_category
-        payload["privacy_risk"] = self.privacy_risk
-        payload["sensitive"] = self.sensitive
-        payload["dependency"] = self.dependency
-        payload["x_i"] = self.x_i
-        payload["c_i"] = self.c_i
-        payload["r_i"] = self.r_i
-        payload["d_i"] = self.d_i
-        payload["u_i"] = dict(self.u_i)
-        return payload
+        return {
+            "id": self.uid,
+            "raw_content": self.raw_content,
+            "semantic_category": self.semantic_category,
+            "privacy_risk": self.privacy_risk,
+            "task_dependency": self.task_dependency,
+        }
 
 
 @dataclass

@@ -61,6 +61,26 @@ conda run -n thor python scripts/parse_iu.py \
   --prompt "张三昨天在北京协和医院确诊HIV，CD4=123，请生成治疗建议。"
 ```
 
+`parse_iu.py` first infers the task from the prompt, then extracts Information Units. Its output is:
+
+```json
+{
+  "task": {
+    "task_type": "medical_recommendation",
+    "instruction": "生成治疗建议"
+  },
+  "information_units": [
+    {
+      "id": "I1",
+      "raw_content": "张三",
+      "semantic_category": "姓名",
+      "privacy_risk": 0.95,
+      "task_dependency": 0.05
+    }
+  ]
+}
+```
+
 Export results:
 
 ```powershell

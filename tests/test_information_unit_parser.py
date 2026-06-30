@@ -40,6 +40,22 @@ class InformationUnitParserTests(unittest.TestCase):
         self.assertGreater(by_category["姓名"].sensitive, by_category["任务"].sensitive)
         self.assertGreater(by_category["疾病"].dependency, by_category["地点"].dependency)
 
+    def test_information_unit_json_is_simple_five_tuple(self):
+        task = Task("demo", "medical_recommendation", "生成治疗建议", utility_threshold=0.8)
+        unit = RuleInformationParser().parse(CHINESE_PROMPT, task)[0]
+        unit = RuleBasedTaskSemanticParser().enrich([unit], task)[0]
+
+        self.assertEqual(
+            unit.to_dict(),
+            {
+                "id": "I1",
+                "raw_content": "张三",
+                "semantic_category": "姓名",
+                "privacy_risk": 0.95,
+                "task_dependency": 0.05,
+            },
+        )
+
     def test_chinese_prompt_end_to_end_reaches_threshold_without_clouding_identity(self):
         task = Task("demo", "medical_recommendation", "生成治疗建议", utility_threshold=0.8)
 
@@ -71,9 +87,11 @@ class InformationUnitParserTests(unittest.TestCase):
         )
         payload = json.loads(completed.stdout)
 
-        self.assertEqual(payload[0]["uid"], "I1")
-        self.assertEqual(payload[0]["x_i"], "张三")
-        self.assertEqual(payload[2]["c_i"], "疾病")
+        self.assertEqual(payload["task"]["task_type"], "medical_recommendation")
+        self.assertEqual(payload["task"]["instruction"], "生成治疗建议")
+        self.assertEqual(payload["information_units"][0]["id"], "I1")
+        self.assertEqual(payload["information_units"][0]["raw_content"], "张三")
+        self.assertEqual(payload["information_units"][2]["semantic_category"], "疾病")
 
 
 if __name__ == "__main__":

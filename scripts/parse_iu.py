@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 from te_msi import Task
 from te_msi.parser.ner_llm_parser import DEFAULT_LOCAL_MODEL_PATH, NERLLMInformationParser, TransformersLLMClient
 from te_msi.parser.rule_parser import RuleInformationParser
+from te_msi.parser.task_parser import RuleBasedTaskParser
 from te_msi.parser.task_semantic_parser import RuleBasedTaskSemanticParser
 
 
@@ -33,9 +34,10 @@ def build_parser(args):
 def main() -> None:
     parser = argparse.ArgumentParser(description="Parse a prompt into TE-MSI Information Units.")
     parser.add_argument("--prompt", help="Prompt text. If omitted, read from stdin.")
-    parser.add_argument("--task-type", default="medical_recommendation")
+    parser.add_argument("--task-type", help="Optional override. If omitted, infer from prompt.")
     parser.add_argument("--task-id", default="iu_parse_demo")
-    parser.add_argument("--instruction", default="生成治疗建议")
+    parser.add_argument("--instruction", help="Optional override. If omitted, infer from prompt.")
+    parser.add_argument("--threshold", type=float, default=0.8)
     parser.add_argument("--parser", choices=["rule", "ner_llm"], default="ner_llm")
     parser.add_argument("--model-path", default=DEFAULT_LOCAL_MODEL_PATH)
     parser.add_argument("--max-new-tokens", type=int, default=768)
@@ -46,15 +48,21 @@ def main() -> None:
     args = parser.parse_args()
 
     prompt = args.prompt if args.prompt is not None else sys.stdin.read().strip()
-    task = Task(
+    task = RuleBasedTaskParser().parse(
+        prompt=prompt,
         task_id=args.task_id,
         task_type=args.task_type,
         instruction=args.instruction,
+        threshold=args.threshold,
     )
     iu_parser = build_parser(args)
     units = iu_parser.parse(prompt, task)
     units = RuleBasedTaskSemanticParser().enrich(units, task)
-    print(json.dumps([unit.to_dict() for unit in units], ensure_ascii=True, indent=2))
+    payload = {
+        "task": task.to_dict(),
+        "information_units": [unit.to_dict() for unit in units],
+    }
+    print(json.dumps(payload, ensure_ascii=True, indent=2))
 
 
 if __name__ == "__main__":

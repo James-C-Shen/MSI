@@ -11,11 +11,11 @@ class FakeLLMClient:
     def generate(self, prompt: str) -> str:
         return """
         [
-          {"x_i": "张三", "c_i": "患者身份", "r_i": 0.95, "d_i": 0.05, "u_i": {"local": 1.0, "abstract": 0.1, "obfuscate": 0.1, "cloud": 0.0}},
-          {"x_i": "北京协和医院", "c_i": "医疗机构", "r_i": 0.75, "d_i": 0.35, "u_i": {"local": 0.1, "abstract": 0.7, "obfuscate": 0.5, "cloud": 0.8}},
-          {"x_i": "HIV", "c_i": "疾病类型", "r_i": 0.95, "d_i": 0.95, "u_i": {"local": 0.0, "abstract": 0.4, "obfuscate": 0.85, "cloud": 1.0}},
-          {"x_i": "CD4=123", "c_i": "实验室指标", "r_i": 0.85, "d_i": 0.95, "u_i": {"local": 0.0, "abstract": 0.75, "obfuscate": 0.9, "cloud": 1.0}},
-          {"x_i": "生成治疗建议", "c_i": "推理目标", "r_i": 0.10, "d_i": 0.95, "u_i": {"local": 0.0, "abstract": 1.0, "obfuscate": 0.8, "cloud": 1.0}}
+          {"id": "I1", "x_i": "张三", "c_i": "患者身份", "r_i": 0.95, "d_i": 0.05},
+          {"id": "I2", "x_i": "北京协和医院", "c_i": "医疗机构", "r_i": 0.75, "d_i": 0.35},
+          {"id": "I3", "x_i": "HIV", "c_i": "疾病类型", "r_i": 0.95, "d_i": 0.95},
+          {"id": "I4", "x_i": "CD4=123", "c_i": "实验室指标", "r_i": 0.85, "d_i": 0.95},
+          {"id": "I5", "x_i": "生成治疗建议", "c_i": "推理目标", "r_i": 0.10, "d_i": 0.95}
         ]
         """
 
@@ -42,12 +42,20 @@ class NERLLMInformationParserTests(unittest.TestCase):
             ],
         )
         self.assertEqual(units[0].privacy_risk, 0.95)
-        self.assertEqual(units[2].processing_utility["obfuscate"], 0.85)
         self.assertEqual(units[3].x_i, "CD4=123")
         self.assertEqual(units[3].c_i, "实验室指标")
         self.assertEqual(units[3].r_i, 0.85)
         self.assertEqual(units[3].d_i, 0.95)
-        self.assertEqual(units[3].u_i["cloud"], 1.0)
+        self.assertEqual(
+            units[3].to_dict(),
+            {
+                "id": "I4",
+                "raw_content": "CD4=123",
+                "semantic_category": "实验室指标",
+                "privacy_risk": 0.85,
+                "task_dependency": 0.95,
+            },
+        )
 
     def test_parser_falls_back_to_ner_candidates_when_llm_output_is_invalid(self):
         task = Task("demo", "medical_recommendation", "生成治疗建议")
@@ -59,4 +67,3 @@ class NERLLMInformationParserTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

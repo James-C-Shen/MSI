@@ -118,10 +118,9 @@ class NERLLMInformationParser:
             for unit in candidates
         ]
         return (
-            "Parse the prompt into Information Units I_i=(x_i,c_i,r_i,d_i,u_i).\n"
+            "Parse the prompt into Information Units I_i=(id,x_i,c_i,r_i,d_i).\n"
             "x_i is raw content, c_i is semantic category, r_i is privacy risk in [0,1], "
-            "d_i is task dependency in [0,1], u_i is a JSON object with keys local, abstract, "
-            "obfuscate, cloud and values in [0,1].\n"
+            "d_i is task dependency in [0,1].\n"
             "Use the NER candidates as evidence. Return only a JSON array.\n\n"
             f"Task type: {task.task_type}\n"
             f"Instruction: {task.instruction}\n"
@@ -134,12 +133,11 @@ class NERLLMInformationParser:
         units: list[InformationUnit] = []
         for index, item in enumerate(payload):
             unit = InformationUnit(
-                uid=item.get("uid", f"I{index + 1}"),
+                uid=item.get("id", item.get("uid", f"I{index + 1}")),
                 text=item["x_i"],
                 category=item["c_i"],
                 sensitivity=float(item["r_i"]),
                 task_dependency=float(item["d_i"]),
-                processing_utility=self._normalize_utility(item.get("u_i", {})),
             )
             units.append(unit)
         return units
@@ -152,10 +150,3 @@ class NERLLMInformationParser:
         if not match:
             raise ValueError("LLM output does not contain a JSON array")
         return match.group(0)
-
-    def _normalize_utility(self, value: dict) -> dict[str, float]:
-        default = {"local": 0.0, "abstract": 0.0, "obfuscate": 0.0, "cloud": 0.0}
-        for key in default:
-            if key in value:
-                default[key] = float(value[key])
-        return default
