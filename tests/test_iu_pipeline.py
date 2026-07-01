@@ -31,6 +31,14 @@ class StaticSemanticParser:
         return self.task, list(self.units)
 
 
+class FailingGLiNERExtractor:
+    def preload(self):
+        raise TimeoutError("simulated tokenizer download timeout")
+
+    def parse(self, prompt, task):
+        raise AssertionError("failed GLiNER extractor should be disabled after preload failure")
+
+
 class InformationUnitPipelineTests(unittest.TestCase):
     def test_pipeline_merges_regex_gliner_and_semantic_units(self):
         prompt = "A 51-year-old woman has HbA1c=8.2 and diabetes. What is the likely diagnosis?"
@@ -91,6 +99,21 @@ class InformationUnitPipelineTests(unittest.TestCase):
         self.assertTrue(pipeline.regex_extractor.loaded)
         self.assertTrue(pipeline.gliner_extractor.loaded)
         self.assertTrue(pipeline.semantic_parser.loaded)
+
+    def test_pipeline_disables_gliner_when_preload_fails(self):
+        prompt = "A 51-year-old woman presents the symptoms of cough. What is the likely diagnosis?"
+        task = Task("demo", "medical_diagnosis", "What is the likely diagnosis?")
+        pipeline = InformationUnitPipeline(
+            regex_extractor=StaticExtractor([InformationUnit("R1", "51-year-old", "age", start=2, end=13)]),
+            gliner_extractor=FailingGLiNERExtractor(),
+            semantic_parser=None,
+        )
+
+        pipeline.preload()
+        _, units = pipeline.parse_with_task(prompt, task)
+
+        self.assertIsNone(pipeline.gliner_extractor)
+        self.assertEqual([(unit.uid, unit.raw_content, unit.semantic_category) for unit in units], [("I1", "51-year-old", "age")])
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Protocol
+import warnings
 
 from te_msi.parser.merger import InformationUnitMergerValidator
 from te_msi.parser.regex_extractor import RegexInformationExtractor
@@ -30,9 +31,20 @@ class InformationUnitPipeline:
     task_parser: RuleBasedTaskParser = field(default_factory=RuleBasedTaskParser)
 
     def preload(self) -> None:
-        for component in (self.regex_extractor, self.gliner_extractor, self.semantic_parser):
-            if component is not None and hasattr(component, "preload"):
-                component.preload()
+        if hasattr(self.regex_extractor, "preload"):
+            self.regex_extractor.preload()
+        if self.gliner_extractor is not None and hasattr(self.gliner_extractor, "preload"):
+            try:
+                self.gliner_extractor.preload()
+            except Exception as exc:
+                warnings.warn(
+                    "GLiNER preload failed; continuing with Regex and Llama semantic parsing only. "
+                    f"Reason: {exc}",
+                    RuntimeWarning,
+                )
+                self.gliner_extractor = None
+        if self.semantic_parser is not None and hasattr(self.semantic_parser, "preload"):
+            self.semantic_parser.preload()
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
         _, units = self.parse_with_task(prompt, task)
