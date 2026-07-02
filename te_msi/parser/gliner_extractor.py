@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+import warnings
 
 from te_msi.parser.rule_parser import RuleInformationParser
 from te_msi.schemas import InformationUnit, Task
@@ -58,17 +59,24 @@ class GLiNERCandidateExtractor:
     model: GLiNERModel | None = None
     fallback_parser: RuleInformationParser = field(default_factory=RuleInformationParser)
     include_fallback: bool = True
+    enabled: bool = True
+    local_files_only: bool = True
 
     def preload(self) -> None:
+        if not self.enabled:
+            return
         if self.model is None:
             self._load_model()
         self._move_model_to_device()
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
         rule_units = self.fallback_parser.parse(prompt, task) if self.include_fallback else []
+        if not self.enabled:
+            return rule_units
         try:
             entities = self._predict(prompt)
         except Exception:
+            self.enabled = False
             return rule_units
 
         units = self._entities_to_units(entities)
@@ -81,9 +89,21 @@ class GLiNERCandidateExtractor:
     def _load_model(self) -> GLiNERModel:
         from gliner import GLiNER
 
-        self.model = GLiNER.from_pretrained(self.model_name)
-        self._move_model_to_device()
-        return self.model
+        try:
+            try:
+                self.model = GLiNER.from_pretrained(self.model_name, local_files_only=self.local_files_only)
+            except TypeError:
+                self.model = GLiNER.from_pretrained(self.model_name)
+            self._move_model_to_device()
+            return self.model
+        except Exception as exc:
+            self.enabled = False
+            self.model = None
+            warnings.warn(
+                f"GLiNER load failed, fallback to regex/template only: {exc}",
+                RuntimeWarning,
+            )
+            raise
 
     def _move_model_to_device(self) -> None:
         if self.model is None or not hasattr(self.model, "to"):

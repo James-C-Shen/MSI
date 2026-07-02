@@ -24,7 +24,7 @@ class LLMClient(Protocol):
 @dataclass
 class TransformersLLMClient:
     model_path: str = DEFAULT_LOCAL_MODEL_PATH
-    max_new_tokens: int = 768
+    max_new_tokens: int = 256
     temperature: float = 0.0
     device: str = "cuda"
     device_map: str = "auto"
@@ -52,6 +52,8 @@ class TransformersLLMClient:
             "max_new_tokens": self.max_new_tokens,
             "do_sample": self.temperature > 0,
         }
+        if getattr(self._pipeline.tokenizer, "eos_token_id", None) is not None:
+            generation_kwargs["pad_token_id"] = self._pipeline.tokenizer.eos_token_id
         if self.temperature > 0:
             generation_kwargs["temperature"] = self.temperature
         try:
@@ -150,6 +152,7 @@ class NERLLMInformationParser:
         gliner_device: str = "auto",
         use_llm: bool = True,
         use_few_shot: bool = True,
+        enable_gliner: bool = True,
     ) -> None:
         self.llm_client = llm_client if llm_client is not None or not use_llm else TransformersLLMClient()
         self.fallback_parser = fallback_parser or RuleInformationParser()
@@ -161,6 +164,7 @@ class NERLLMInformationParser:
             device=gliner_device,
             fallback_parser=self.fallback_parser,
             include_fallback=False,
+            enabled=enable_gliner,
         )
         self.regex_extractor = RegexInformationExtractor(self.fallback_parser)
         self.semantic_parser = LlamaSemanticParser(self.llm_client if self.use_llm else None, use_few_shot=self.use_few_shot)

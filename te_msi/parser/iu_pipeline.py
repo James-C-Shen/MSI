@@ -5,6 +5,7 @@ from typing import Protocol
 import warnings
 
 from te_msi.parser.merger import InformationUnitMergerValidator
+from te_msi.parser.medical_template_parser import MedicalTemplateParser
 from te_msi.parser.regex_extractor import RegexInformationExtractor
 from te_msi.parser.task_parser import RuleBasedTaskParser
 from te_msi.schemas import InformationUnit, Task
@@ -29,6 +30,7 @@ class InformationUnitPipeline:
     semantic_parser: SemanticParser | None = None
     merger: InformationUnitMergerValidator = field(default_factory=InformationUnitMergerValidator)
     task_parser: RuleBasedTaskParser = field(default_factory=RuleBasedTaskParser)
+    medical_template_parser: MedicalTemplateParser = field(default_factory=MedicalTemplateParser)
 
     def preload(self) -> None:
         if hasattr(self.regex_extractor, "preload"):
@@ -51,6 +53,10 @@ class InformationUnitPipeline:
         return units
 
     def parse_with_task(self, prompt: str, task: Task) -> tuple[Task, list[InformationUnit]]:
+        template_result = self.medical_template_parser.parse(prompt, task)
+        if template_result is not None:
+            return template_result
+
         local_task = self._infer_local_task(prompt, task)
         regex_units = self.regex_extractor.parse(prompt, local_task)
         gliner_units = self.gliner_extractor.parse(prompt, local_task) if self.gliner_extractor is not None else []
@@ -58,7 +64,7 @@ class InformationUnitPipeline:
 
         semantic_task = local_task
         semantic_units: list[InformationUnit] = []
-        if self.semantic_parser is not None:
+        if self.semantic_parser is not None and not self._has_enough_information(candidates):
             try:
                 semantic_task, semantic_units = self.semantic_parser.parse(prompt, local_task, candidates)
             except Exception:
@@ -83,3 +89,8 @@ class InformationUnitPipeline:
             return True
         normalized = instruction.strip().lower()
         return normalized in {"answer the user request", "answer user request", "回答用户请求"}
+
+    def _has_enough_information(self, units: list[InformationUnit]) -> bool:
+        has_task_goal = any(unit.semantic_category in {"task_goal", "task goal", "任务", "浠诲姟"} for unit in units)
+        has_content = any(unit.semantic_category not in {"task_goal", "task goal", "任务", "浠诲姟"} for unit in units)
+        return has_task_goal and has_content

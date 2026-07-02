@@ -113,12 +113,18 @@ class InformationUnit:
         self.processing_utility = value
 
     def to_dict(self) -> dict[str, Any]:
+        sources = self.metadata.get("source", [])
+        if isinstance(sources, str):
+            sources = [sources]
         return {
             "id": self.uid,
             "raw_content": self.raw_content,
+            "span": [self.start, self.end] if self.start is not None and self.end is not None else None,
             "semantic_category": self.semantic_category,
+            "role": self.role,
             "privacy_risk": self.privacy_risk,
             "task_dependency": self.task_dependency,
+            "source": sources,
         }
 
 

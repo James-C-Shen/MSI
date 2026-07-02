@@ -109,7 +109,7 @@ class NERLLMInformationParserTests(unittest.TestCase):
         self.assertTrue(all(unit.privacy_risk == 0.0 for unit in units))
         self.assertTrue(all(unit.task_dependency == 0.0 for unit in units))
 
-    def test_llm_refines_ner_candidates_into_formal_information_units(self):
+    def test_llm_is_skipped_when_fast_candidates_are_sufficient(self):
         task = Task("demo", "medical_recommendation", "生成治疗建议")
 
         units = NERLLMInformationParser(llm_client=FakeLLMClient()).parse(PROMPT, task)
@@ -117,16 +117,16 @@ class NERLLMInformationParserTests(unittest.TestCase):
         self.assertEqual(
             [(unit.uid, unit.raw_content, unit.semantic_category) for unit in units],
             [
-                ("I1", "张三", "患者身份"),
-                ("I2", "北京协和医院", "医疗机构"),
-                ("I3", "HIV", "疾病类型"),
-                ("I4", "CD4=123", "实验室指标"),
-                ("I5", "生成治疗建议", "推理目标"),
+                ("I1", "张三", "姓名"),
+                ("I2", "北京协和医院", "地点"),
+                ("I3", "HIV", "疾病"),
+                ("I4", "CD4=123", "指标"),
+                ("I5", "生成治疗建议", "任务"),
             ],
         )
         self.assertEqual(units[0].privacy_risk, 0.0)
         self.assertEqual(units[3].x_i, "CD4=123")
-        self.assertEqual(units[3].c_i, "实验室指标")
+        self.assertEqual(units[3].c_i, "指标")
         self.assertEqual(units[3].r_i, 0.0)
         self.assertEqual(units[3].d_i, 0.0)
         self.assertEqual(
@@ -134,9 +134,12 @@ class NERLLMInformationParserTests(unittest.TestCase):
             {
                 "id": "I4",
                 "raw_content": "CD4=123",
-                "semantic_category": "实验室指标",
+                "span": [17, 24],
+                "semantic_category": "指标",
+                "role": None,
                 "privacy_risk": 0.0,
                 "task_dependency": 0.0,
+                "source": ["regex"],
             },
         )
 

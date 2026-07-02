@@ -20,8 +20,10 @@ from te_msi.parser.task_parser import RuleBasedTaskParser
 def build_parser(args):
     if args.parser == "rule":
         return RuleInformationParser()
+    enable_llm = args.enable_llm and not args.disable_llm and not args.skip_llm
+    enable_gliner = args.enable_gliner and not args.disable_gliner
     llm_client = None
-    if not args.skip_llm:
+    if enable_llm:
         llm_client = TransformersLLMClient(
             model_path=args.model_path,
             max_new_tokens=args.max_new_tokens,
@@ -36,8 +38,9 @@ def build_parser(args):
         gliner_model_name=args.gliner_model_path,
         gliner_threshold=args.gliner_threshold,
         gliner_device=args.gliner_device,
-        use_llm=not args.skip_llm,
+        use_llm=enable_llm,
         use_few_shot=not args.no_few_shot,
+        enable_gliner=enable_gliner,
     )
 
 
@@ -50,7 +53,7 @@ def parse_prompt(prompt: str, args, iu_parser) -> dict:
         instruction=args.instruction,
         threshold=args.threshold,
     )
-    if args.parser == "ner_llm":
+    if args.parser in {"fast", "template", "ner_llm"}:
         task, units = iu_parser.parse_with_task(prompt, task)
     else:
         units = iu_parser.parse(prompt, task)
@@ -66,7 +69,8 @@ def parse_prompt(prompt: str, args, iu_parser) -> dict:
 
 def run_interactive(args) -> None:
     iu_parser = build_parser(args)
-    if hasattr(iu_parser, "preload"):
+    should_preload = (args.enable_gliner and not args.disable_gliner) or (args.enable_llm and not args.disable_llm and not args.skip_llm)
+    if should_preload and hasattr(iu_parser, "preload"):
         print("Loading TE-MSI parser models...", file=sys.stderr, flush=True)
         preload_started = time.perf_counter()
         iu_parser.preload()
@@ -89,9 +93,9 @@ def main() -> None:
     parser.add_argument("--task-id", default="iu_parse_demo")
     parser.add_argument("--instruction", help="Optional override. If omitted, infer from prompt.")
     parser.add_argument("--threshold", type=float, default=0.8)
-    parser.add_argument("--parser", choices=["rule", "ner_llm"], default="ner_llm")
+    parser.add_argument("--parser", choices=["fast", "template", "rule", "ner_llm"], default="fast")
     parser.add_argument("--model-path", default=DEFAULT_LOCAL_MODEL_PATH)
-    parser.add_argument("--max-new-tokens", type=int, default=768)
+    parser.add_argument("--max-new-tokens", type=int, default=256)
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--llm-device", choices=["cuda", "cpu", "auto"], default="cuda")
     parser.add_argument("--device-map", default="auto")
@@ -100,6 +104,10 @@ def main() -> None:
     parser.add_argument("--gliner-model-path", default=DEFAULT_GLINER_MODEL)
     parser.add_argument("--gliner-threshold", type=float, default=0.45)
     parser.add_argument("--gliner-device", default="auto")
+    parser.add_argument("--enable-gliner", action="store_true", help="Enable optional GLiNER span extraction.")
+    parser.add_argument("--disable-gliner", action="store_true", help="Disable optional GLiNER span extraction.")
+    parser.add_argument("--enable-llm", action="store_true", help="Enable optional local Llama semantic fallback.")
+    parser.add_argument("--disable-llm", action="store_true", help="Disable optional local Llama semantic fallback.")
     parser.add_argument("--skip-llm", action="store_true", help="Use GLiNER/rule candidates only without loading the local LLM.")
     parser.add_argument("--no-few-shot", action="store_true", help="Disable few-shot examples in the LLM IU parsing prompt.")
     parser.add_argument("--interactive", action="store_true", help="Keep models loaded and parse prompts from stdin until exit.")

@@ -54,7 +54,7 @@ class InformationUnitParserTests(unittest.TestCase):
         self.assertGreater(by_category["姓名"].sensitive, by_category["任务"].sensitive)
         self.assertGreater(by_category["疾病"].dependency, by_category["地点"].dependency)
 
-    def test_information_unit_json_is_simple_five_tuple(self):
+    def test_information_unit_json_contains_parser_schema_fields(self):
         task = Task("demo", "medical_recommendation", "生成治疗建议", utility_threshold=0.8)
         unit = RuleInformationParser().parse(CHINESE_PROMPT, task)[0]
         unit = RuleBasedTaskSemanticParser().enrich([unit], task)[0]
@@ -64,9 +64,12 @@ class InformationUnitParserTests(unittest.TestCase):
             {
                 "id": "I1",
                 "raw_content": "张三",
+                "span": [0, 2],
                 "semantic_category": "姓名",
+                "role": "identifier",
                 "privacy_risk": 0.95,
                 "task_dependency": 0.05,
+                "source": [],
             },
         )
 
