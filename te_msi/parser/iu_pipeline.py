@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 import warnings
 
+from te_msi.parser.legal_casehold_parser import LegalCaseHOLDTemplateParser
 from te_msi.parser.merger import InformationUnitMergerValidator
 from te_msi.parser.medical_template_parser import MedicalTemplateParser
 from te_msi.parser.regex_extractor import RegexInformationExtractor
@@ -31,6 +32,7 @@ class InformationUnitPipeline:
     merger: InformationUnitMergerValidator = field(default_factory=InformationUnitMergerValidator)
     task_parser: RuleBasedTaskParser = field(default_factory=RuleBasedTaskParser)
     medical_template_parser: MedicalTemplateParser = field(default_factory=MedicalTemplateParser)
+    legal_casehold_parser: LegalCaseHOLDTemplateParser = field(default_factory=LegalCaseHOLDTemplateParser)
 
     def preload(self) -> None:
         if hasattr(self.regex_extractor, "preload"):
@@ -56,6 +58,9 @@ class InformationUnitPipeline:
         template_result = self.medical_template_parser.parse(prompt, task)
         if template_result is not None:
             return template_result
+        legal_result = self.legal_casehold_parser.parse(prompt, task)
+        if legal_result is not None:
+            return legal_result
 
         local_task = self._infer_local_task(prompt, task)
         regex_units = self.regex_extractor.parse(prompt, local_task)
