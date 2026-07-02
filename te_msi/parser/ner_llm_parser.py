@@ -7,6 +7,7 @@ from typing import Protocol
 
 from te_msi.parser.gliner_extractor import DEFAULT_GLINER_MODEL, GLiNERCandidateExtractor
 from te_msi.parser.iu_pipeline import InformationUnitPipeline
+from te_msi.parser.legal_casehold_parser import LegalCaseHOLDTemplateParser, LegalLLMSemanticParser
 from te_msi.parser.regex_extractor import RegexInformationExtractor
 from te_msi.parser.rule_parser import RuleInformationParser
 from te_msi.parser.semantic_parser import LlamaSemanticParser
@@ -153,6 +154,9 @@ class NERLLMInformationParser:
         use_llm: bool = True,
         use_few_shot: bool = True,
         enable_gliner: bool = True,
+        legal_llm_fallback: bool = False,
+        legal_window_before: int = 8,
+        legal_window_after: int = 3,
     ) -> None:
         self.llm_client = llm_client if llm_client is not None or not use_llm else TransformersLLMClient()
         self.fallback_parser = fallback_parser or RuleInformationParser()
@@ -168,10 +172,17 @@ class NERLLMInformationParser:
         )
         self.regex_extractor = RegexInformationExtractor(self.fallback_parser)
         self.semantic_parser = LlamaSemanticParser(self.llm_client if self.use_llm else None, use_few_shot=self.use_few_shot)
+        self.legal_casehold_parser = LegalCaseHOLDTemplateParser(
+            legal_llm_fallback=legal_llm_fallback and self.use_llm,
+            legal_semantic_parser=LegalLLMSemanticParser(self.llm_client) if self.use_llm else None,
+            legal_window_before=legal_window_before,
+            legal_window_after=legal_window_after,
+        )
         self.pipeline = InformationUnitPipeline(
             regex_extractor=self.regex_extractor,
             gliner_extractor=self.candidate_extractor,
             semantic_parser=self.semantic_parser if self.use_llm else None,
+            legal_casehold_parser=self.legal_casehold_parser,
         )
 
     def preload(self) -> None:

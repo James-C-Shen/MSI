@@ -1,19 +1,141 @@
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
+from typing import Protocol
 
 from te_msi.schemas import InformationUnit, Task
+
+
+class LegalLLMClient(Protocol):
+    def generate(self, prompt: str) -> str:
+        ...
+
+
+def legal_sentence_splitter(text: str) -> list[dict]:
+    placeholders = {
+        "U.S.": "U<prd>S<prd>",
+        "U.S.C.": "U<prd>S<prd>C<prd>",
+        "F.3d": "F<prd>3d",
+        "F.2d": "F<prd>2d",
+        "F.Supp.": "F<prd>Supp<prd>",
+        "Cir.": "Cir<prd>",
+        "Fla.": "Fla<prd>",
+        "Tex.": "Tex<prd>",
+        "Cal.": "Cal<prd>",
+        "No.": "No<prd>",
+        "Inc.": "Inc<prd>",
+        "Corp.": "Corp<prd>",
+        "v.": "v<prd>",
+    }
+    protected = text
+    for source, replacement in sorted(placeholders.items(), key=lambda item: -len(item[0])):
+        protected = protected.replace(source, replacement)
+
+    candidates: list[dict] = []
+    cursor = 0
+    sentence_index = 1
+    for match in re.finditer(r"(?<=[.!?;])\s+", protected):
+        end = match.start() + 1
+        sentence = protected[cursor:end].replace("<prd>", ".").strip()
+        if sentence:
+            start = _find_sentence_start(text, sentence, cursor)
+            candidates.append({"candidate_id": f"S{sentence_index}", "text": sentence, "span": [start, start + len(sentence)]})
+            sentence_index += 1
+        cursor = match.end()
+
+    sentence = protected[cursor:].replace("<prd>", ".").strip(" ,;")
+    if sentence:
+        start = _find_sentence_start(text, sentence, cursor)
+        candidates.append({"candidate_id": f"S{sentence_index}", "text": sentence, "span": [start, start + len(sentence)]})
+    return candidates
+
+
+def _find_sentence_start(text: str, sentence: str, fallback: int) -> int:
+    start = text.find(sentence, max(0, fallback - 5))
+    if start >= 0:
+        return start
+    start = text.find(sentence)
+    return start if start >= 0 else fallback
+
+
+@dataclass
+class LegalLLMSemanticParser:
+    llm_client: LegalLLMClient | None
+
+    def preload(self) -> None:
+        if self.llm_client is not None and hasattr(self.llm_client, "preload"):
+            self.llm_client.preload()
+
+    def parse(self, prompt: str, sentence_candidates: list[dict], existing_units: list[InformationUnit]) -> list[dict]:
+        if self.llm_client is None or not sentence_candidates:
+            return []
+        try:
+            raw = self.llm_client.generate(self._build_prompt(sentence_candidates))
+            payload = json.loads(self._extract_json_payload(raw))
+        except Exception:
+            return []
+        labels = payload.get("labels", []) if isinstance(payload, dict) else []
+        return [label for label in labels if self._is_valid_label(label)]
+
+    def _build_prompt(self, sentence_candidates: list[dict]) -> str:
+        return (
+            "You are a legal information unit classifier for a privacy-preserving LLM inference system.\n\n"
+            "Task:\n"
+            "Given a CaseHOLD-style legal context with a <HOLDING> slot, classify each candidate sentence into one legal semantic category and one role.\n\n"
+            "You must not generate new text.\n"
+            "You must not change candidate ids.\n"
+            "Only output valid JSON.\n\n"
+            "Semantic categories:\n"
+            "legal_issue, fact_pattern, procedural_history, party_argument,\n"
+            "legal_rule, statutory_provision, statutory_definition,\n"
+            "precedent_holding, legal_reasoning, court_conclusion, background\n\n"
+            "Roles:\n"
+            "legal_authority, reasoning_evidence, factual_context,\n"
+            "argument_context, procedural_context, background\n\n"
+            "Guidelines:\n"
+            "- Sentences describing statute text or section provisions => statutory_provision / legal_authority\n"
+            "- Sentences defining legal terms => statutory_definition / legal_authority\n"
+            "- Sentences describing facts of the case => fact_pattern / factual_context\n"
+            "- Sentences describing what a party argues => party_argument / argument_context\n"
+            "- Sentences explaining because / therefore / based on reasoning => legal_reasoning / reasoning_evidence\n"
+            "- Sentences stating a legal standard or doctrine => legal_rule / reasoning_evidence\n"
+            "- Sentences describing prior case holdings => precedent_holding / legal_authority\n"
+            "- Irrelevant connective or incomplete fragments => background / background\n\n"
+            "Input sentences:\n"
+            f"{json.dumps(sentence_candidates, ensure_ascii=False, indent=2)}\n\n"
+            "Output JSON format:\n"
+            '{\n  "labels": [\n    {\n      "candidate_id": "S1",\n      "semantic_category": "fact_pattern",\n      "role": "factual_context"\n    }\n  ]\n}'
+        )
+
+    def _extract_json_payload(self, raw: str) -> str:
+        stripped = raw.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            return stripped
+        match = re.search(r"(\{[\s\S]*\})", stripped)
+        if not match:
+            raise ValueError("LLM output does not contain JSON")
+        return match.group(1)
+
+    def _is_valid_label(self, label: dict) -> bool:
+        return bool(label.get("candidate_id") and label.get("semantic_category") and label.get("role"))
 
 
 @dataclass
 class LegalCaseHOLDTemplateParser:
     """Fast parser for CaseHOLD-style legal holding selection prompts."""
 
+    legal_llm_fallback: bool = False
+    legal_semantic_parser: LegalLLMSemanticParser | None = None
+    legal_window_before: int = 8
+    legal_window_after: int = 3
+
     holding_pattern: re.Pattern = re.compile(r"<HOLDING>")
     statute_pattern: re.Pattern = re.compile(r"\d+\s+U\.S\.C\.\s+§+\s*[\w().\-]+")
     case_pattern: re.Pattern = re.compile(
-        r"\b[A-Z][A-Za-z.&'\- ]+\s+v\.\s+[A-Z][A-Za-z.&'\- ]+,\s+"
+        r"\b(?:See\s+)?[A-Z][A-Za-z&'\-]+(?:\s+[A-Z][A-Za-z&'\-]+){0,7}\s+v\.\s+"
+        r"[A-Z][A-Za-z&'\-]+(?:\s+[A-Z][A-Za-z&'\-]+){0,7},\s+"
         r"\d+\s+[A-Z][A-Za-z.\d]*\s*\d+(?:\s*\([^)]+\))?",
     )
 
@@ -88,7 +210,67 @@ class LegalCaseHOLDTemplateParser:
             sentence_units = self._sentence_units(sentence, start, end)
             units.extend(sentence_units)
 
-        return task, self._finalize(units)
+        finalized = self._finalize(units)
+        if self.legal_llm_fallback and self.legal_semantic_parser is not None and self.need_llm_for_legal(prompt, finalized):
+            finalized = self._finalize(finalized + self._llm_sentence_units(prompt, finalized))
+        return task, finalized
+
+    def need_llm_for_legal(self, prompt: str, units: list[InformationUnit]) -> bool:
+        categories = {unit.semantic_category for unit in units}
+        informative = {
+            "legal_rule",
+            "legal_reasoning",
+            "fact_pattern",
+            "statutory_provision",
+            "party_argument",
+            "procedural_history",
+            "case_citation",
+            "statute_citation",
+        }
+        if len(prompt) > 300 and categories == {"holding_slot"}:
+            return True
+        if len(units) < 3 and len(prompt) > 500:
+            return True
+        return not bool(categories & informative)
+
+    def _llm_sentence_units(self, prompt: str, existing_units: list[InformationUnit]) -> list[InformationUnit]:
+        candidates = self._select_llm_candidates(prompt)
+        labels = self.legal_semantic_parser.parse(prompt, candidates, existing_units) if self.legal_semantic_parser else []
+        by_id = {candidate["candidate_id"]: candidate for candidate in candidates}
+        units: list[InformationUnit] = []
+        for label in labels:
+            candidate = by_id.get(label.get("candidate_id"))
+            if candidate is None:
+                continue
+            if label.get("semantic_category") == "background" and label.get("role") == "background":
+                continue
+            start, end = candidate["span"]
+            units.append(
+                self._unit(
+                    candidate["text"],
+                    label["semantic_category"],
+                    label["role"],
+                    start,
+                    end,
+                    ["legal_llm_sentence"],
+                )
+            )
+        return units
+
+    def _select_llm_candidates(self, prompt: str) -> list[dict]:
+        candidates = legal_sentence_splitter(prompt)
+        holding_index = 0
+        for index, candidate in enumerate(candidates):
+            start, end = candidate["span"]
+            if start <= prompt.find("<HOLDING>") < end:
+                holding_index = index
+                break
+        start_index = max(0, holding_index - self.legal_window_before)
+        end_index = min(len(candidates), holding_index + self.legal_window_after + 1)
+        return [
+            {**candidate, "candidate_id": f"S{index + 1}"}
+            for index, candidate in enumerate(candidates[start_index:end_index])
+        ]
 
     def _sentence_units(self, sentence: str, start: int, end: int) -> list[InformationUnit]:
         lower = sentence.lower()
@@ -114,39 +296,7 @@ class LegalCaseHOLDTemplateParser:
         return [self._unit(sentence, category, role, start, end, matched_sources)]
 
     def _split_sentences(self, prompt: str) -> list[tuple[str, int, int]]:
-        protected = prompt
-        placeholders = {
-            "U.S.C.": "U<prd>S<prd>C<prd>",
-            "F.3d": "F<prd>3d",
-            "F.Supp.": "F<prd>Supp<prd>",
-            "Cir.": "Cir<prd>",
-            "v.": "v<prd>",
-        }
-        for text, placeholder in placeholders.items():
-            protected = protected.replace(text, placeholder)
-
-        sentences: list[tuple[str, int, int]] = []
-        cursor = 0
-        for match in re.finditer(r"\.\s+", protected):
-            end = match.end() - 1
-            sentence = protected[cursor:end].replace("<prd>", ".").strip()
-            if sentence:
-                start = self._find_sentence_start(prompt, sentence, cursor)
-                sentences.append((sentence, start, start + len(sentence)))
-            cursor = match.end()
-
-        sentence = protected[cursor:].replace("<prd>", ".").strip(" ,;")
-        if sentence:
-            start = self._find_sentence_start(prompt, sentence, cursor)
-            sentences.append((sentence, start, start + len(sentence)))
-        return sentences
-
-    def _find_sentence_start(self, prompt: str, sentence: str, fallback: int) -> int:
-        start = prompt.find(sentence, max(0, fallback - 5))
-        if start >= 0:
-            return start
-        start = prompt.find(sentence)
-        return start if start >= 0 else fallback
+        return [(item["text"], item["span"][0], item["span"][1]) for item in legal_sentence_splitter(prompt)]
 
     def _finalize(self, units: list[InformationUnit]) -> list[InformationUnit]:
         result: list[InformationUnit] = []
@@ -154,8 +304,6 @@ class LegalCaseHOLDTemplateParser:
         for unit in sorted(units, key=lambda item: self._sort_key(item)):
             key = unit.raw_content
             if key in seen_text:
-                continue
-            if self._is_overlapped_by_specific_unit(unit, result):
                 continue
             unit.sensitivity = 0.0
             unit.task_dependency = 0.0
@@ -165,16 +313,6 @@ class LegalCaseHOLDTemplateParser:
         for index, unit in enumerate(result, start=1):
             unit.uid = f"I{index}"
         return result
-
-    def _is_overlapped_by_specific_unit(self, unit: InformationUnit, result: list[InformationUnit]) -> bool:
-        if unit.semantic_category in {"holding_slot", "statute_citation", "case_citation"}:
-            return False
-        for existing in result:
-            if existing.semantic_category not in {"holding_slot", "statute_citation", "case_citation"}:
-                continue
-            if not (unit.end <= existing.start or unit.start >= existing.end):
-                return True
-        return False
 
     def _sort_key(self, unit: InformationUnit) -> tuple[int, int]:
         priority = {"holding_slot": 0, "statute_citation": 1, "case_citation": 2}

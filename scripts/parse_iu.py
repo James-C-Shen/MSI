@@ -41,6 +41,9 @@ def build_parser(args):
         use_llm=enable_llm,
         use_few_shot=not args.no_few_shot,
         enable_gliner=enable_gliner,
+        legal_llm_fallback=args.legal_llm_fallback,
+        legal_window_before=args.legal_window_before,
+        legal_window_after=args.legal_window_after,
     )
 
 
@@ -96,6 +99,7 @@ def main() -> None:
     parser.add_argument("--parser", choices=["fast", "template", "rule", "ner_llm"], default="fast")
     parser.add_argument("--model-path", default=DEFAULT_LOCAL_MODEL_PATH)
     parser.add_argument("--max-new-tokens", type=int, default=256)
+    parser.add_argument("--llm-max-new-tokens", dest="max_new_tokens", type=int, help="Alias for --max-new-tokens.")
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--llm-device", choices=["cuda", "cpu", "auto"], default="cuda")
     parser.add_argument("--device-map", default="auto")
@@ -108,6 +112,9 @@ def main() -> None:
     parser.add_argument("--disable-gliner", action="store_true", help="Disable optional GLiNER span extraction.")
     parser.add_argument("--enable-llm", action="store_true", help="Enable optional local Llama semantic fallback.")
     parser.add_argument("--disable-llm", action="store_true", help="Disable optional local Llama semantic fallback.")
+    parser.add_argument("--legal-llm-fallback", action="store_true", help="Use Llama for low-confidence CaseHOLD sentence classification when --enable-llm is set.")
+    parser.add_argument("--legal-window-before", type=int, default=8)
+    parser.add_argument("--legal-window-after", type=int, default=3)
     parser.add_argument("--skip-llm", action="store_true", help="Use GLiNER/rule candidates only without loading the local LLM.")
     parser.add_argument("--no-few-shot", action="store_true", help="Disable few-shot examples in the LLM IU parsing prompt.")
     parser.add_argument("--interactive", action="store_true", help="Keep models loaded and parse prompts from stdin until exit.")
