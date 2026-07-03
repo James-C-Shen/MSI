@@ -132,15 +132,21 @@ def main() -> None:
 
     # Model
     print("Building model (loading backbones + initializing layers) ...", flush=True)
-    model = DependencyModel(
-        backbone_name=model_cfg.backbone_name,
-        d_model=model_cfg.d_model,
-        n_heads=model_cfg.n_heads,
-        mlp_hidden_dim=model_cfg.mlp_hidden_dim,
-        dropout=model_cfg.attn_dropout,
-        freeze_backbone=model_cfg.freeze_backbone,
-        device=train_cfg.device,
-    )
+    try:
+        model = DependencyModel(
+            backbone_name=model_cfg.backbone_name,
+            d_model=model_cfg.d_model,
+            n_heads=model_cfg.n_heads,
+            mlp_hidden_dim=model_cfg.mlp_hidden_dim,
+            dropout=model_cfg.attn_dropout,
+            freeze_backbone=model_cfg.freeze_backbone,
+            device=train_cfg.device,
+        )
+    except Exception as exc:
+        print(f"ERROR building model: {exc}", flush=True)
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
     print("  Model built. Setting up trainer ...", flush=True)
 
     # Train
