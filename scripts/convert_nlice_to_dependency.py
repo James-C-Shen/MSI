@@ -13,7 +13,7 @@ Dependency heuristic (no recall_value in streaming — uses NLICE metadata):
   - other symptoms in mask       → d = 0.70 (removed to test impact)
   - symptoms in remain           → d = 0.45 (kept, moderate importance)
   - age / sex                    → d = 0.05 (demographic, low)
-  - task_goal (diagnosis Q)      → d = 0.95 (essential)
+  - task_goal is excluded by default to avoid a fixed shortcut feature
 
 If you have the non-streaming split with recall_value, set
 --use-recall to compute Δ_i = 1 - recall_value as the label instead.
@@ -36,6 +36,13 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from te_msi.parser.rule_parser import RuleInformationParser  # noqa: E402
 from te_msi.schemas import Task  # noqa: E402
+
+
+ROLE_BY_CATEGORY = {
+    "age": "reasoning_evidence",
+    "gender": "reasoning_evidence",
+    "symptom": "reasoning_evidence",
+}
 
 
 def build_prompt(row: dict) -> str:
@@ -87,7 +94,11 @@ def assign_dependency(
     return 0.10
 
 
-def convert_row(row: dict, parser: RuleInformationParser) -> dict | None:
+def convert_row(
+    row: dict,
+    parser: RuleInformationParser,
+    include_task_goal: bool = False,
+) -> dict | None:
     """Convert one NLICE row to a TE-MSI training record."""
     prompt = build_prompt(row)
     task = Task(
@@ -98,6 +109,9 @@ def convert_row(row: dict, parser: RuleInformationParser) -> dict | None:
     )
 
     units = parser.parse(prompt, task)
+    if not include_task_goal:
+        units = [unit for unit in units if unit.category != "task_goal"]
+    units = [unit for unit in units if unit.category in {"age", "gender", "symptom"}]
     if not units or len(units) < 2:
         return None
 
@@ -107,6 +121,11 @@ def convert_row(row: dict, parser: RuleInformationParser) -> dict | None:
 
     labels = []
     for unit in units:
+        unit.role = ROLE_BY_CATEGORY.get(unit.category, "reasoning_evidence")
+        unit.sensitivity = 0.0
+        unit.task_dependency = 0.0
+        if not unit.metadata.get("source"):
+            unit.metadata["source"] = ["nlice_rule_parser"]
         d = assign_dependency(
             unit.text, unit.category,
             seed_evidence=seed,
@@ -124,6 +143,14 @@ def convert_row(row: dict, parser: RuleInformationParser) -> dict | None:
         "prompt": prompt,
         "information_units": [u.to_dict() for u in units],
         "dependency_labels": labels,
+        "metadata": {
+            "dataset": "nlice",
+            "supervision": "weak_shapley_style",
+            "seed_evidence": seed,
+            "symptoms_mask": mask_symptoms,
+            "symptoms_remain": remain_symptoms,
+            "include_task_goal": include_task_goal,
+        },
     }
 
 
@@ -134,6 +161,11 @@ def main():
     parser_args.add_argument("--output", default="data/nlice_train.jsonl")
     parser_args.add_argument("--max-samples", type=int, default=2000)
     parser_args.add_argument("--split", default="train")
+    parser_args.add_argument(
+        "--include-task-goal",
+        action="store_true",
+        help="Include the fixed diagnosis question as an IU. Default: exclude it.",
+    )
     parser_args.add_argument("--use-recall", action="store_true",
                              help="Use recall_value for Δ-based dependency (non-streaming only)")
     args = parser_args.parse_args()
@@ -151,7 +183,7 @@ def main():
     with output_path.open("w", encoding="utf-8") as fh:
         for row in ds:
             try:
-                record = convert_row(row, parser_obj)
+                record = convert_row(row, parser_obj, include_task_goal=args.include_task_goal)
             except Exception:
                 continue
             if record is None:
