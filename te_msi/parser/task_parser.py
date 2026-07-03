@@ -22,8 +22,24 @@ class RuleBasedTaskParser:
             task_id=task_id,
             task_type=inferred_task_type,
             instruction=inferred_instruction,
+            domain=self._infer_domain(inferred_task_type),
             utility_threshold=threshold,
         )
+
+    def _infer_domain(self, task_type: str) -> str | None:
+        if task_type in {"medical_diagnosis", "medical_recommendation"}:
+            return "medical"
+        if task_type in {"financial_advice"}:
+            return "finance"
+        if task_type in {"legal_consultation"}:
+            return "legal"
+        if task_type in {"travel_planning"}:
+            return "travel"
+        if task_type in {"study_planning"}:
+            return "education"
+        if task_type in {"document_polishing"}:
+            return "document"
+        return None
 
     def _infer_task_type(self, prompt: str, instruction: str) -> str:
         text = f"{prompt} {instruction}".lower()

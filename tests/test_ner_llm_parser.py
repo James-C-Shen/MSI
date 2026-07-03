@@ -136,7 +136,7 @@ class NERLLMInformationParserTests(unittest.TestCase):
                 "raw_content": "CD4=123",
                 "span": [17, 24],
                 "semantic_category": "指标",
-                "role": None,
+                "role": "reasoning_evidence",
                 "privacy_risk": 0.0,
                 "task_dependency": 0.0,
                 "source": ["regex"],

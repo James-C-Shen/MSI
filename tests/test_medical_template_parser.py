@@ -101,6 +101,24 @@ class MedicalTemplateParserTests(unittest.TestCase):
         self.assertEqual(payload["role"], "reasoning_evidence")
         self.assertEqual(payload["source"], ["medical_template"])
 
+    def test_medical_roles_not_null(self):
+        prompt = "A 51-year-old woman presents symptoms of cough, pain, nasal congestion. What is the likely diagnosis?"
+
+        task, units = InformationUnitPipeline().parse_with_task(
+            prompt,
+            Task("iu_parse_demo", "general_qa", "answer the user request"),
+        )
+
+        categories = {unit.semantic_category for unit in units}
+        self.assertEqual(task.task_type, "medical_diagnosis")
+        self.assertEqual(task.domain, "medical")
+        self.assertTrue({"age", "gender", "symptom", "task_goal"} <= categories)
+        for unit in units:
+            self.assertIsNotNone(unit.role)
+            self.assertNotEqual(unit.role, "")
+            self.assertEqual(unit.privacy_risk, 0.0)
+            self.assertEqual(unit.task_dependency, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

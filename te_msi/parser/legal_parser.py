@@ -138,7 +138,28 @@ class LegalRegexExtractor:
 
 @dataclass
 class LegalSentenceRoleClassifier:
-    statutory_keywords: tuple[str, ...] = ("Section ", "Title ", "states that", "provides that", "requires", "may use", "shall", "statute")
+    statutory_definition_keywords: tuple[str, ...] = (
+        "definition",
+        "was as follows",
+        "is an act done with intent",
+        "manual for courts-martial",
+        "articles for the government",
+    )
+    statutory_keywords: tuple[str, ...] = (
+        "Section ",
+        "Title ",
+        "states that",
+        "provides that",
+        "requires",
+        "may use",
+        "shall",
+        "statute",
+        "section",
+        "Manual",
+        "Para.",
+        "para.",
+        "Naval Courts and Boards",
+    )
     conclusion_keywords: tuple[str, ...] = (
         "this Court finds",
         "the Court finds",
@@ -154,9 +175,11 @@ class LegalSentenceRoleClassifier:
     reasoning_keywords: tuple[str, ...] = (
         "therefore",
         "accordingly",
+        "apparently",
         "as a result",
         "because",
         "based on",
+        "if not interrupted",
         "since",
         "given that",
         "no control over",
@@ -168,11 +191,30 @@ class LegalSentenceRoleClassifier:
         "by its very nature",
         "risk that",
     )
-    rule_keywords: tuple[str, ...] = ("precedent", "applicable precedent", "rule", "standard", "basis for", "cannot", "must", "required to", "qualify as")
+    rule_keywords: tuple[str, ...] = (
+        "precedent",
+        "applicable precedent",
+        "rule",
+        "standard",
+        "basis for",
+        "cannot",
+        "must",
+        "required to",
+        "qualify as",
+        "not a defense",
+        "punishable",
+        "prohibition",
+        "lesser-included offenses",
+        "attempt to commit",
+        "intent to commit",
+        "result in its actual commission",
+    )
     fact_keywords: tuple[str, ...] = ("fully participated", "has no control", "suppliers", "cooperation", "failed to cooperate", "review")
 
     def classify(self, sentence: str) -> tuple[str, str]:
         lower = sentence.lower()
+        if self._contains(sentence, self.statutory_definition_keywords):
+            return "statutory_definition", "legal_authority"
         if self._contains(sentence, self.statutory_keywords):
             return "statutory_provision", "legal_authority"
         if self._contains(sentence, self.conclusion_keywords):
@@ -210,6 +252,7 @@ class GenericLegalParser:
             category, role = self.role_classifier.classify(sentence["text"])
             if category == "background":
                 background_candidates.append(sentence)
+                continue
             if category == "background" and len(sentences) < 2:
                 continue
             start, end = sentence["span"]
@@ -229,6 +272,22 @@ class GenericLegalParser:
         if self.legal_llm_fallback and self.legal_semantic_parser is not None and self._should_use_llm(sentences, background_candidates):
             labels = self.legal_semantic_parser.parse(text, background_candidates, units)
             units.extend(self._llm_units(background_candidates, labels))
+        if not units and background_candidates:
+            candidate = background_candidates[0]
+            start, end = candidate["span"]
+            units.append(
+                InformationUnit(
+                    uid="",
+                    text=candidate["text"],
+                    category="background",
+                    role="background",
+                    start=start,
+                    end=end,
+                    sensitivity=0.0,
+                    task_dependency=0.0,
+                    metadata={"source": ["legal_sentence_fallback"]},
+                )
+            )
         return task, self._finalize(units)
 
     def _should_use_llm(self, sentences: list[dict], background_candidates: list[dict]) -> bool:

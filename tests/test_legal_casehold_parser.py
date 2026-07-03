@@ -55,6 +55,18 @@ class BadJSONLegalLLMClient:
         return "this is not json"
 
 
+class TruncatedJSONLegalLLMClient:
+    def generate(self, prompt):
+        return """
+        Here is the output in the required JSON format:
+        {
+          "labels": [
+            {"candidate_id": "S1", "semantic_category": "legal_rule", "role": "reasoning_evidence"},
+            {"candidate_id": "S2", "semantic_category": "statutory_definition", "role": "legal_authority"},
+            {"candidate_id": "S3", "semantic_category": "legal_reasoning",
+        """
+
+
 class LegalCaseHOLDParserTests(unittest.TestCase):
     def test_casehold_parser_basic(self):
         pipeline = InformationUnitPipeline(
@@ -192,6 +204,26 @@ class LegalCaseHOLDParserTests(unittest.TestCase):
         self.assertIn("Legal LLM prompt", debug_output.getvalue())
         self.assertIn("Legal LLM raw output", debug_output.getvalue())
         self.assertIn("JSON parse error", debug_output.getvalue())
+
+    def test_llm_json_recovery(self):
+        prompt = (
+            "First candidate needs classification. "
+            "Second candidate also needs classification. "
+            "(<HOLDING>)"
+        )
+        parser = LegalCaseHOLDTemplateParser(
+            legal_llm_fallback=True,
+            legal_semantic_parser=LegalLLMSemanticParser(TruncatedJSONLegalLLMClient()),
+        )
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            _, units = parser.parse(prompt, Task("iu_parse_demo", "general_qa", "answer the user request"))
+
+        categories = {unit.semantic_category for unit in units}
+        self.assertIn("legal_rule", categories)
+        self.assertIn("statutory_definition", categories)
+        self.assertTrue(any("Legal LLM JSON parse failed" in str(item.message) for item in caught))
 
 
 if __name__ == "__main__":

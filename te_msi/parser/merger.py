@@ -62,6 +62,8 @@ class InformationUnitMergerValidator:
                 self._attach_span(unit, prompt)
             unit.sensitivity = 0.0
             unit.task_dependency = 0.0
+            if not unit.role:
+                unit.role = self._infer_role(unit)
             if self._is_unit_covered(unit, finalized):
                 continue
             finalized.append(unit)
@@ -78,6 +80,21 @@ class InformationUnitMergerValidator:
 
     def _is_valid_candidate(self, unit: InformationUnit) -> bool:
         return bool(unit.raw_content and unit.semantic_category)
+
+    def _infer_role(self, unit: InformationUnit) -> str:
+        medical_roles = {
+            "age": "reasoning_evidence",
+            "gender": "reasoning_evidence",
+            "symptom": "reasoning_evidence",
+            "disease": "reasoning_evidence",
+            "medical_history": "reasoning_evidence",
+            "exposure_history": "reasoning_evidence",
+            "lab_test": "reasoning_evidence",
+            "hospital": "context",
+            "time": "context",
+            "task_goal": "task_goal",
+        }
+        return medical_roles.get(unit.semantic_category, "reasoning_evidence")
 
     def _is_valid_semantic_unit(self, unit: InformationUnit, prompt: str) -> bool:
         if not self._is_valid_candidate(unit):

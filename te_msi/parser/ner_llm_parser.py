@@ -56,6 +56,8 @@ class TransformersLLMClient:
         }
         if getattr(self._pipeline.tokenizer, "eos_token_id", None) is not None:
             generation_kwargs["pad_token_id"] = self._pipeline.tokenizer.eos_token_id
+            generation_kwargs["eos_token_id"] = self._pipeline.tokenizer.eos_token_id
+        self._sanitize_generation_config()
         try:
             result = self._pipeline(messages, **generation_kwargs)
         except Exception:
@@ -67,6 +69,15 @@ class TransformersLLMClient:
         if generated.startswith(prompt):
             return generated[len(prompt) :]
         return generated
+
+    def _sanitize_generation_config(self) -> None:
+        model = getattr(self._pipeline, "model", None)
+        generation_config = getattr(model, "generation_config", None)
+        if generation_config is None:
+            return
+        for name in ("max_length", "temperature", "top_p"):
+            if hasattr(generation_config, name):
+                setattr(generation_config, name, None)
 
     def _build_pipeline(self):
         from transformers import pipeline

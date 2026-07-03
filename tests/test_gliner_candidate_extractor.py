@@ -121,6 +121,7 @@ class GLiNERCandidateExtractorTests(unittest.TestCase):
                 "max_new_tokens": 256,
                 "do_sample": False,
                 "pad_token_id": 2,
+                "eos_token_id": 2,
             },
         )
 

@@ -22,6 +22,15 @@ CASEHOLD_LEGAL_PROMPT = (
     "Holmes Group v. Vornado Air Circulation Sys., Inc., 535 U.S. 826, 831, 122 S.Ct. 1889, 153 L.Ed.2d 13 (2002)(<HOLDING>)"
 )
 
+ATTEMPT_CASE_PROMPT = (
+    "Voluntary abandonment of purpose after an act constituting an attempt is not a defense. "
+    "The definition in the 1928 and 1949 Manuals was as follows: An attempt is an act done with intent to commit an offense. "
+    "Para. 152c of the Manual for Courts-Martial describes lesser-included offenses. "
+    "section 91 of Naval Courts and Boards states the prohibition. "
+    "If not interrupted, the attempt may result in its actual commission. "
+    "<HOLDING>"
+)
+
 
 class GenericLegalParserTests(unittest.TestCase):
     def test_generic_legal_without_holding(self):
@@ -75,6 +84,40 @@ class GenericLegalParserTests(unittest.TestCase):
         self.assertEqual(task.task_type, "legal_holding_selection")
         self.assertEqual(task.domain, "legal")
         self.assertIn("holding_slot", {unit.semantic_category for unit in units})
+
+    def test_legal_no_mass_background(self):
+        _, units = InformationUnitPipeline().parse_with_task(
+            ATTEMPT_CASE_PROMPT,
+            Task("iu_parse_demo", "general_qa", "answer the user request"),
+        )
+
+        background_count = sum(1 for unit in units if unit.semantic_category == "background")
+        self.assertLessEqual(background_count / len(units), 0.30)
+
+    def test_legal_attempt_case(self):
+        task, units = InformationUnitPipeline().parse_with_task(
+            ATTEMPT_CASE_PROMPT,
+            Task("iu_parse_demo", "general_qa", "answer the user request"),
+        )
+
+        categories = {unit.semantic_category for unit in units}
+        self.assertEqual(task.task_type, "legal_holding_selection")
+        self.assertIn("legal_rule", categories)
+        self.assertIn("statutory_definition", categories)
+        self.assertTrue({"statutory_provision", "section_reference"} & categories)
+        self.assertIn("holding_slot", categories)
+        self.assertTrue(all(unit.role for unit in units))
+        self.assertTrue(all(unit.privacy_risk == 0.0 for unit in units))
+        self.assertTrue(all(unit.task_dependency == 0.0 for unit in units))
+
+    def test_no_para_fragment(self):
+        _, units = InformationUnitPipeline().parse_with_task(
+            ATTEMPT_CASE_PROMPT,
+            Task("iu_parse_demo", "general_qa", "answer the user request"),
+        )
+
+        self.assertNotIn("Para.", [unit.raw_content for unit in units])
+        self.assertNotIn("para.", [unit.raw_content for unit in units])
 
 
 if __name__ == "__main__":

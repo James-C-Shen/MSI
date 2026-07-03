@@ -26,6 +26,8 @@ def legal_sentence_splitter(text: str) -> list[dict]:
         "F.3d": "F<prd>3d",
         "F.2d": "F<prd>2d",
         "F.Supp.": "F<prd>Supp<prd>",
+        "Para.": "Para<prd>",
+        "para.": "para<prd>",
         "Cir.": "Cir<prd>",
         "Fla.": "Fla<prd>",
         "Tex.": "Tex<prd>",
@@ -88,7 +90,7 @@ class LegalLLMSemanticParser:
             if self.debug:
                 print("Legal LLM raw output:", file=sys.stderr)
                 print(raw, file=sys.stderr)
-            payload = json.loads(self._extract_json_payload(raw))
+            payload, recovered = self._robust_json_extract(raw)
         except Exception as exc:
             raw_prefix = locals().get("raw", "")[:1000]
             if self.debug:
@@ -98,6 +100,14 @@ class LegalLLMSemanticParser:
                 RuntimeWarning,
             )
             return []
+        if recovered:
+            raw_prefix = locals().get("raw", "")[:1000]
+            if self.debug:
+                print("JSON parse error: recovered partial labels", file=sys.stderr)
+            warnings.warn(
+                f"Legal LLM JSON parse failed; recovered partial labels. Raw output prefix: {raw_prefix}",
+                RuntimeWarning,
+            )
         labels = payload.get("labels", []) if isinstance(payload, dict) else []
         return [label for label in labels if self._is_valid_label(label)]
 
@@ -106,9 +116,14 @@ class LegalLLMSemanticParser:
             "You are a legal information unit classifier for a privacy-preserving LLM inference system.\n\n"
             "Task:\n"
             "Given a CaseHOLD-style legal context with a <HOLDING> slot, classify each candidate sentence into one legal semantic category and one role.\n\n"
-            "You must not generate new text.\n"
-            "You must not change candidate ids.\n"
             "Only output valid JSON.\n\n"
+            "Do not include explanations.\n"
+            'Do not write "Here is the output".\n'
+            "Do not output markdown.\n"
+            "Do not generate raw_content or span.\n"
+            "Only return candidate_id, semantic_category, role.\n"
+            "You must not generate new text.\n"
+            "You must not change candidate ids.\n\n"
             "Semantic categories:\n"
             "legal_issue, fact_pattern, procedural_history, party_argument,\n"
             "legal_rule, statutory_provision, statutory_definition,\n"
@@ -139,6 +154,70 @@ class LegalLLMSemanticParser:
         if not match:
             raise ValueError("LLM output does not contain JSON")
         return match.group(1)
+
+    def _robust_json_extract(self, raw: str) -> tuple[dict, bool]:
+        stripped = raw.strip()
+        start = stripped.find("{")
+        end = stripped.rfind("}")
+        if start >= 0 and end > start:
+            try:
+                payload = json.loads(stripped[start : end + 1])
+                return payload if isinstance(payload, dict) else {"labels": []}, False
+            except Exception:
+                pass
+
+        labels = self._extract_label_objects(stripped)
+        if labels:
+            return {"labels": labels}, True
+        if start < 0:
+            raise ValueError("LLM output does not contain JSON")
+        raise ValueError("LLM output does not contain parseable label objects")
+
+    def _extract_label_objects(self, raw: str) -> list[dict]:
+        labels_start = raw.find('"labels"')
+        index = labels_start if labels_start >= 0 else 0
+        labels: list[dict] = []
+        while index < len(raw):
+            object_start = raw.find("{", index)
+            if object_start < 0:
+                break
+            object_end = self._find_matching_brace(raw, object_start)
+            if object_end < 0:
+                break
+            try:
+                payload = json.loads(raw[object_start : object_end + 1])
+            except Exception:
+                index = object_start + 1
+                continue
+            if isinstance(payload, dict) and self._is_valid_label(payload):
+                labels.append(payload)
+            index = object_end + 1
+        return labels
+
+    def _find_matching_brace(self, raw: str, start: int) -> int:
+        depth = 0
+        in_string = False
+        escaped = False
+        for index in range(start, len(raw)):
+            char = raw[index]
+            if escaped:
+                escaped = False
+                continue
+            if char == "\\" and in_string:
+                escaped = True
+                continue
+            if char == '"':
+                in_string = not in_string
+                continue
+            if in_string:
+                continue
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    return index
+        return -1
 
     def _is_valid_label(self, label: dict) -> bool:
         return bool(label.get("candidate_id") and label.get("semantic_category") and label.get("role"))
