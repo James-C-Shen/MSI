@@ -13,6 +13,15 @@ results/
 trained_policy.json
 *.log
 
+# Model checkpoints and training data (large files)
+checkpoints/
+*.pt
+*.pth
+data/*.jsonl
+
+# Temporary / garbage
+install.cmd
+
 # Virtual environments
 .venv/
 venv/

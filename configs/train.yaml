@@ -1,0 +1,54 @@
+# TE-MSI Dependency Model Training Configuration
+# Shapley-style supervision → regression (MSE/Huber)
+
+training:
+  # ---- Data ----
+  data:
+    train_path: "data/train.jsonl"
+    val_path: null              # if null, split from train
+    val_split: 0.2
+    shuffle: true
+
+  # ---- Optimizer ----
+  optimizer:
+    type: "adamw"
+    lr:
+      backbone: 1.0e-5
+      projection: 5.0e-5
+      mlp_head: 1.0e-4
+    weight_decay: 0.01
+
+  # ---- LR Scheduler ----
+  scheduler:
+    type: "plateau"             # plateau | cosine | none
+    factor: 0.5
+    patience: 3
+    min_lr: 1.0e-7
+
+  # ---- Training loop ----
+  loop:
+    epochs: 50
+    batch_size: 16
+    grad_clip_norm: 1.0
+    early_stop_patience: 10
+    early_stop_metric: "val_loss"
+
+  # ---- Hardware ----
+  hardware:
+    device: "auto"              # auto | cpu | cuda:0
+    num_workers: 0
+    seed: 42
+    mixed_precision: false
+
+  # ---- Logging & Checkpointing ----
+  logging:
+    log_interval: 10
+    checkpoint_dir: "checkpoints/"
+    save_best_only: true
+    save_top_k: 3
+    wandb: false
+
+  # ---- Resumption ----
+  resume:
+    enabled: false
+    checkpoint_path: null

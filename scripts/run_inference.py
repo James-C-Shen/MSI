@@ -1,3 +1,17 @@
+#!/usr/bin/env python3
+"""Inference CLI: prompt → parsed IUs → predicted dependency scores.
+
+Usage::
+
+    python scripts/run_inference.py \\
+        --prompt "张三昨天在北京协和医院确诊HIV，请根据CD4=123生成治疗建议。" \\
+        --task-type medical_recommendation \\
+        --instruction "生成艾滋病治疗建议" \\
+        --checkpoint checkpoints/best_model.pt
+
+Outputs JSON with each IU and its predicted dependency score.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -5,41 +19,104 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+import torch
 
-from te_msi import Task, build_default_runner, build_runner
-from te_msi.parser.ner_llm_parser import DEFAULT_LOCAL_MODEL_PATH, NERLLMInformationParser, TransformersLLMClient
+# Ensure the project root is on sys.path
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from te_msi.models.dependency_model import DependencyModel  # noqa: E402
+from te_msi.parser.rule_parser import RuleInformationParser  # noqa: E402
+from te_msi.schemas import Task  # noqa: E402
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run TE-MSI Milestone 1 rule-based inference.")
-    parser.add_argument("--config", default="configs/debug.yaml", help="Reserved config path for later milestones.")
-    parser.add_argument("--prompt", required=True)
-    parser.add_argument("--task-type", default="medical_recommendation")
-    parser.add_argument("--task-id", default="demo_001")
-    parser.add_argument("--instruction", default="generate treatment advice")
-    parser.add_argument("--threshold", type=float, default=0.8)
-    parser.add_argument("--parser", choices=["rule", "ner_llm"], default="rule")
-    parser.add_argument("--llm-model-path", default=DEFAULT_LOCAL_MODEL_PATH)
+    parser = argparse.ArgumentParser(
+        description="Run TE-MSI dependency inference on a prompt"
+    )
+    parser.add_argument("--prompt", required=True, help="Raw user prompt")
+    parser.add_argument("--task-type", default="general_qa", help="Task type label")
+    parser.add_argument("--task-id", default="inf-001", help="Task identifier")
+    parser.add_argument(
+        "--instruction",
+        default="Answer the question based on the provided information.",
+        help="Task instruction",
+    )
+    parser.add_argument("--domain", default=None, help="Task domain")
+    parser.add_argument(
+        "--checkpoint", required=True, help="Path to trained model checkpoint"
+    )
+    parser.add_argument(
+        "--parser", default="rule", choices=["rule"], help="Parser type"
+    )
+    parser.add_argument(
+        "--device", default="auto", help="Device (cpu, cuda, auto)"
+    )
+    parser.add_argument(
+        "--no-cuda-fallback",
+        action="store_true",
+        help="If set, raise error when CUDA unavailable; otherwise fall back to CPU",
+    )
     args = parser.parse_args()
 
+    # Device
+    device_str = args.device
+    if device_str == "auto":
+        if torch.cuda.is_available():
+            device_str = "cuda"
+        else:
+            device_str = "cpu"
+    elif device_str.startswith("cuda") and not torch.cuda.is_available():
+        if args.no_cuda_fallback:
+            raise RuntimeError("CUDA requested but not available")
+        print("[WARN] CUDA not available, falling back to CPU")
+        device_str = "cpu"
+
+    # Task
     task = Task(
         task_id=args.task_id,
         task_type=args.task_type,
         instruction=args.instruction,
-        utility_threshold=args.threshold,
+        domain=args.domain,
     )
-    runner = build_default_runner()
-    if args.parser == "ner_llm":
-        runner = build_runner(
-            parser=NERLLMInformationParser(
-                llm_client=TransformersLLMClient(model_path=args.llm_model_path)
-            )
-        )
-    result = runner.run(args.prompt, task)
-    print(json.dumps(result.to_dict(), ensure_ascii=True, indent=2))
+
+    # Parse
+    if args.parser == "rule":
+        iu_parser_obj = RuleInformationParser()
+    else:
+        iu_parser_obj = RuleInformationParser()
+
+    information_units = iu_parser_obj.parse(args.prompt, task)
+    print(f"Parsed {len(information_units)} Information Units", file=sys.stderr)
+
+    # Model
+    checkpoint = torch.load(args.checkpoint, map_location=device_str, weights_only=False)
+    # Infer d_model from checkpoint
+    state = checkpoint["model_state_dict"]
+    d_model = state["task_encoder.proj.weight"].shape[0]
+
+    model = DependencyModel(d_model=d_model, device=device_str)
+    model.load_state_dict(state)
+    model.to(device_str)
+    model.eval()
+
+    # Predict
+    with torch.no_grad():
+        scores = model(task, information_units)
+
+    # Build output
+    output = {
+        "task": task.to_dict(),
+        "prompt": args.prompt,
+        "information_units": [],
+    }
+    for iu, score in zip(information_units, scores.tolist()):
+        entry = iu.to_dict()
+        entry["dependency"] = round(score, 4)
+        output["information_units"].append(entry)
+
+    print(json.dumps(output, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
