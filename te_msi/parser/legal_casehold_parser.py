@@ -22,6 +22,7 @@ def legal_sentence_splitter(text: str) -> list[dict]:
         "S.Ct.": "S<prd>Ct<prd>",
         "L.Ed.2d": "L<prd>Ed<prd>2d",
         "L.Ed.": "L<prd>Ed<prd>",
+        "F. Supp.": "F<prd> Supp<prd>",
         "F.3d": "F<prd>3d",
         "F.2d": "F<prd>2d",
         "F.Supp.": "F<prd>Supp<prd>",

@@ -8,6 +8,7 @@ from typing import Protocol
 from te_msi.parser.gliner_extractor import DEFAULT_GLINER_MODEL, GLiNERCandidateExtractor
 from te_msi.parser.iu_pipeline import InformationUnitPipeline
 from te_msi.parser.legal_casehold_parser import LegalCaseHOLDTemplateParser, LegalLLMSemanticParser
+from te_msi.parser.legal_parser import GenericLegalParser
 from te_msi.parser.regex_extractor import RegexInformationExtractor
 from te_msi.parser.rule_parser import RuleInformationParser
 from te_msi.parser.semantic_parser import LlamaSemanticParser
@@ -171,11 +172,17 @@ class NERLLMInformationParser:
         )
         self.regex_extractor = RegexInformationExtractor(self.fallback_parser)
         self.semantic_parser = LlamaSemanticParser(self.llm_client if self.use_llm else None, use_few_shot=self.use_few_shot)
+        self.legal_semantic_parser = LegalLLMSemanticParser(self.llm_client, debug=debug_llm) if self.use_llm else None
         self.legal_casehold_parser = LegalCaseHOLDTemplateParser(
             legal_llm_fallback=legal_llm_fallback and self.use_llm,
-            legal_semantic_parser=LegalLLMSemanticParser(self.llm_client, debug=debug_llm) if self.use_llm else None,
+            legal_semantic_parser=self.legal_semantic_parser,
             legal_window_before=legal_window_before,
             legal_window_after=legal_window_after,
+            debug_llm=debug_llm,
+        )
+        self.generic_legal_parser = GenericLegalParser(
+            legal_llm_fallback=legal_llm_fallback and self.use_llm,
+            legal_semantic_parser=self.legal_semantic_parser,
             debug_llm=debug_llm,
         )
         self.pipeline = InformationUnitPipeline(
@@ -183,6 +190,7 @@ class NERLLMInformationParser:
             gliner_extractor=self.candidate_extractor,
             semantic_parser=self.semantic_parser if self.use_llm else None,
             legal_casehold_parser=self.legal_casehold_parser,
+            generic_legal_parser=self.generic_legal_parser,
         )
 
     def preload(self) -> None:

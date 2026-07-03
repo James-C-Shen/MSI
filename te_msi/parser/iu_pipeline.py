@@ -5,6 +5,7 @@ from typing import Protocol
 import warnings
 
 from te_msi.parser.legal_casehold_parser import LegalCaseHOLDTemplateParser
+from te_msi.parser.legal_parser import GenericLegalParser, LegalDomainDetector
 from te_msi.parser.merger import InformationUnitMergerValidator
 from te_msi.parser.medical_template_parser import MedicalTemplateParser
 from te_msi.parser.regex_extractor import RegexInformationExtractor
@@ -33,6 +34,8 @@ class InformationUnitPipeline:
     task_parser: RuleBasedTaskParser = field(default_factory=RuleBasedTaskParser)
     medical_template_parser: MedicalTemplateParser = field(default_factory=MedicalTemplateParser)
     legal_casehold_parser: LegalCaseHOLDTemplateParser = field(default_factory=LegalCaseHOLDTemplateParser)
+    legal_domain_detector: LegalDomainDetector = field(default_factory=LegalDomainDetector)
+    generic_legal_parser: GenericLegalParser = field(default_factory=GenericLegalParser)
 
     def preload(self) -> None:
         if hasattr(self.regex_extractor, "preload"):
@@ -58,9 +61,8 @@ class InformationUnitPipeline:
         template_result = self.medical_template_parser.parse(prompt, task)
         if template_result is not None:
             return template_result
-        legal_result = self.legal_casehold_parser.parse(prompt, task)
-        if legal_result is not None:
-            return legal_result
+        if self.legal_domain_detector.is_legal_text(prompt):
+            return self.generic_legal_parser.parse(prompt, task)
 
         local_task = self._infer_local_task(prompt, task)
         regex_units = self.regex_extractor.parse(prompt, local_task)
