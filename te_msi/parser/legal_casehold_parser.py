@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import re
+import sys
+import warnings
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -17,6 +19,9 @@ def legal_sentence_splitter(text: str) -> list[dict]:
     placeholders = {
         "U.S.": "U<prd>S<prd>",
         "U.S.C.": "U<prd>S<prd>C<prd>",
+        "S.Ct.": "S<prd>Ct<prd>",
+        "L.Ed.2d": "L<prd>Ed<prd>2d",
+        "L.Ed.": "L<prd>Ed<prd>",
         "F.3d": "F<prd>3d",
         "F.2d": "F<prd>2d",
         "F.Supp.": "F<prd>Supp<prd>",
@@ -27,6 +32,7 @@ def legal_sentence_splitter(text: str) -> list[dict]:
         "No.": "No<prd>",
         "Inc.": "Inc<prd>",
         "Corp.": "Corp<prd>",
+        "Sys.": "Sys<prd>",
         "v.": "v<prd>",
     }
     protected = text
@@ -63,6 +69,7 @@ def _find_sentence_start(text: str, sentence: str, fallback: int) -> int:
 @dataclass
 class LegalLLMSemanticParser:
     llm_client: LegalLLMClient | None
+    debug: bool = False
 
     def preload(self) -> None:
         if self.llm_client is not None and hasattr(self.llm_client, "preload"):
@@ -71,10 +78,24 @@ class LegalLLMSemanticParser:
     def parse(self, prompt: str, sentence_candidates: list[dict], existing_units: list[InformationUnit]) -> list[dict]:
         if self.llm_client is None or not sentence_candidates:
             return []
+        llm_prompt = self._build_prompt(sentence_candidates)
+        if self.debug:
+            print("Legal LLM prompt:", file=sys.stderr)
+            print(llm_prompt, file=sys.stderr)
         try:
-            raw = self.llm_client.generate(self._build_prompt(sentence_candidates))
+            raw = self.llm_client.generate(llm_prompt)
+            if self.debug:
+                print("Legal LLM raw output:", file=sys.stderr)
+                print(raw, file=sys.stderr)
             payload = json.loads(self._extract_json_payload(raw))
-        except Exception:
+        except Exception as exc:
+            raw_prefix = locals().get("raw", "")[:1000]
+            if self.debug:
+                print(f"JSON parse error: {exc}", file=sys.stderr)
+            warnings.warn(
+                f"Legal LLM JSON parse failed: {exc}. Raw output prefix: {raw_prefix}",
+                RuntimeWarning,
+            )
             return []
         labels = payload.get("labels", []) if isinstance(payload, dict) else []
         return [label for label in labels if self._is_valid_label(label)]
@@ -130,13 +151,14 @@ class LegalCaseHOLDTemplateParser:
     legal_semantic_parser: LegalLLMSemanticParser | None = None
     legal_window_before: int = 8
     legal_window_after: int = 3
+    debug_llm: bool = False
 
     holding_pattern: re.Pattern = re.compile(r"<HOLDING>")
     statute_pattern: re.Pattern = re.compile(r"\d+\s+U\.S\.C\.\s+§+\s*[\w().\-]+")
     case_pattern: re.Pattern = re.compile(
-        r"\b(?:See\s+)?[A-Z][A-Za-z&'\-]+(?:\s+[A-Z][A-Za-z&'\-]+){0,7}\s+v\.\s+"
-        r"[A-Z][A-Za-z&'\-]+(?:\s+[A-Z][A-Za-z&'\-]+){0,7},\s+"
-        r"\d+\s+[A-Z][A-Za-z.\d]*\s*\d+(?:\s*\([^)]+\))?",
+        r"\b(?:See\s+)?[A-Z][A-Za-z&'’.\-]+(?:,?\.?|\s+[A-Z][A-Za-z&'’.\-]+){0,10}\s+v\.\s+"
+        r"[A-Z][A-Za-z&'’.\-]+(?:,?\.?|\s+[A-Z][A-Za-z&'’.\-]+){0,12},\s+"
+        r"(?:\d+[^;()]*\([^)]+\)|\d+\s+[A-Z][A-Za-z.\d]*\s+\d+)",
     )
 
     legal_rule_keywords = (
@@ -153,6 +175,20 @@ class LegalCaseHOLDTemplateParser:
         "sentences",
         "enhancing",
         "career offenders",
+        "federal jurisdiction",
+        "federal question",
+        "federal questions",
+        "federal defense",
+        "counterclaim",
+        "complaint",
+        "petition for removal",
+        "removed to federal court",
+        "basis for federal jurisdiction",
+        "cannot serve as the basis",
+        "cannot be predicated on",
+        "must be disclosed",
+        "well-pleaded complaint",
+        "settled law",
     )
     legal_reasoning_keywords = (
         "because",
@@ -212,7 +248,11 @@ class LegalCaseHOLDTemplateParser:
 
         finalized = self._finalize(units)
         if self.legal_llm_fallback and self.legal_semantic_parser is not None and self.need_llm_for_legal(prompt, finalized):
+            if self.debug_llm:
+                print(f"Legal units before LLM merge: {len(finalized)}", file=sys.stderr)
             finalized = self._finalize(finalized + self._llm_sentence_units(prompt, finalized))
+            if self.debug_llm:
+                print(f"Legal units after LLM merge: {len(finalized)}", file=sys.stderr)
         return task, finalized
 
     def need_llm_for_legal(self, prompt: str, units: list[InformationUnit]) -> bool:

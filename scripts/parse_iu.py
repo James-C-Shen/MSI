@@ -44,6 +44,7 @@ def build_parser(args):
         legal_llm_fallback=args.legal_llm_fallback,
         legal_window_before=args.legal_window_before,
         legal_window_after=args.legal_window_after,
+        debug_llm=args.debug_llm,
     )
 
 
@@ -115,6 +116,7 @@ def main() -> None:
     parser.add_argument("--legal-llm-fallback", action="store_true", help="Use Llama for low-confidence CaseHOLD sentence classification when --enable-llm is set.")
     parser.add_argument("--legal-window-before", type=int, default=8)
     parser.add_argument("--legal-window-after", type=int, default=3)
+    parser.add_argument("--debug-llm", action="store_true", help="Print legal LLM prompt, raw output, JSON parse errors, and merge counts.")
     parser.add_argument("--skip-llm", action="store_true", help="Use GLiNER/rule candidates only without loading the local LLM.")
     parser.add_argument("--no-few-shot", action="store_true", help="Disable few-shot examples in the LLM IU parsing prompt.")
     parser.add_argument("--interactive", action="store_true", help="Keep models loaded and parse prompts from stdin until exit.")

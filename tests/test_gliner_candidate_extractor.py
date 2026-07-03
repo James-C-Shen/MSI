@@ -76,6 +76,20 @@ class FailingLLMClient:
         raise AssertionError("LLM should not be called")
 
 
+class RecordingTokenizer:
+    eos_token_id = 2
+
+
+class RecordingPipeline:
+    def __init__(self):
+        self.tokenizer = RecordingTokenizer()
+        self.kwargs = None
+
+    def __call__(self, messages, **kwargs):
+        self.kwargs = kwargs
+        return [{"generated_text": [{"role": "assistant", "content": "{}"}]}]
+
+
 class GLiNERCandidateExtractorTests(unittest.TestCase):
     def test_gliner_preload_moves_model_to_configured_device(self):
         model = FakeGLiNERModel()
@@ -93,6 +107,22 @@ class GLiNERCandidateExtractorTests(unittest.TestCase):
         self.assertEqual(kwargs["device"], 0)
         self.assertNotIn("device_map", kwargs)
         self.assertEqual(kwargs["dtype"], "auto")
+
+    def test_llm_generation_no_warning_parameters(self):
+        client = TransformersLLMClient(model_path="/tmp/model", temperature=0.0)
+        pipeline = RecordingPipeline()
+        client._pipeline = pipeline
+
+        client.generate("hello")
+
+        self.assertEqual(
+            pipeline.kwargs,
+            {
+                "max_new_tokens": 256,
+                "do_sample": False,
+                "pad_token_id": 2,
+            },
+        )
 
     def test_llm_model_path_resolves_accidental_hf_download_cache_path(self):
         with TemporaryDirectory() as tmp_dir:

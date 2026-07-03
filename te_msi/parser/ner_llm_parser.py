@@ -51,12 +51,10 @@ class TransformersLLMClient:
         ]
         generation_kwargs = {
             "max_new_tokens": self.max_new_tokens,
-            "do_sample": self.temperature > 0,
+            "do_sample": False,
         }
         if getattr(self._pipeline.tokenizer, "eos_token_id", None) is not None:
             generation_kwargs["pad_token_id"] = self._pipeline.tokenizer.eos_token_id
-        if self.temperature > 0:
-            generation_kwargs["temperature"] = self.temperature
         try:
             result = self._pipeline(messages, **generation_kwargs)
         except Exception:
@@ -157,6 +155,7 @@ class NERLLMInformationParser:
         legal_llm_fallback: bool = False,
         legal_window_before: int = 8,
         legal_window_after: int = 3,
+        debug_llm: bool = False,
     ) -> None:
         self.llm_client = llm_client if llm_client is not None or not use_llm else TransformersLLMClient()
         self.fallback_parser = fallback_parser or RuleInformationParser()
@@ -174,9 +173,10 @@ class NERLLMInformationParser:
         self.semantic_parser = LlamaSemanticParser(self.llm_client if self.use_llm else None, use_few_shot=self.use_few_shot)
         self.legal_casehold_parser = LegalCaseHOLDTemplateParser(
             legal_llm_fallback=legal_llm_fallback and self.use_llm,
-            legal_semantic_parser=LegalLLMSemanticParser(self.llm_client) if self.use_llm else None,
+            legal_semantic_parser=LegalLLMSemanticParser(self.llm_client, debug=debug_llm) if self.use_llm else None,
             legal_window_before=legal_window_before,
             legal_window_after=legal_window_after,
+            debug_llm=debug_llm,
         )
         self.pipeline = InformationUnitPipeline(
             regex_extractor=self.regex_extractor,

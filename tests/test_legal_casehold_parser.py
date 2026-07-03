@@ -1,4 +1,7 @@
 import unittest
+import warnings
+from contextlib import redirect_stderr
+from io import StringIO
 
 from te_msi import Task
 from te_msi.parser.iu_pipeline import InformationUnitPipeline
@@ -12,6 +15,16 @@ CASEHOLD_PROMPT = (
     "the sentences of career offenders. See 18 U.S.C. § 924(e)(2)(B)(ii) ... "
     "See United States v. Newman, 125 F.3d 863 (10th Cir.1997) (unpublished) (<HOLDING>); "
     "United States v. Dodge, 846 F.Supp. 181,"
+)
+
+FEDERAL_JURISDICTION_PROMPT = (
+    "Inc., 415 U.S. 125, 127, 94 S.Ct. 1002, 39 L.Ed.2d 209 (1974) ... "
+    "Indeed, the federal questions \"must be disclosed upon the face of the complaint, unaided by the answer or by the petition for removal.\" "
+    "Gully v. First Nat'l Bank, 299 U.S. 109, 113, 57 S.Ct. 96, 81 L.Ed. 70 (1936). "
+    "A federal defense cannot serve as the basis for federal jurisdiction. "
+    "Caterpillar Inc. v. Williams, 482 U.S. 386, 393, 107 S.Ct. 2425, 96 L.Ed.2d 318 (1987) ... "
+    "Similarly, federal jurisdiction cannot be predicated on a counterclaim. "
+    "Holmes Group v. Vornado Air Circulation Sys., Inc., 535 U.S. 826, 831, 122 S.Ct. 1889, 153 L.Ed.2d 13 (2002)(<HOLDING>)"
 )
 
 
@@ -35,6 +48,11 @@ class StaticLegalLLMClient:
           ]
         }
         """
+
+
+class BadJSONLegalLLMClient:
+    def generate(self, prompt):
+        return "this is not json"
 
 
 class LegalCaseHOLDParserTests(unittest.TestCase):
@@ -88,6 +106,25 @@ class LegalCaseHOLDParserTests(unittest.TestCase):
 
         self.assertIsNone(result)
 
+    def test_casehold_federal_jurisdiction_rule(self):
+        task, units = LegalCaseHOLDTemplateParser().parse(
+            FEDERAL_JURISDICTION_PROMPT,
+            Task("iu_parse_demo", "general_qa", "answer the user request"),
+        )
+
+        categories = {unit.semantic_category for unit in units}
+        self.assertEqual(task.task_type, "legal_holding_selection")
+        self.assertIn("holding_slot", categories)
+        self.assertIn("legal_rule", categories)
+        self.assertIn("case_citation", categories)
+        self.assertNotEqual(categories, {"holding_slot"})
+        self.assertTrue(all(unit.privacy_risk == 0.0 for unit in units))
+        self.assertTrue(all(unit.task_dependency == 0.0 for unit in units))
+        case_texts = [unit.raw_content for unit in units if unit.semantic_category == "case_citation"]
+        self.assertIn("Gully v. First Nat'l Bank, 299 U.S. 109, 113, 57 S.Ct. 96, 81 L.Ed. 70 (1936)", case_texts)
+        self.assertIn("Caterpillar Inc. v. Williams, 482 U.S. 386, 393, 107 S.Ct. 2425, 96 L.Ed.2d 318 (1987)", case_texts)
+        self.assertIn("Holmes Group v. Vornado Air Circulation Sys., Inc., 535 U.S. 826, 831, 122 S.Ct. 1889, 153 L.Ed.2d 13 (2002)", case_texts)
+
     def test_casehold_rule_success_no_llm(self):
         parser = LegalCaseHOLDTemplateParser(legal_llm_fallback=True, legal_semantic_parser=FailingSemanticParser())
 
@@ -136,6 +173,25 @@ class LegalCaseHOLDParserTests(unittest.TestCase):
         self.assertEqual(by_category["statutory_provision"].role, "legal_authority")
         self.assertEqual(by_category["party_argument"].raw_content, "The defendant argues the prior conviction applies.")
         self.assertEqual(by_category["party_argument"].role, "argument_context")
+
+    def test_debug_llm_output_warns_on_invalid_json(self):
+        prompt = ("Background sentence without known legal keywords. " * 12) + "(<HOLDING>)"
+        parser = LegalCaseHOLDTemplateParser(
+            legal_llm_fallback=True,
+            legal_semantic_parser=LegalLLMSemanticParser(BadJSONLegalLLMClient(), debug=True),
+        )
+
+        debug_output = StringIO()
+        with redirect_stderr(debug_output):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                _, units = parser.parse(prompt, Task("iu_parse_demo", "general_qa", "answer the user request"))
+
+        self.assertTrue(units)
+        self.assertTrue(any("Legal LLM JSON parse failed" in str(item.message) for item in caught))
+        self.assertIn("Legal LLM prompt", debug_output.getvalue())
+        self.assertIn("Legal LLM raw output", debug_output.getvalue())
+        self.assertIn("JSON parse error", debug_output.getvalue())
 
 
 if __name__ == "__main__":
