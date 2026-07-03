@@ -32,12 +32,16 @@ class TaskEncoder(nn.Module):
         d_model: int = 256,
         freeze_backbone: bool = True,
         device: str = "auto",
+        backbone=None,  # pre-loaded SentenceTransformer (shared)
     ) -> None:
         super().__init__()
         self._d_model = d_model
-        self._device_str = device
 
-        self.backbone = self._load_backbone(backbone_name)
+        if backbone is not None:
+            self.backbone = backbone
+        else:
+            self.backbone = self._load_backbone(backbone_name, device)
+
         try:
             native_dim = self.backbone.get_embedding_dimension()
         except AttributeError:
@@ -90,15 +94,9 @@ class TaskEncoder(nn.Module):
     # Internals
     # ------------------------------------------------------------------
 
-    def _load_backbone(self, backbone_name: str):
+    def _load_backbone(self, backbone_name: str, device: str):
         from sentence_transformers import SentenceTransformer
 
-        device = self._resolve_device()
-        if device is not None:
-            return SentenceTransformer(backbone_name, device=device)
-        return SentenceTransformer(backbone_name)
-
-    def _resolve_device(self) -> str | None:
-        if self._device_str == "auto":
-            return None  # sentence-transformers will pick
-        return self._device_str
+        if device == "auto":
+            return SentenceTransformer(backbone_name)
+        return SentenceTransformer(backbone_name, device=device)

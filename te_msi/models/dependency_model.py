@@ -51,17 +51,21 @@ class DependencyModel(nn.Module):
     ) -> None:
         super().__init__()
 
+        # Load a single backbone and share it between both encoders
+        from sentence_transformers import SentenceTransformer
+
+        _device = device if device != "auto" else None
+        backbone = SentenceTransformer(backbone_name, device=_device)
+
         self.task_encoder = TaskEncoder(
-            backbone_name=backbone_name,
+            backbone=backbone,
             d_model=d_model,
             freeze_backbone=freeze_backbone,
-            device=device,
         )
         self.iu_encoder = IUEncoder(
-            backbone_name=backbone_name,
+            backbone=backbone,
             d_model=d_model,
             freeze_backbone=freeze_backbone,
-            device=device,
         )
         self.cross_attn = CrossAttention(
             d_model=d_model,
