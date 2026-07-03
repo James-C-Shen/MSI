@@ -51,11 +51,10 @@ class DependencyModel(nn.Module):
     ) -> None:
         super().__init__()
 
-        # Load a single backbone and share it between both encoders
+        # Load backbone on CPU first (avoids CUDA init crashes), Trainer moves it later
         from sentence_transformers import SentenceTransformer
 
-        _device = device if device != "auto" else None
-        backbone = SentenceTransformer(backbone_name, device=_device)
+        backbone = SentenceTransformer(backbone_name, device="cpu")
 
         self.task_encoder = TaskEncoder(
             backbone=backbone,
