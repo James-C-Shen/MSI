@@ -51,22 +51,30 @@ class DependencyModel(nn.Module):
     ) -> None:
         super().__init__()
 
-        # Load a single backbone and share it between both encoders
+        # Trace to file (Windows stdout may be lost on crash)
+        import sys
+        _trace = open("build_trace.txt", "w")
+
+        _trace.write("A: starting super().__init__\n"); _trace.flush()
+        _trace.write("B: importing SentenceTransformer\n"); _trace.flush()
         from sentence_transformers import SentenceTransformer
 
-        _device = device if device != "auto" else None
-        backbone = SentenceTransformer(backbone_name, device=_device)
+        _trace.write("C: loading backbone\n"); _trace.flush()
+        backbone = SentenceTransformer(backbone_name, device="cpu")
 
+        _trace.write("D: building TaskEncoder\n"); _trace.flush()
         self.task_encoder = TaskEncoder(
             backbone=backbone,
             d_model=d_model,
             freeze_backbone=freeze_backbone,
         )
+        _trace.write("E: building IUEncoder\n"); _trace.flush()
         self.iu_encoder = IUEncoder(
             backbone=backbone,
             d_model=d_model,
             freeze_backbone=freeze_backbone,
         )
+        _trace.write("F: building CrossAttention+MLP\n"); _trace.flush()
         self.cross_attn = CrossAttention(
             d_model=d_model,
             n_heads=n_heads,
@@ -77,6 +85,9 @@ class DependencyModel(nn.Module):
             hidden_dim=mlp_hidden_dim,
             dropout=dropout,
         )
+
+        _trace.write("G: done\n"); _trace.flush()
+        _trace.close()
 
         self.d_model = d_model
         self._loss_fn = nn.MSELoss(reduction="none")
