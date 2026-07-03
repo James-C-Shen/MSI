@@ -51,30 +51,23 @@ class DependencyModel(nn.Module):
     ) -> None:
         super().__init__()
 
-        # Trace to file (Windows stdout may be lost on crash)
-        import sys
-        _trace = open("build_trace.txt", "w")
+        # Load backbone via HuggingFace transformers directly (avoids sentence-transformers)
+        from transformers import AutoModel, AutoTokenizer
 
-        _trace.write("A: starting super().__init__\n"); _trace.flush()
-        _trace.write("B: importing SentenceTransformer\n"); _trace.flush()
-        from sentence_transformers import SentenceTransformer
+        tokenizer = AutoTokenizer.from_pretrained(backbone_name)
+        transformer = AutoModel.from_pretrained(backbone_name)
+        backbone = {"tokenizer": tokenizer, "transformer": transformer}
 
-        _trace.write("C: loading backbone\n"); _trace.flush()
-        backbone = SentenceTransformer(backbone_name, device="cpu")
-
-        _trace.write("D: building TaskEncoder\n"); _trace.flush()
         self.task_encoder = TaskEncoder(
             backbone=backbone,
             d_model=d_model,
             freeze_backbone=freeze_backbone,
         )
-        _trace.write("E: building IUEncoder\n"); _trace.flush()
         self.iu_encoder = IUEncoder(
             backbone=backbone,
             d_model=d_model,
             freeze_backbone=freeze_backbone,
         )
-        _trace.write("F: building CrossAttention+MLP\n"); _trace.flush()
         self.cross_attn = CrossAttention(
             d_model=d_model,
             n_heads=n_heads,
@@ -85,9 +78,6 @@ class DependencyModel(nn.Module):
             hidden_dim=mlp_hidden_dim,
             dropout=dropout,
         )
-
-        _trace.write("G: done\n"); _trace.flush()
-        _trace.close()
 
         self.d_model = d_model
         self._loss_fn = nn.MSELoss(reduction="none")

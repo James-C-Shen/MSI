@@ -1,8 +1,4 @@
-"""Information Unit encoder: embeds a list of IUs into a sequence of vectors.
-
-Uses a SentenceTransformer backbone (shared with :class:`TaskEncoder`) plus
-a learnable positional encoding.
-"""
+"""Information Unit encoder using HuggingFace transformers with mean pooling."""
 
 from __future__ import annotations
 
@@ -12,15 +8,11 @@ import torch
 import torch.nn as nn
 
 from te_msi.schemas import InformationUnit
+from te_msi.encoders.task_encoder import _mean_pool
 
 
 class PositionalEncoding(nn.Module):
-    """Sinusoidal positional encoding with a trainable scale/bias.
-
-    Parameters:
-        d_model: Embedding dimension.
-        max_len: Maximum number of positions to pre-compute.
-    """
+    """Sinusoidal positional encoding with learnable scale/bias."""
 
     def __init__(self, d_model: int, max_len: int = 64) -> None:
         super().__init__()
@@ -36,139 +28,85 @@ class PositionalEncoding(nn.Module):
         self.bias = nn.Parameter(torch.zeros(1))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Add positional encoding to *x*.
-
-        Args:
-            x: ``(B, N, d_model)`` or ``(N, d_model)``.
-
-        Returns:
-            Tensor of same shape.
-        """
         pe = self.pe[: x.size(-2), :]
         return x + self.scale * pe + self.bias
 
 
 class IUEncoder(nn.Module):
-    """Encodes a list of :class:`InformationUnit` objects into embeddings.
-
-    Each IU is serialised as ``category: text``, encoded by the backbone,
-    mean-pooled, and projected to ``d_model``. A learnable positional
-    encoding adds sequence information.
-
-    Parameters:
-        backbone_name: HuggingFace / sentence-transformers model id.
-        d_model: Output projection dimension.
-        max_len: Maximum number of IUs per prompt (for position encoding).
-        freeze_backbone: If ``True``, backbone weights are frozen.
-        device: Torch device string or ``"auto"``.
-    """
+    """Encodes IUs using a HuggingFace transformer + mean pooling + projection."""
 
     def __init__(
         self,
-        backbone_name: str = "sentence-transformers/all-MiniLM-L6-v2",
+        backbone: dict | None = None,
         d_model: int = 256,
         max_len: int = 64,
         freeze_backbone: bool = True,
+        backbone_name: str = "sentence-transformers/all-MiniLM-L6-v2",
         device: str = "auto",
-        backbone=None,  # pre-loaded SentenceTransformer (shared)
     ) -> None:
         super().__init__()
         self._d_model = d_model
 
         if backbone is not None:
-            self.backbone = backbone
+            self.tokenizer = backbone["tokenizer"]
+            self.transformer = backbone["transformer"]
         else:
-            self.backbone = self._load_backbone(backbone_name, device)
+            from transformers import AutoModel, AutoTokenizer
+            self.tokenizer = AutoTokenizer.from_pretrained(backbone_name)
+            self.transformer = AutoModel.from_pretrained(backbone_name)
 
-        try:
-            native_dim = self.backbone.get_embedding_dimension()
-        except AttributeError:
-            native_dim = self.backbone.get_sentence_embedding_dimension()
-        if native_dim is None:
-            native_dim = 384
-
-        self.proj = nn.Linear(native_dim, d_model)
+        hidden_dim = self.transformer.config.hidden_size
+        self.proj = nn.Linear(hidden_dim, d_model)
         self.pos_encoding = PositionalEncoding(d_model, max_len)
 
         if freeze_backbone:
-            for param in self.backbone.parameters():
+            for param in self.transformer.parameters():
                 param.requires_grad = False
-
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
 
     @property
     def d_model(self) -> int:
         return self._d_model
 
     def forward(self, units: list[InformationUnit]) -> tuple[torch.Tensor, torch.Tensor]:
-        """Encode a single prompt's IUs → ``(N, d_model)``, ``(N,)`` mask."""
         emb, mask = self.forward_batch([units])
         return emb[0], mask[0]
 
-    def forward_batch(
-        self, units_batch: list[list[InformationUnit]]
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Encode a batch of IU sequences.
-
-        Args:
-            units_batch: List of B lists, each containing N_i IU objects.
-
-        Returns:
-            ``(embeddings, mask)`` where:
-            - *embeddings*: ``(B, max_N, d_model)``
-            - *mask*: ``(B, max_N)``, ``True`` for valid IUs.
-        """
+    def forward_batch(self, units_batch: list[list[InformationUnit]]) -> tuple[torch.Tensor, torch.Tensor]:
         B = len(units_batch)
         lengths = [len(seq) for seq in units_batch]
         max_N = max(lengths) if lengths else 1
 
-        # Flatten all IUs into a single list for encoding
         flat_texts: list[str] = []
         for seq in units_batch:
             for unit in seq:
                 flat_texts.append(f"{unit.category}: {unit.text}")
 
         if not flat_texts:
-            # Edge case: all empty
             emb = torch.zeros(B, max_N, self.d_model)
             mask = torch.zeros(B, max_N, dtype=torch.bool)
             return emb, mask
 
-        flat_embeddings = self.backbone.encode(
-            flat_texts,
-            convert_to_tensor=True,
-            show_progress_bar=False,
-            batch_size=len(flat_texts),
-        )
-        # Clone to escape inference_mode — allows autograd through proj.
-        flat_embeddings = flat_embeddings.clone()
-        if flat_embeddings.device != self.proj.weight.device:
-            flat_embeddings = flat_embeddings.to(self.proj.weight.device)
-        flat_embeddings = self.proj(flat_embeddings)  # (total_N, d_model)
+        device = self.proj.weight.device
+        inputs = self.tokenizer(
+            flat_texts, padding=True, truncation=True, max_length=128, return_tensors="pt"
+        ).to(device)
 
-        # Unflatten into padded tensor
-        emb = torch.zeros(B, max_N, self.d_model, device=flat_embeddings.device)
-        mask = torch.zeros(B, max_N, dtype=torch.bool, device=flat_embeddings.device)
+        with torch.set_grad_enabled(not all(p.requires_grad is False
+                                             for p in self.transformer.parameters())):
+            outputs = self.transformer(**inputs)
+
+        pooled = _mean_pool(outputs.last_hidden_state, inputs["attention_mask"])
+        flat_embeddings = self.proj(pooled)  # (total_N, d_model)
+
+        emb = torch.zeros(B, max_N, self.d_model, device=device)
+        mask = torch.zeros(B, max_N, dtype=torch.bool, device=device)
         offset = 0
         for b, n in enumerate(lengths):
             if n == 0:
                 continue
-            emb[b, :n] = flat_embeddings[offset : offset + n]
+            emb[b, :n] = flat_embeddings[offset: offset + n]
             mask[b, :n] = True
             offset += n
 
         emb = self.pos_encoding(emb)
         return emb, mask
-
-    # ------------------------------------------------------------------
-    # Internals
-    # ------------------------------------------------------------------
-
-    def _load_backbone(self, backbone_name: str, device: str):
-        from sentence_transformers import SentenceTransformer
-
-        if device == "auto":
-            return SentenceTransformer(backbone_name)
-        return SentenceTransformer(backbone_name, device=device)

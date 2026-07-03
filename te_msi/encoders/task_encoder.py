@@ -1,7 +1,4 @@
-"""Task encoder: embeds a Task specification into a fixed-size vector.
-
-Uses a SentenceTransformer backbone shared with :class:`IUEncoder`.
-"""
+"""Task encoder using HuggingFace transformers with mean pooling."""
 
 from __future__ import annotations
 
@@ -11,92 +8,58 @@ import torch.nn as nn
 from te_msi.schemas import Task
 
 
+def _mean_pool(hidden_states: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
+    """Mean pooling over token dimension, respecting attention mask."""
+    mask_expanded = attention_mask.unsqueeze(-1).expand(hidden_states.size()).float()
+    return (hidden_states * mask_expanded).sum(1) / mask_expanded.sum(1).clamp(min=1e-9)
+
+
 class TaskEncoder(nn.Module):
-    """Encodes a :class:`Task` into a single dense embedding vector.
-
-    The task type and instruction are concatenated with a ``[SEP]`` token
-    and encoded by a SentenceTransformer. Mean pooling over token
-    embeddings produces a single vector, which is projected to ``d_model``.
-
-    Parameters:
-        backbone_name: HuggingFace / sentence-transformers model id.
-        d_model: Output projection dimension.
-        freeze_backbone: If ``True``, backbone weights are not updated
-            during training.
-        device: Torch device string or ``"auto"``.
-    """
+    """Encodes a Task using a HuggingFace transformer + mean pooling + projection."""
 
     def __init__(
         self,
-        backbone_name: str = "sentence-transformers/all-MiniLM-L6-v2",
+        backbone: dict | None = None,
         d_model: int = 256,
         freeze_backbone: bool = True,
+        backbone_name: str = "sentence-transformers/all-MiniLM-L6-v2",
         device: str = "auto",
-        backbone=None,  # pre-loaded SentenceTransformer (shared)
     ) -> None:
         super().__init__()
         self._d_model = d_model
 
         if backbone is not None:
-            self.backbone = backbone
+            self.tokenizer = backbone["tokenizer"]
+            self.transformer = backbone["transformer"]
         else:
-            self.backbone = self._load_backbone(backbone_name, device)
+            from transformers import AutoModel, AutoTokenizer
+            self.tokenizer = AutoTokenizer.from_pretrained(backbone_name)
+            self.transformer = AutoModel.from_pretrained(backbone_name)
 
-        try:
-            native_dim = self.backbone.get_embedding_dimension()
-        except AttributeError:
-            native_dim = self.backbone.get_sentence_embedding_dimension()
-        if native_dim is None:
-            native_dim = 384  # all-MiniLM-L6-v2 default
-
-        self.proj = nn.Linear(native_dim, d_model)
+        hidden_dim = self.transformer.config.hidden_size
+        self.proj = nn.Linear(hidden_dim, d_model)
 
         if freeze_backbone:
-            for param in self.backbone.parameters():
+            for param in self.transformer.parameters():
                 param.requires_grad = False
-
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
 
     @property
     def d_model(self) -> int:
         return self._d_model
 
     def forward(self, task: Task) -> torch.Tensor:
-        """Encode a single task → ``(1, d_model)``."""
         return self.forward_batch([task])
 
     def forward_batch(self, tasks: list[Task]) -> torch.Tensor:
-        """Encode a batch of tasks → ``(B, d_model)``.
-
-        Args:
-            tasks: List of B task objects.
-
-        Returns:
-            Tensor of shape ``(B, d_model)``.
-        """
         texts = [f"{t.task_type} [SEP] {t.instruction}" for t in tasks]
-        embeddings = self.backbone.encode(
-            texts,
-            convert_to_tensor=True,
-            show_progress_bar=False,
-            batch_size=len(texts),
-        )
-        # The backbone runs in inference_mode — clone to allow autograd
-        # through the projection layer.
-        embeddings = embeddings.clone()
-        if embeddings.device != self.proj.weight.device:
-            embeddings = embeddings.to(self.proj.weight.device)
-        return self.proj(embeddings)
+        device = self.proj.weight.device
+        inputs = self.tokenizer(
+            texts, padding=True, truncation=True, max_length=512, return_tensors="pt"
+        ).to(device)
 
-    # ------------------------------------------------------------------
-    # Internals
-    # ------------------------------------------------------------------
+        with torch.set_grad_enabled(not all(p.requires_grad is False
+                                             for p in self.transformer.parameters())):
+            outputs = self.transformer(**inputs)
 
-    def _load_backbone(self, backbone_name: str, device: str):
-        from sentence_transformers import SentenceTransformer
-
-        if device == "auto":
-            return SentenceTransformer(backbone_name)
-        return SentenceTransformer(backbone_name, device=device)
+        pooled = _mean_pool(outputs.last_hidden_state, inputs["attention_mask"])
+        return self.proj(pooled)
