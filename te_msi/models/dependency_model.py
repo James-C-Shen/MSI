@@ -52,20 +52,25 @@ class DependencyModel(nn.Module):
         super().__init__()
 
         # Load backbone on CPU first (avoids CUDA init crashes), Trainer moves it later
+        import sys
         from sentence_transformers import SentenceTransformer
 
+        print("  [1/5] Loading SentenceTransformer backbone ...", flush=True, file=sys.stderr)
         backbone = SentenceTransformer(backbone_name, device="cpu")
 
+        print("  [2/5] Building TaskEncoder ...", flush=True, file=sys.stderr)
         self.task_encoder = TaskEncoder(
             backbone=backbone,
             d_model=d_model,
             freeze_backbone=freeze_backbone,
         )
+        print("  [3/5] Building IUEncoder ...", flush=True, file=sys.stderr)
         self.iu_encoder = IUEncoder(
             backbone=backbone,
             d_model=d_model,
             freeze_backbone=freeze_backbone,
         )
+        print("  [4/5] Building CrossAttention + MLPHead ...", flush=True, file=sys.stderr)
         self.cross_attn = CrossAttention(
             d_model=d_model,
             n_heads=n_heads,
@@ -77,6 +82,7 @@ class DependencyModel(nn.Module):
             dropout=dropout,
         )
 
+        print("  [5/5] Done.", flush=True, file=sys.stderr)
         self.d_model = d_model
         self._loss_fn = nn.MSELoss(reduction="none")
 
