@@ -131,7 +131,7 @@ def main() -> None:
         print(f"  {len(val_dataset)} validation records")
 
     # Model
-    print("Building model ...")
+    print("Building model (loading backbones + initializing layers) ...", flush=True)
     model = DependencyModel(
         backbone_name=model_cfg.backbone_name,
         d_model=model_cfg.d_model,
@@ -141,7 +141,7 @@ def main() -> None:
         freeze_backbone=model_cfg.freeze_backbone,
         device=train_cfg.device,
     )
-    print("  Model built. Starting training ...")
+    print("  Model built. Setting up trainer ...", flush=True)
 
     # Train
     trainer = Trainer(model, train_cfg, device=train_cfg.device)

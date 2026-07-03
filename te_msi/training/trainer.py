@@ -245,31 +245,14 @@ class Trainer:
         return total_loss / max(total_samples, 1)
 
     def _build_optimizer(self) -> torch.optim.Optimizer:
-        cfg = self.config
-        # Separate parameters into three groups
-        backbone_params: list[nn.Parameter] = []
-        proj_params: list[nn.Parameter] = []
-        head_params: list[nn.Parameter] = []
-
-        for name, param in self.model.named_parameters():
-            if not param.requires_grad:
-                continue
-            if "backbone" in name:
-                backbone_params.append(param)
-            elif "proj" in name or "pos_encoding" in name:
-                proj_params.append(param)
-            else:
-                head_params.append(param)
-
-        groups = []
-        if backbone_params:
-            groups.append({"params": backbone_params, "lr": cfg.lr_backbone})
-        if proj_params:
-            groups.append({"params": proj_params, "lr": cfg.lr_projection})
-        if head_params:
-            groups.append({"params": head_params, "lr": cfg.lr_head})
-
-        return torch.optim.AdamW(groups, weight_decay=cfg.weight_decay)
+        # filter(p.requires_grad) is O(params) but freezes skip the counting pass.
+        # When freeze_backbone=True (default), only ~500k of 46M params require grad
+        # so AdamW only touches the trainable subset after the first pass.
+        return torch.optim.AdamW(
+            filter(lambda p: p.requires_grad, self.model.parameters()),
+            lr=self.config.lr_head,
+            weight_decay=self.config.weight_decay,
+        )
 
     def _build_scheduler(self):
         cfg = self.config
