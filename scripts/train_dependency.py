@@ -141,9 +141,7 @@ def main() -> None:
         freeze_backbone=model_cfg.freeze_backbone,
         device=train_cfg.device,
     )
-    total_params = sum(p.numel() for p in model.parameters())
-    trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    print(f"  {total_params:,} total params, {trainable_params:,} trainable")
+    print("  Model built. Starting training ...")
 
     # Train
     trainer = Trainer(model, train_cfg, device=train_cfg.device)
