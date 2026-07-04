@@ -87,26 +87,32 @@ class DependencyModel(nn.Module):
     # ------------------------------------------------------------------
 
     def forward(
-        self, task: Task, information_units: list[InformationUnit]
-    ) -> torch.Tensor:
+        self, task: Task, information_units: list[InformationUnit],
+        return_attention: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """Predict dependency scores for a single prompt.
 
         Args:
             task: Task specification.
             information_units: List of N InformationUnits.
+            return_attention: If True, also return cross-attention weights.
 
         Returns:
-            Tensor of shape ``(N,)`` with values in ``[0, 1]``.
+            Tensor of shape ``(N,)``, or ``(scores, attn_weights)`` tuple
+            when ``return_attention=True``.
         """
         task_emb = self.task_encoder(task)  # (1, d)
         iu_embs, iu_mask = self.iu_encoder(information_units)  # (N, d), (N,)
-        task_aware, _attn = self.cross_attn(
+        task_aware, attn_weights = self.cross_attn(
             query=task_emb.unsqueeze(0),  # (1, 1, d)
             key=iu_embs.unsqueeze(0),  # (1, N, d)
             value=iu_embs.unsqueeze(0),
         )
         scores = self.mlp_head(task_aware)  # (1, N)
-        return scores.squeeze(0)  # (N,)
+        scores = scores.squeeze(0)  # (N,)
+        if return_attention:
+            return scores, attn_weights.squeeze(0).squeeze(0)  # (N,) scores, (N,) attn
+        return scores
 
     # ------------------------------------------------------------------
     # Batch training step

@@ -101,9 +101,9 @@ def main() -> None:
     model.to(device_str)
     model.eval()
 
-    # Predict
+    # Predict (with attention weights for interpretability)
     with torch.no_grad():
-        scores = model(task, information_units)
+        scores, attn_weights = model(task, information_units, return_attention=True)
 
     # Build output
     output = {
@@ -111,9 +111,13 @@ def main() -> None:
         "prompt": args.prompt,
         "information_units": [],
     }
-    for iu, score in zip(information_units, scores.tolist()):
+    # Normalize attention weights for display
+    attn_list = attn_weights.tolist()
+    attn_sum = sum(attn_list) or 1.0
+    for iu, score, attn in zip(information_units, scores.tolist(), attn_list):
         entry = iu.to_dict()
         entry["dependency"] = round(score, 4)
+        entry["attention"] = round(attn / attn_sum, 4)  # normalized cross-attention weight
         output["information_units"].append(entry)
 
     print(json.dumps(output, ensure_ascii=False, indent=2))

@@ -3,7 +3,9 @@
 Query = Task, Key = IUs, Value = IUs.
 
 This models "how the task attends to each information unit" as described
-in Chapter 3.3.
+in Chapter 3.3.  Each IU receives a *different* amount of task signal,
+proportional to its attention weight — unlike the previous broadcast design
+where every IU got the identical task-aware modulation.
 """
 
 from __future__ import annotations
@@ -13,7 +15,12 @@ import torch.nn as nn
 
 
 class CrossAttention(nn.Module):
-    """Multi-head cross-attention with residual connection and layer norm.
+    """Multi-head cross-attention with per-IU gating.
+
+    The task vector acts as a *single* query attending over N IUs.
+    The resulting attention weights (interpretable!) are used to gate how
+    much task signal each IU receives, producing truly per-IU task-aware
+    representations.
 
     Parameters:
         d_model: Embedding dimension.
@@ -37,6 +44,8 @@ class CrossAttention(nn.Module):
             dropout=dropout,
             batch_first=True,
         )
+        # Project the task-attended summary back to d_model for gating
+        self.task_proj = nn.Linear(d_model, d_model)
         self.norm = nn.LayerNorm(d_model)
         self.dropout = nn.Dropout(dropout)
 
@@ -57,8 +66,10 @@ class CrossAttention(nn.Module):
 
         Returns:
             ``(output, attn_weights)``:
-            - *output*: Task-aware IU representations ``(B, N, d_model)``.
-            - *attn_weights*: Attention distribution ``(B, 1, N)``.
+            - *output*: Task-aware IU representations ``(B, N, d_model)``,
+              each IU modulated by its attention weight.
+            - *attn_weights*: Interpretable attention distribution ``(B, 1, N)``.
+              ``attn_weights[b,0,i]`` = how much task *b* attends to IU *i*.
         """
         attn_out, attn_weights = self.attn(
             query=query,
@@ -66,7 +77,14 @@ class CrossAttention(nn.Module):
             value=value,
             key_padding_mask=key_padding_mask,
         )
-        # Residual: add value (original IU embeddings) + dropout(attn_out), then norm
-        residual = self.dropout(attn_out) + value
-        output = self.norm(residual)
+        # attn_out:      (B, 1, d) — task-attended summary (single vector)
+        # attn_weights:  (B, 1, N) — per-IU attention distribution
+
+        # Per-IU gating: each IU receives task signal proportional to attention
+        # High attention → heavy task influence; low attention → keeps original embedding
+        attn_w = attn_weights.squeeze(1).unsqueeze(-1)                 # (B, N, 1)
+        task_signal = self.task_proj(self.dropout(attn_out)).expand(-1, key.size(1), -1)  # (B, N, d)
+
+        # Gated residual: value + attention_weight * task_signal
+        output = self.norm(value + attn_w * task_signal)               # (B, N, d)
         return output, attn_weights
