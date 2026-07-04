@@ -34,25 +34,25 @@ def compute_metrics(
 
     result: dict[str, float] = {"mse": mse, "mae": mae}
 
+    # Flatten valid positions once, before optional scipy metrics
+    s_flat = scores[mask].detach().cpu().numpy()
+    l_flat = labels[mask].detach().cpu().numpy()
+    if len(s_flat) < 2:
+        return result
+
     # Pearson r (optional)
     try:
         from scipy.stats import pearsonr
-
-        s_flat = scores[mask].detach().cpu().numpy()
-        l_flat = labels[mask].detach().cpu().numpy()
-        if len(s_flat) >= 2:
-            r, _ = pearsonr(s_flat, l_flat)
-            result["pearson_r"] = float(r)
+        r, _ = pearsonr(s_flat, l_flat)
+        result["pearson_r"] = float(r)
     except ImportError:
         pass
 
     # Kendall tau (optional)
     try:
         from scipy.stats import kendalltau
-
-        if len(s_flat) >= 2:
-            tau, _ = kendalltau(s_flat, l_flat)
-            result["kendall_tau"] = float(tau)
+        tau, _ = kendalltau(s_flat, l_flat)
+        result["kendall_tau"] = float(tau)
     except ImportError:
         pass
 

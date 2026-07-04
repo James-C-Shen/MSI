@@ -34,8 +34,6 @@ class Trainer:
         # Parameter groups with different learning rates
         self.optimizer = self._build_optimizer()
         self.scheduler = self._build_scheduler()
-        self._loss_fn = self._build_loss_fn()
-
         self.best_val_loss = float("inf")
         self.best_epoch = -1
         self._no_improve_count = 0
@@ -245,14 +243,25 @@ class Trainer:
         return total_loss / max(total_samples, 1)
 
     def _build_optimizer(self) -> torch.optim.Optimizer:
-        # filter(p.requires_grad) is O(params) but freezes skip the counting pass.
-        # When freeze_backbone=True (default), only ~500k of 46M params require grad
-        # so AdamW only touches the trainable subset after the first pass.
-        return torch.optim.AdamW(
-            filter(lambda p: p.requires_grad, self.model.parameters()),
-            lr=self.config.lr_head,
-            weight_decay=self.config.weight_decay,
-        )
+        cfg = self.config
+        backbone_params, proj_params, head_params = [], [], []
+        for name, param in self.model.named_parameters():
+            if not param.requires_grad:
+                continue
+            if "backbone" in name or "transformer" in name:
+                backbone_params.append(param)
+            elif "proj" in name or "pos_encoding" in name:
+                proj_params.append(param)
+            else:
+                head_params.append(param)
+        groups = []
+        if backbone_params:
+            groups.append({"params": backbone_params, "lr": cfg.lr_backbone})
+        if proj_params:
+            groups.append({"params": proj_params, "lr": cfg.lr_projection})
+        if head_params:
+            groups.append({"params": head_params, "lr": cfg.lr_head})
+        return torch.optim.AdamW(groups, weight_decay=cfg.weight_decay)
 
     def _build_scheduler(self):
         cfg = self.config
@@ -272,11 +281,6 @@ class Trainer:
             )
         # "none" — use a no-op
         return torch.optim.lr_scheduler.LambdaLR(self.optimizer, lr_lambda=lambda _: 1.0)
-
-    def _build_loss_fn(self):
-        if self.config.scheduler_type == "huber":
-            return nn.HuberLoss(delta=0.1, reduction="mean")
-        return nn.MSELoss(reduction="mean")
 
     def _resolve_device(self, device: str) -> torch.device:
         if device == "auto":
