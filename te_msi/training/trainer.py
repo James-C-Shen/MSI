@@ -33,7 +33,7 @@ class Trainer:
 
         # Parameter groups with different learning rates
         self.optimizer = self._build_optimizer()
-        self.scheduler = self._build_scheduler()
+        self._build_scheduler()
         self.best_val_loss = float("inf")
         self.best_epoch = -1
         self._no_improve_count = 0
@@ -113,10 +113,7 @@ class Trainer:
             )
 
             # Scheduler step
-            if cfg.scheduler_type == "plateau":
-                self.scheduler.step(val_loss)
-            elif cfg.scheduler_type == "cosine":
-                self.scheduler.step()
+            self._step_scheduler(epoch, val_loss)
 
             # Checkpointing
             if val_loss < self.best_val_loss:
@@ -265,22 +262,52 @@ class Trainer:
 
     def _build_scheduler(self):
         cfg = self.config
+
+        # Warmup: linear increase from warmup_start_lr → base LR over warmup_epochs
+        warmup_epochs = getattr(cfg, "warmup_epochs", 3)
+        warmup_start = getattr(cfg, "warmup_start_lr", 1e-6)
+
+        def _warmup_fn(epoch: int) -> float:
+            if epoch < warmup_epochs:
+                return warmup_start + (1.0 - warmup_start) * (epoch / warmup_epochs)
+            return 1.0  # no scaling after warmup
+
+        warmup = torch.optim.lr_scheduler.LambdaLR(self.optimizer, lr_lambda=_warmup_fn)
+
         if cfg.scheduler_type == "plateau":
-            return torch.optim.lr_scheduler.ReduceLROnPlateau(
+            main = torch.optim.lr_scheduler.ReduceLROnPlateau(
                 self.optimizer,
                 mode="min",
                 factor=cfg.scheduler_factor,
                 patience=cfg.scheduler_patience,
                 min_lr=cfg.min_lr,
             )
-        if cfg.scheduler_type == "cosine":
-            return torch.optim.lr_scheduler.CosineAnnealingLR(
-                self.optimizer,
-                T_max=cfg.epochs,
-                eta_min=cfg.min_lr,
+            self._main_is_plateau = True
+        elif cfg.scheduler_type == "cosine":
+            # Cosine over remaining epochs after warmup
+            remaining = max(1, cfg.epochs - warmup_epochs)
+            main = torch.optim.lr_scheduler.CosineAnnealingLR(
+                self.optimizer, T_max=remaining, eta_min=cfg.min_lr,
             )
-        # "none" — use a no-op
-        return torch.optim.lr_scheduler.LambdaLR(self.optimizer, lr_lambda=lambda _: 1.0)
+            self._main_is_plateau = False
+        else:
+            self._warmup = warmup
+            return  # warmup only
+
+        self._warmup = warmup
+        self._main = main
+
+    def _step_scheduler(self, epoch: int, val_loss: float) -> None:
+        """Step schedulers: warmup first, then main after warmup_epochs."""
+        if hasattr(self, "_main"):
+            if epoch < getattr(self.config, "warmup_epochs", 3):
+                self._warmup.step()
+            elif hasattr(self, "_main_is_plateau") and self._main_is_plateau:
+                self._main.step(val_loss)
+            else:
+                self._main.step()
+        else:
+            self._warmup.step()
 
     def _resolve_device(self, device: str) -> torch.device:
         if device == "auto":

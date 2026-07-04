@@ -68,6 +68,7 @@ def load_train_config(path: str) -> TrainConfig:
         raw = yaml.safe_load(fh)
     t = raw["training"]
     opt = t["optimizer"]
+    warm = t.get("warmup", {})
     sched = t.get("scheduler", {})
     loop = t["loop"]
     hw = t.get("hardware", {})
@@ -77,6 +78,8 @@ def load_train_config(path: str) -> TrainConfig:
         lr_projection=opt["lr"].get("projection", 5e-5),
         lr_head=opt["lr"].get("mlp_head", 1e-4),
         weight_decay=opt.get("weight_decay", 0.01),
+        warmup_epochs=warm.get("epochs", 3),
+        warmup_start_lr=warm.get("start_lr", 1e-6),
         scheduler_type=sched.get("type", "plateau"),
         scheduler_factor=sched.get("factor", 0.5),
         scheduler_patience=sched.get("patience", 3),
@@ -133,15 +136,7 @@ def main() -> None:
     # Model
     print("Building model (loading backbones + initializing layers) ...", flush=True)
     try:
-        model = DependencyModel(
-            backbone_name=model_cfg.backbone_name,
-            d_model=model_cfg.d_model,
-            n_heads=model_cfg.n_heads,
-            mlp_hidden_dim=model_cfg.mlp_hidden_dim,
-            dropout=model_cfg.attn_dropout,
-            freeze_backbone=model_cfg.freeze_backbone,
-            device=train_cfg.device,
-        )
+        model = DependencyModel(model_cfg=model_cfg, freeze_backbone=model_cfg.freeze_backbone)
     except Exception as exc:
         print(f"ERROR building model: {exc}", flush=True)
         import traceback
