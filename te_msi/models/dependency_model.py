@@ -167,8 +167,9 @@ class DependencyModel(nn.Module):
 
         if labels is not None:
             labels = labels.to(scores.device)
-            loss_per_iu = self._loss_fn(scores, labels)
-            loss = (loss_per_iu * iu_mask.float()).sum() / iu_mask.float().sum().clamp(min=1)
+            # Pad positions are 0.0 and masked out by iu_mask (also 0 for padding)
+            loss_per_iu = self._loss_fn(scores, labels) * iu_mask.float()
+            loss = loss_per_iu.sum() / iu_mask.float().sum().clamp(min=1)
             result["loss"] = loss
 
         return result

@@ -10,10 +10,17 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, random_split
 
-from te_msi.data.dataset import DependencyDataset, collate_fn
+from contextlib import contextmanager
+
+from te_msi.data.dataset import DependencyDataset, collate_fn, collate_fn_with_dropout
 from te_msi.models.dependency_model import DependencyModel
 from te_msi.training.config import TrainConfig
 from te_msi.training.metrics import compute_metrics
+
+
+@contextmanager
+def _null_context():
+    yield
 
 
 class Trainer:
@@ -77,11 +84,16 @@ class Trainer:
             train_ds = train_dataset
             val_ds = val_dataset
 
+        train_collate = (
+            collate_fn_with_dropout(cfg.iu_dropout)
+            if getattr(cfg, "iu_dropout", 0.0) > 0
+            else collate_fn
+        )
         train_loader = DataLoader(
             train_ds,
             batch_size=cfg.batch_size,
             shuffle=True,
-            collate_fn=collate_fn,
+            collate_fn=train_collate,
             num_workers=cfg.num_workers,
             drop_last=False,
         )
@@ -89,7 +101,7 @@ class Trainer:
             val_ds,
             batch_size=cfg.batch_size,
             shuffle=False,
-            collate_fn=collate_fn,
+            collate_fn=collate_fn,  # no dropout for validation
             num_workers=cfg.num_workers,
         )
 
@@ -213,22 +225,33 @@ class Trainer:
         self.model.train()
         total_loss = 0.0
         total_samples = 0
+        use_amp = getattr(self.config, "mixed_precision", False) and self.device.type == "cuda"
+        scaler = torch.amp.GradScaler("cuda") if use_amp else None
 
         for batch_idx, batch in enumerate(loader):
-            result = self.model.forward_batch(
-                tasks=batch["tasks"],
-                units_batch=batch["ius_batch"],
-                labels=batch["labels"].to(self.device),
-            )
+            with torch.autocast("cuda") if use_amp else _null_context():
+                result = self.model.forward_batch(
+                    tasks=batch["tasks"],
+                    units_batch=batch["ius_batch"],
+                    labels=batch["labels"].to(self.device),
+                )
             loss = result["loss"]
             if loss is None:
                 continue
 
             self.optimizer.zero_grad()
-            loss.backward()
-            if self.config.grad_clip_norm > 0:
-                nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip_norm)
-            self.optimizer.step()
+            if scaler:
+                scaler.scale(loss).backward()
+                if self.config.grad_clip_norm > 0:
+                    scaler.unscale_(self.optimizer)
+                    nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip_norm)
+                scaler.step(self.optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                if self.config.grad_clip_norm > 0:
+                    nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip_norm)
+                self.optimizer.step()
 
             batch_size = len(batch["tasks"])
             total_loss += loss.item() * batch_size

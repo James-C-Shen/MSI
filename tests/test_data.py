@@ -104,7 +104,7 @@ class DependencyDatasetTests(unittest.TestCase):
         self.assertEqual(len(result["tasks"]), 2)
         self.assertEqual(len(result["ius_batch"]), 2)
         self.assertEqual(result["labels"].shape, (2, 3))  # max_N=3
-        self.assertEqual(result["labels"][1, 1].item(), -100)  # padded
+        self.assertEqual(result["labels"][1, 1].item(), 0.0)  # padded with 0.0
 
 
 if __name__ == "__main__":

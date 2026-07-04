@@ -84,6 +84,7 @@ class TrainConfig:
 
     # Data
     val_split: float = 0.2
+    iu_dropout: float = 0.0   # probability of dropping an IU during training
     num_workers: int = 0
     seed: int = 42
 
