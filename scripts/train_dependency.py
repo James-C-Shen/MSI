@@ -145,7 +145,7 @@ def main() -> None:
     print("  Model built. Setting up trainer ...", flush=True)
 
     # Train
-    trainer = Trainer(model, train_cfg, device=train_cfg.device)
+    trainer = Trainer(model, train_cfg, device=train_cfg.device, model_cfg=model_cfg)
     history = trainer.fit(train_dataset, val_dataset)
 
     # Save final history

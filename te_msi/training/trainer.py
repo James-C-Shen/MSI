@@ -31,9 +31,11 @@ class Trainer:
         model: DependencyModel,
         config: TrainConfig,
         device: str = "auto",
+        model_cfg=None,  # saved in checkpoints for exact restoration
     ) -> None:
         self.model = model
         self.config = config
+        self.model_cfg = model_cfg
         self.device = self._resolve_device(device)
 
         self.model.to(self.device)
@@ -159,21 +161,25 @@ class Trainer:
         all_masks: list[torch.Tensor] = []
 
         for batch in loader:
+            # Pass labels=None to skip internal loss computation in forward_batch
             result = self.model.forward_batch(
                 tasks=batch["tasks"],
                 units_batch=batch["ius_batch"],
-                labels=batch["labels"].to(self.device),
+                labels=None,
             )
             mask = result["iu_mask"]
             scores = result["scores"]
-            labels = batch["labels"].to(self.device)
+            gt = batch["labels"].to(self.device)
 
-            # Compute masked metrics
-            se = ((scores - labels) ** 2) * mask.float()
+            # Compute masked metrics once
+            se = ((scores - gt) ** 2) * mask.float()
             total_mse += se.sum().item()
-            ae = (scores - labels).abs() * mask.float()
+            ae = (scores - gt).abs() * mask.float()
             total_mae += ae.sum().item()
             count += mask.float().sum().item()
+
+            all_scores.append(scores.cpu())
+            all_labels.append(gt.cpu())
 
             all_scores.append(scores.cpu())
             all_labels.append(labels.cpu())
@@ -199,14 +205,16 @@ class Trainer:
         return metrics
 
     def save_checkpoint(self, path: str | Path, extra: dict | None = None) -> None:
-        """Save model and optimizer state."""
+        """Save model, optimizer, and full config for exact restoration."""
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         checkpoint: dict[str, Any] = {
             "model_state_dict": self.model.state_dict(),
             "optimizer_state_dict": self.optimizer.state_dict(),
-            "config": self.config,
+            "train_config": self.config,
         }
+        if self.model_cfg is not None:
+            checkpoint["model_config"] = self.model_cfg
         if extra:
             checkpoint["metrics"] = extra
         torch.save(checkpoint, path)
@@ -228,6 +236,7 @@ class Trainer:
         use_amp = getattr(self.config, "mixed_precision", False) and self.device.type == "cuda"
         scaler = torch.amp.GradScaler("cuda") if use_amp else None
 
+        accum_steps = max(1, getattr(self.config, "grad_accumulation_steps", 1))
         for batch_idx, batch in enumerate(loader):
             with torch.autocast("cuda") if use_amp else _null_context():
                 result = self.model.forward_batch(
@@ -238,23 +247,28 @@ class Trainer:
             loss = result["loss"]
             if loss is None:
                 continue
+            loss = loss / accum_steps  # normalize for gradient accumulation
 
-            self.optimizer.zero_grad()
             if scaler:
                 scaler.scale(loss).backward()
-                if self.config.grad_clip_norm > 0:
-                    scaler.unscale_(self.optimizer)
-                    nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip_norm)
-                scaler.step(self.optimizer)
-                scaler.update()
             else:
                 loss.backward()
-                if self.config.grad_clip_norm > 0:
-                    nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip_norm)
-                self.optimizer.step()
+
+            if (batch_idx + 1) % accum_steps == 0:
+                if scaler:
+                    if self.config.grad_clip_norm > 0:
+                        scaler.unscale_(self.optimizer)
+                        nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip_norm)
+                    scaler.step(self.optimizer)
+                    scaler.update()
+                else:
+                    if self.config.grad_clip_norm > 0:
+                        nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip_norm)
+                    self.optimizer.step()
+                self.optimizer.zero_grad()
 
             batch_size = len(batch["tasks"])
-            total_loss += loss.item() * batch_size
+            total_loss += loss.item() * accum_steps * batch_size
             total_samples += batch_size
 
             if batch_idx > 0 and batch_idx % self.config.log_interval == 0:

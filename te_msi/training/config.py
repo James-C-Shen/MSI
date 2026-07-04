@@ -78,6 +78,7 @@ class TrainConfig:
     # Training loop
     epochs: int = 50
     batch_size: int = 16
+    grad_accumulation_steps: int = 1  # gradient accumulation steps
     grad_clip_norm: float = 1.0
     early_stop_patience: int = 10
     early_stop_metric: str = "val_loss"

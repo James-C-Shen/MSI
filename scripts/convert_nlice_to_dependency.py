@@ -87,8 +87,16 @@ def assign_dependency(
     return 0.10
 
 
-def convert_row(row: dict, parser: RuleInformationParser) -> dict | None:
-    """Convert one NLICE row to a TE-MSI training record."""
+def convert_row(row: dict, parser: RuleInformationParser,
+                use_recall: bool = False) -> dict | None:
+    """Convert one NLICE row to a TE-MSI training record.
+
+    Args:
+        row: NLICE dataset row.
+        parser: RuleInformationParser instance.
+        use_recall: If True, use recall_value from non-streaming split
+            to compute Δ-based dependency labels (Shapley-style).
+    """
     prompt = build_prompt(row)
     task = Task(
         task_id=f"nlice-{row.get('csv_index', row.get('list_index', 0))}",
@@ -101,23 +109,26 @@ def convert_row(row: dict, parser: RuleInformationParser) -> dict | None:
     if not units or len(units) < 2:
         return None
 
+    # If recall_value is available, use Shapley-style delta for the masked symptom
+    recall = row.get("recall_value", None) if use_recall else None
+
     seed = row.get("seed_evidence", "")
     mask_symptoms = row.get("symptoms_mask", []) or []
     remain_symptoms = row.get("symptoms_remain", []) or []
 
     labels = []
     for unit in units:
-        d = assign_dependency(
-            unit.text, unit.category,
-            seed_evidence=seed,
-            symptoms_mask=mask_symptoms,
-            symptoms_remain=remain_symptoms,
-        )
-        labels.append(round(d, 4))
-
-    # Normalize so sum = 1 (Shapley-style)
-    total = sum(labels) or 1.0
-    labels = [round(d / total, 4) for d in labels]
+        if recall is not None:
+            # Shapley-style: delta = 1 - recall (performance drop when IU removed)
+            d = _compute_shapley_dependency(unit, seed, mask_symptoms, recall)
+        else:
+            d = assign_dependency(
+                unit.text, unit.category,
+                seed_evidence=seed,
+                symptoms_mask=mask_symptoms,
+                symptoms_remain=remain_symptoms,
+            )
+        labels.append(max(0.0, min(1.0, round(d, 4))))  # clip to [0,1], no sum-to-1
 
     return {
         "task": task.to_dict(),
@@ -125,6 +136,33 @@ def convert_row(row: dict, parser: RuleInformationParser) -> dict | None:
         "information_units": [u.to_dict() for u in units],
         "dependency_labels": labels,
     }
+
+
+def _compute_shapley_dependency(unit, seed_evidence: str,
+                                 symptoms_mask: list[str],
+                                 recall_value: float) -> float:
+    """Compute Shapley-style dependency using NLICE recall_value.
+
+    recall_value = LLM accuracy when the symptom is removed.
+    delta = 1.0 - recall_value = performance drop.
+    Higher delta → higher dependency.
+    """
+    text_lower = unit.text.strip().lower()
+    cat = unit.category
+
+    if cat == "task_goal":
+        return 1.0  # task is always essential
+    if cat in ("age", "gender"):
+        return 0.05
+
+    # Symptoms: if in mask, dependency = delta (performance impact)
+    def _matches(symptom_str: str) -> bool:
+        s = symptom_str.strip().lower()
+        return s == text_lower or s in text_lower or text_lower in s
+
+    if any(_matches(s) for s in symptoms_mask):
+        return 1.0 - recall_value  # Shapley delta
+    return 0.5  # moderate for non-masked symptoms
 
 
 def main():
@@ -151,7 +189,7 @@ def main():
     with output_path.open("w", encoding="utf-8") as fh:
         for row in ds:
             try:
-                record = convert_row(row, parser_obj)
+                record = convert_row(row, parser_obj, use_recall=args.use_recall)
             except Exception:
                 continue
             if record is None:
