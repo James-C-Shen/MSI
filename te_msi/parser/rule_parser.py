@@ -31,7 +31,7 @@ class RuleInformationParser:
         ("location", re.compile(r"(?:in|to|near|at|visiting)\s+(the\s+(?:city\s+)?(?:centre|center))", re.IGNORECASE)),
         ("station", re.compile(r"(Kings\s+Cross|King's\s+Cross|Paddington|Euston|Victoria|Waterloo|Liverpool\s+Street)\s*(?:Station)?", re.IGNORECASE)),
         ("day_of_week", re.compile(r"(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|weekend|weekday|tonight)", re.IGNORECASE)),
-        ("attraction_type", re.compile(r"(museum|gallery|park|church|cathedral|castle|garden|theatre|cinema|shopping|market|spa|Roman\s+Baths?)", re.IGNORECASE)),
+        ("attraction_type", re.compile(r"\b(museums?|galleries|park|church|cathedral|castle|garden|theatre|cinema|shopping|market|spa|Roman\s+Baths?)\b", re.IGNORECASE)),
     ]
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
@@ -240,17 +240,16 @@ class RuleInformationParser:
             if start >= 0:
                 matches.append((start, start + len(task_goal), "task_goal", task_goal))
 
-        # If no task_goal found, extract just the intent prefix (first clause)
+        # If no task_goal found via _task_goal, extract the intent clause
         if not task_goal:
-            intent_patterns = [
-                r"(?:(?:can|could)\s+you\s+)?(?:find|book|plan|recommend|search|look\s+up|need|want|looking\s+for)\s+(?:me\s+)?(?:a\s+|an\s+|some\s+)?(?:hotel|restaurant|train|taxi|flight|museum|trip|ticket).*?(?=[.,;:]|$)",
+            for phrase in (
+                r"(?:find|book|plan|recommend|search|look\s+up)\s+(?:me\s+)?(?:a\s+|an\s+|some\s+)?[a-z]+(?:\s+[a-z]+){0,2}(?=\s+(?:from|to|in|at|on|with|for|near))",
+                r"(?:i\s+)?(?:need|want|looking\s+for)\s+(?:a\s+|an\s+|some\s+)?[a-z]+(?:\s+[a-z]+){0,2}(?=\s+(?:from|to|in|at|on|with|for|near))",
                 r"what\s+(?:museums?|attractions?|hotels?|restaurants?)\s+.*?\?",
-                r"(?:i\s+)?(?:need|want|looking\s+for)\s+.*?(?=\s+with\s|\s+in\s|\s+near\s|\s+on\s|\s+at\s|$)",
-            ]
-            for phrase in intent_patterns:
+            ):
                 m = re.search(phrase, prompt, re.IGNORECASE)
                 if m:
-                    task_text = m.group(0).strip()[:80]  # cap length
+                    task_text = m.group(0).strip()
                     start = m.start()
                     matches.append((start, start + len(task_text), "task_goal", task_text))
                     break
@@ -271,10 +270,10 @@ class RuleInformationParser:
         ]
 
     def _dedupe_travel(self, matches: list[tuple[int, int, str, str]]) -> list[tuple[int, int, str, str]]:
-        """Dedupe with containment rule: small IUs inside a task_goal are kept."""
+        """Dedupe: task_goal allowed to contain smaller IUs; same-category deduped."""
         result: list[tuple[int, int, str, str]] = []
         priority = {
-            "task_goal": 0, "destination": 1, "departure": 1, "arrival": 1,
+            "task_goal": 0, "location": 1, "station": 1,
             "transport_type": 2, "hotel_star": 3, "hotel_feature": 3,
             "restaurant_type": 3, "price_range": 4, "people_count": 4,
             "time_specific": 5, "day_of_week": 5, "time": 5,
@@ -282,21 +281,28 @@ class RuleInformationParser:
             "age": 8, "gender": 8, "name": 9,
         }
         sorted_matches = sorted(matches, key=lambda item: (priority.get(item[2], 99), item[0]))
-        # First pass: add non-task_goal items
+
+        # Add all non-task_goal items (dedup by same-category overlap)
         for start, end, category, text in sorted_matches:
             if category == "task_goal":
                 continue
-            # Check overlap with already-added items
-            if any(not (end <= used_start or start >= used_end) for used_start, used_end in [(r[0], r[1]) for r in result]):
+            # Only reject if overlaps with same-category item
+            overlaps_same_cat = any(
+                not (end <= used_start or start >= used_end)
+                for used_start, used_end, used_cat in
+                [(r[0], r[1], r[2]) for r in result if r[2] == category]
+            )
+            if overlaps_same_cat:
                 continue
             result.append((start, end, category, text))
-        # Second pass: add task_goal if it doesn't completely overlap
+
+        # Add task_goal if one exists (always keep — it's essential)
         for start, end, category, text in sorted_matches:
             if category != "task_goal":
                 continue
-            if any(not (end <= used_start or start >= used_end) for used_start, used_end in [(r[0], r[1]) for r in result]):
-                continue
             result.append((start, end, category, text))
+            break  # only one task_goal
+
         return result
 
     def _dedupe(self, matches: list[tuple[int, int, str, str]]) -> list[tuple[int, int, str, str]]:
