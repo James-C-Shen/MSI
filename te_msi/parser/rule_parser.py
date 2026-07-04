@@ -23,10 +23,13 @@ class RuleInformationParser:
         ("hotel_star", re.compile(r"(\d[\-\s]?star(?:\s+hotel)?)", re.IGNORECASE)),
         ("hotel_feature", re.compile(r"(free\s+wifi|wifi|parking|free\s+parking|swimming\s+pool|gym|breakfast\s+included)", re.IGNORECASE)),
         ("price_range", re.compile(r"\b(cheap|moderate|expensive|luxury|budget|affordable)\b", re.IGNORECASE)),
-        ("restaurant_type", re.compile(r"(Italian|Chinese|Indian|Japanese|French|Thai|Mexican|British|vegetarian|vegan)\b", re.IGNORECASE)),
-        ("people_count", re.compile(r"(?:for|table for|book for)\s+(\d+)\s+(?:people|persons?)", re.IGNORECASE)),
-        ("time_specific", re.compile(r"(?:at|by|before|after)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)", re.IGNORECASE)),
-        ("transport_type", re.compile(r"\b(?:by\s+)?(train|taxi|bus|flight|underground|coach|car)\b", re.IGNORECASE)),
+        ("restaurant_type", re.compile(r"(Italian|Chinese|Indian|Japanese|French|Thai|Mexican|vegetarian|vegan)\s+(?:restaurant|food|cuisine|place)", re.IGNORECASE)),
+        ("restaurant_type", re.compile(r"\b(Italian|Chinese|Indian|Japanese|French|Thai|Mexican|vegetarian|vegan)\b(?=\s+(?:restaurant|food|cuisine|place|dinner|lunch))", re.IGNORECASE)),
+        ("people_count", re.compile(r"(?:for|table for|book for|table for)\s+(\d+)\s*(?:people|persons?)?", re.IGNORECASE)),
+        ("time_specific", re.compile(r"(?:at|by|before|after|around)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)", re.IGNORECASE)),
+        ("transport_type", re.compile(r"\b(?:by\s+)?(train|taxi|bus|flight|underground|coach|car|Uber|tickets?)\b", re.IGNORECASE)),
+        ("price_range", re.compile(r"\b(mid-range|midrange|cheap|moderate|expensive|luxury|budget|affordable)\b", re.IGNORECASE)),
+        ("requirement", re.compile(r"(must-see|must-visit|popular|recommended|best|top-rated)", re.IGNORECASE)),
         ("location", re.compile(r"\b(London|Cambridge|Bath|Oxford|Edinburgh|Manchester|York|Brighton|Bristol|Cardiff|Glasgow)\b")),
         ("location", re.compile(r"(?:in|to|near|at|visiting)\s+(the\s+(?:city\s+)?(?:centre|center))", re.IGNORECASE)),
         ("station", re.compile(r"(Kings\s+Cross|King's\s+Cross|Paddington|Euston|Victoria|Waterloo|Liverpool\s+Street)\s*(?:Station)?", re.IGNORECASE)),
@@ -243,13 +246,16 @@ class RuleInformationParser:
         # If no task_goal found via _task_goal, extract the intent clause
         if not task_goal:
             for phrase in (
-                r"(?:find|book|plan|recommend|search|look\s+up)\s+(?:me\s+)?(?:a\s+|an\s+|some\s+)?[a-z]+(?:\s+[a-z]+){0,2}(?=\s+(?:from|to|in|at|on|with|for|near))",
-                r"(?:i\s+)?(?:need|want|looking\s+for)\s+(?:a\s+|an\s+|some\s+)?[a-z]+(?:\s+[a-z]+){0,2}(?=\s+(?:from|to|in|at|on|with|for|near))",
-                r"what\s+(?:museums?|attractions?|hotels?|restaurants?)\s+.*?\?",
+                r"(?:looking\s+for|find|book|plan|recommend|search|call|order|reserve)\s+(?:me\s+)?(?:a\s+|an\s+|some\s+|two\s+|the\s+)?[a-z]+(?:\s+[a-z]+){0,3}(?=\s+(?:from|to|in|at|on|with|for|near|tonight|tomorrow|$|\?))",
+                r"(?:i\s+)?(?:need|want|am\s+looking\s+for)\s+(?:a\s+|an\s+|some\s+|to\s+)?[a-z]+(?:\s+[a-z]+){0,3}(?=\s+(?:from|to|in|at|on|with|for|near|tonight|tomorrow|$))",
+                r"(?:are\s+there|what\s+time\s+does|what\s+time\s+is|what\s+time|what|where|when|how|is\s+there)\s+.*?\?",
+                r"(?:i\s+am\s+visiting|i'?\s*m\s+visiting).*?(?:\.|$)",
             ):
                 m = re.search(phrase, prompt, re.IGNORECASE)
                 if m:
                     task_text = m.group(0).strip()
+                    if len(task_text) > 80:
+                        task_text = task_text[:80]
                     start = m.start()
                     matches.append((start, start + len(task_text), "task_goal", task_text))
                     break
