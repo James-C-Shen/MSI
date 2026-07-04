@@ -18,25 +18,6 @@ class RuleInformationParser:
         ("name", re.compile(r"\bZhang\s+San\b|\bLi\s+Si\b|\bAlice\b|\bBob\b", re.IGNORECASE)),
     ]
 
-    # Tourism / travel domain patterns (MultiWOZ-style: hotel, restaurant, train, taxi, attraction)
-    _travel_patterns = [
-        ("hotel_star", re.compile(r"(\d[\-\s]?star(?:\s+hotel)?)", re.IGNORECASE)),
-        ("hotel_feature", re.compile(r"(free\s+wifi|wifi|parking|free\s+parking|swimming\s+pool|gym|breakfast\s+included)", re.IGNORECASE)),
-        ("price_range", re.compile(r"\b(cheap|moderate|expensive|luxury|budget|affordable)\b", re.IGNORECASE)),
-        ("restaurant_type", re.compile(r"(Italian|Chinese|Indian|Japanese|French|Thai|Mexican|vegetarian|vegan)\s+(?:restaurant|food|cuisine|place)", re.IGNORECASE)),
-        ("restaurant_type", re.compile(r"\b(Italian|Chinese|Indian|Japanese|French|Thai|Mexican|vegetarian|vegan)\b(?=\s+(?:restaurant|food|cuisine|place|dinner|lunch))", re.IGNORECASE)),
-        ("people_count", re.compile(r"(?:for|table for|book for|table for)\s+(\d+)\s*(?:people|persons?)?", re.IGNORECASE)),
-        ("time_specific", re.compile(r"(?:at|by|before|after|around)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)", re.IGNORECASE)),
-        ("transport_type", re.compile(r"\b(?:by\s+)?(train|taxi|bus|flight|underground|coach|car|Uber|tickets?)\b", re.IGNORECASE)),
-        ("price_range", re.compile(r"\b(mid-range|midrange|cheap|moderate|expensive|luxury|budget|affordable)\b", re.IGNORECASE)),
-        ("requirement", re.compile(r"(must-see|must-visit|popular|recommended|best|top-rated)", re.IGNORECASE)),
-        ("location", re.compile(r"\b(London|Cambridge|Bath|Oxford|Edinburgh|Manchester|York|Brighton|Bristol|Cardiff|Glasgow)\b")),
-        ("location", re.compile(r"(?:in|to|near|at|visiting)\s+(the\s+(?:city\s+)?(?:centre|center))", re.IGNORECASE)),
-        ("station", re.compile(r"(Kings\s+Cross|King's\s+Cross|Paddington|Euston|Victoria|Waterloo|Liverpool\s+Street)\s*(?:Station)?", re.IGNORECASE)),
-        ("day_of_week", re.compile(r"(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|weekend|weekday|tonight)", re.IGNORECASE)),
-        ("attraction_type", re.compile(r"\b(museums?|galleries|park|church|cathedral|castle|garden|theatre|cinema|shopping|market|spa|Roman\s+Baths?)\b", re.IGNORECASE)),
-    ]
-
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
         if self._contains_chinese(prompt):
             if task.task_type == "document_polishing":
@@ -219,96 +200,198 @@ class RuleInformationParser:
         lower = prompt.lower()
         return any(re.search(kw, lower) for kw in travel_keywords)
 
+    # ---- MultiWOZ travel slot patterns (per domain) ----
+    _hotel_slots = [
+        ("stars",       re.compile(r"(\d[\-\s]?star)", re.IGNORECASE)),
+        ("feature",     re.compile(r"(free\s+wifi|wifi|free\s+parking|parking|free\s+breakfast|breakfast\s+included|swimming\s+pool|gym|air\s+conditioning|ensuite|non-smoking)", re.IGNORECASE)),
+        ("area",        re.compile(r"(?:in|near|around)\s+(the\s+(?:city\s+)?(?:centre|center)|downtown|north|south|east|west)", re.IGNORECASE)),
+        ("internet",    re.compile(r"(?:free\s+)?(?:wifi|wi-fi|internet)", re.IGNORECASE)),
+    ]
+    _restaurant_slots = [
+        ("food",        re.compile(r"\b(Italian|Chinese|Indian|Japanese|French|Thai|Mexican|British|Korean|Vietnamese|Mediterranean|vegetarian|vegan|seafood|steakhouse|bistro)\b", re.IGNORECASE)),
+        ("area",        re.compile(r"(?:in|near|around)\s+(the\s+(?:city\s+)?(?:centre|center)|downtown|north|south|east|west)", re.IGNORECASE)),
+        ("book_people", re.compile(r"(?:for|table for|book for)\s+(\d+)\s*(?:people|persons?)?", re.IGNORECASE)),
+    ]
+    _train_slots = [
+        ("departure",   re.compile(r"from\s+([A-Z][A-Za-z]+(?:\s+(?:Kings\s+Cross|King's\s+Cross|Paddington|Euston|Victoria|Waterloo|Liverpool\s+Street|St\s+Pancras|Street|Road|Avenue))?\s*(?:Station|Railway)?)(?=\s+(?:to|on|at|for|tomorrow|today|$))", re.IGNORECASE)),
+        ("destination", re.compile(r"to\s+([A-Z][A-Za-z]+(?:\s+(?:Kings\s+Cross|King's\s+Cross|Paddington|Euston|Victoria|Waterloo|Liverpool\s+Street|St\s+Pancras|Street|Road|Avenue))?\s*(?:Station|Railway)?)(?=\s+(?:on|at|for|tomorrow|today|$|[.,;]))", re.IGNORECASE)),
+        ("ticket_class", re.compile(r"\b(first[\-\s]class|standard|business)\b", re.IGNORECASE)),
+    ]
+    _taxi_slots = [
+        ("departure",   re.compile(r"from\s+(the\s+(?:hotel|restaurant|station|airport|museum|[a-z]+(?:\s+[a-z]+){0,2}))", re.IGNORECASE)),
+        ("destination", re.compile(r"to\s+(the\s+(?:hotel|restaurant|station|airport|museum|[a-z]+(?:\s+[a-z]+){0,2}))", re.IGNORECASE)),
+        ("arrive_by",   re.compile(r"(?:arriving|arrive)\s+by\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)", re.IGNORECASE)),
+    ]
+    _attraction_slots = [
+        ("type",        re.compile(r"\b(museums?|galleries|park|church|cathedral|castle|gardens?|theatres?|cinemas?|shopping|market|spa|Roman\s+Baths?|palace|zoo|aquarium|stadium)\b", re.IGNORECASE)),
+        ("area",        re.compile(r"(?:in|near|around)\s+(the\s+(?:city\s+)?(?:centre|center)|downtown|north|south|east|west)", re.IGNORECASE)),
+    ]
+    # Cross-domain slots
+    _common_travel_slots = [
+        ("city",        re.compile(r"\b(London|Cambridge|Bath|Oxford|Edinburgh|Manchester|York|Brighton|Bristol|Cardiff|Glasgow|Liverpool|Birmingham)\b")),
+        ("day",         re.compile(r"\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|weekend|weekday|tonight|tomorrow|today)\b", re.IGNORECASE)),
+        ("specific_time", re.compile(r"(?:at|by|before|after|around)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm|o'clock)?)", re.IGNORECASE)),
+        ("price",       re.compile(r"\b(mid-range|midrange|cheap|moderate|expensive|luxury|budget|affordable|free)\b", re.IGNORECASE)),
+        ("requirement", re.compile(r"\b(must-see|must-visit|popular|recommended|best|top-rated|guided\s+tour)\b", re.IGNORECASE)),
+    ]
+
     def _parse_travel_prompt(self, prompt: str, task: Task) -> list[InformationUnit]:
-        """Parse tourism/travel prompts (MultiWOZ domains)."""
+        """Parse tourism/travel prompts (MultiWOZ domains) with structured extraction.
+
+        Strategy (unlike flat regex scanning):
+          1. Detect the travel domain (hotel/restaurant/train/taxi/attraction/mixed)
+          2. Extract task_goal = the intent clause before the first preposition boundary
+          3. Apply domain-specific slot patterns
+          4. Apply cross-domain patterns (city, date, time, price, people)
+          5. Dedup per-category only
+        """
         matches: list[tuple[int, int, str, str]] = []
 
-        # Run both general and travel-specific patterns
-        all_patterns = list(self.patterns) + self._travel_patterns
-        for category, pattern in all_patterns:
-            try:
-                for match in pattern.finditer(prompt):
-                    text = match.group(1).strip() if pattern.groups > 0 else match.group(0).strip()
-                    start = match.start(1) if pattern.groups > 0 else match.start(0)
-                    end = match.end(1) if pattern.groups > 0 else match.end(0)
-                    matches.append((start, end, category, text))
-            except IndexError:
-                for match in pattern.finditer(prompt):
-                    matches.append((match.start(), match.end(), category, match.group(0)))
+        # ---- Step 0: detect domain(s) ----
+        domains = self._detect_travel_domains(prompt)
 
-        # Extract task goal
-        task_goal = self._task_goal(prompt, task)
-        if task_goal:
-            start = prompt.lower().find(task_goal.lower())
-            if start >= 0:
-                matches.append((start, start + len(task_goal), "task_goal", task_goal))
+        # ---- Step 1: extract task_goal ----
+        task_goal_text, task_start, task_end = self._extract_travel_task_goal(prompt)
+        if task_goal_text:
+            matches.append((task_start, task_end, "task_goal", task_goal_text))
 
-        # If no task_goal found via _task_goal, extract the intent clause
-        if not task_goal:
-            for phrase in (
-                r"(?:looking\s+for|find|book|plan|recommend|search|call|order|reserve)\s+(?:me\s+)?(?:a\s+|an\s+|some\s+|two\s+|the\s+)?[a-z]+(?:\s+[a-z]+){0,3}(?=\s+(?:from|to|in|at|on|with|for|near|tonight|tomorrow|$|\?))",
-                r"(?:i\s+)?(?:need|want|am\s+looking\s+for)\s+(?:a\s+|an\s+|some\s+|to\s+)?[a-z]+(?:\s+[a-z]+){0,3}(?=\s+(?:from|to|in|at|on|with|for|near|tonight|tomorrow|$))",
-                r"(?:are\s+there|what\s+time\s+does|what\s+time\s+is|what\s+time|what|where|when|how|is\s+there)\s+.*?\?",
-                r"(?:i\s+am\s+visiting|i'?\s*m\s+visiting).*?(?:\.|$)",
-            ):
-                m = re.search(phrase, prompt, re.IGNORECASE)
-                if m:
-                    task_text = m.group(0).strip()
-                    if len(task_text) > 80:
-                        task_text = task_text[:80]
-                    start = m.start()
-                    matches.append((start, start + len(task_text), "task_goal", task_text))
-                    break
+        # ---- Step 2: domain-specific slots ----
+        if "hotel" in domains:
+            for cat, pat in self._hotel_slots:
+                for m in pat.finditer(prompt):
+                    matches.append((m.start(1), m.end(1), f"hotel_{cat}", m.group(1).strip()))
+        if "restaurant" in domains:
+            for cat, pat in self._restaurant_slots:
+                for m in pat.finditer(prompt):
+                    matches.append((m.start(1), m.end(1), f"restaurant_{cat}", m.group(1).strip()))
+        if "train" in domains:
+            for cat, pat in self._train_slots:
+                for m in pat.finditer(prompt):
+                    matches.append((m.start(1), m.end(1), f"train_{cat}", m.group(1).strip()))
+        if "taxi" in domains:
+            for cat, pat in self._taxi_slots:
+                for m in pat.finditer(prompt):
+                    matches.append((m.start(1), m.end(1), f"taxi_{cat}", m.group(1).strip()))
+        if "attraction" in domains:
+            for cat, pat in self._attraction_slots:
+                for m in pat.finditer(prompt):
+                    matches.append((m.start(1), m.end(1), f"attraction_{cat}", m.group(1).strip()))
 
+        # ---- Step 3: cross-domain slots ----
+        for cat, pat in self._common_travel_slots:
+            for m in pat.finditer(prompt):
+                text = m.group(1).strip() if pat.groups > 0 else m.group(0).strip()
+                start = m.start(1) if pat.groups > 0 else m.start(0)
+                end = m.end(1) if pat.groups > 0 else m.end(0)
+                matches.append((start, end, cat, text))
+
+        # ---- Step 4: dedup ----
         matches = self._dedupe_travel(matches)
         if not matches:
             matches = [(0, len(prompt), "content", prompt)]
 
         return [
-            InformationUnit(
-                uid=f"I{index + 1}",
-                text=text,
-                category=category,
-                start=start,
-                end=end,
-            )
+            InformationUnit(uid=f"I{index + 1}", text=text, category=category, start=start, end=end)
             for index, (start, end, category, text) in enumerate(sorted(matches))
         ]
 
-    def _dedupe_travel(self, matches: list[tuple[int, int, str, str]]) -> list[tuple[int, int, str, str]]:
-        """Dedupe: task_goal allowed to contain smaller IUs; same-category deduped."""
-        result: list[tuple[int, int, str, str]] = []
-        priority = {
-            "task_goal": 0, "location": 1, "station": 1,
-            "transport_type": 2, "hotel_star": 3, "hotel_feature": 3,
-            "restaurant_type": 3, "price_range": 4, "people_count": 4,
-            "time_specific": 5, "day_of_week": 5, "time": 5,
-            "attraction_type": 6, "requirement": 7,
-            "age": 8, "gender": 8, "name": 9,
+    # ------------------------------------------------------------------
+    # Travel helper methods
+    # ------------------------------------------------------------------
+
+    def _detect_travel_domains(self, prompt: str) -> set[str]:
+        """Detect which travel domains are present in the prompt."""
+        lower = prompt.lower()
+        domains: set[str] = set()
+        # Strong train signal = booking or departing by train
+        has_strong_train = bool(re.search(r"\btrain\s+(?:from|to|ticket|depart)|(?:book|find|catch|take)\s+(?:a\s+)?train\b", lower))
+        domain_kw = {
+            "hotel":      [r"\bhotel\b", r"\bstay\b", r"\bcheck[\s-]in\b", r"\broom\b"],
+            "restaurant": [r"\brestaurant\b", r"\bdinner\b", r"\blunch\b",
+                          r"\btable\s+for\b", r"\bcuisine\b"],
+            "train":      [r"\btickets?\b", r"\brailway\b", r"\brail\b", r"\bplatform\b",
+                          r"\bKings\s+Cross\b", r"\bPaddington\b", r"\bEuston\b",
+                          r"\b(?:first|second)[\-\s]class\b"],
+            "taxi":       [r"\btaxi\b", r"\bUber\b", r"\bcab\b", r"\bpick\s+me\s+up\b"],
+            "attraction": [r"\bmuseum\b", r"\bgallery\b", r"\battraction\b",
+                          r"\bcastle\b", r"\bchurch\b", r"\bpark\b", r"\bopen\b"],
         }
-        sorted_matches = sorted(matches, key=lambda item: (priority.get(item[2], 99), item[0]))
+        for dom, kws in domain_kw.items():
+            if any(re.search(kw, lower) for kw in kws):
+                domains.add(dom)
+        if has_strong_train and "train" not in domains:
+            domains.add("train")
+        # Taxi context: don't apply train patterns
+        if "taxi" in domains:
+            domains.discard("train")
+        if not domains:
+            domains.add("hotel")
+            domains.add("attraction")
+        return domains
 
-        # Add all non-task_goal items (dedup by same-category overlap)
-        for start, end, category, text in sorted_matches:
-            if category == "task_goal":
-                continue
-            # Only reject if overlaps with same-category item
-            overlaps_same_cat = any(
-                not (end <= used_start or start >= used_end)
-                for used_start, used_end, used_cat in
-                [(r[0], r[1], r[2]) for r in result if r[2] == category]
-            )
-            if overlaps_same_cat:
-                continue
-            result.append((start, end, category, text))
+    def _extract_travel_task_goal(self, prompt: str) -> tuple[str | None, int, int]:
+        """Extract task_goal as the intent clause.
 
-        # Add task_goal if one exists (always keep — it's essential)
-        for start, end, category, text in sorted_matches:
-            if category != "task_goal":
-                continue
-            result.append((start, end, category, text))
-            break  # only one task_goal
+        Two strategies:
+          A) For questions: capture the whole question (ends with ?).
+          B) For commands/requests: capture everything up to the first
+             major preposition boundary (from/to/in/at/on/with/for/near)
+             or punctuation (.,;:).
+        """
+        # Strategy A: question
+        qm = re.match(r"^(.*?\?)", prompt.strip(), re.IGNORECASE)
+        if qm:
+            # Also check: is there a second sentence? If so, stop at the first question
+            matched = qm.group(1)
+            return matched, 0, len(matched)
 
+        # Strategy B: command/request — split at first preposition boundary
+        # But skip phrasal verbs like "looking for", "pick up", "check in"
+        boundaries = []
+        for boundary_re in (
+            r"\s+from\s+", r"\s+to\s+", r"\s+in\s+", r"\s+at\s+",
+            r"\s+on\s+", r"\s+with\s+", r"\s+for\s+", r"\s+near\s+",
+            r"\s+tonight\b", r"\s+tomorrow\b", r"\s+:\s+", r"[.,;]",
+        ):
+            for m in re.finditer(boundary_re, prompt, re.IGNORECASE):
+                # Skip if this is part of a phrasal verb
+                before = prompt[:m.start()].lower()
+                if (before.endswith("looking") and m.group().strip().lower() == "for"):
+                    continue  # "looking for" is a unit
+                if (before.endswith("pick") and m.group().strip().lower() == "up"):
+                    continue  # "pick up" is a unit
+                if (before.endswith("check") and m.group().strip().lower() == "in"):
+                    continue  # "check in" is a unit
+                boundaries.append(m.start())
+        if boundaries:
+            split_at = min(boundaries)
+            if split_at > 3:
+                return prompt[:split_at].strip(), 0, split_at
+
+        # Fallback: first sentence
+        m = re.match(r"^([^.]+\b)", prompt)
+        if m:
+            return m.group(1).strip(), 0, m.end(1)
+        return None, 0, 0
+
+    def _dedupe_travel(self, matches: list[tuple[int, int, str, str]]) -> list[tuple[int, int, str, str]]:
+        """Dedupe: keep the widest span per category (prefer longer matches)."""
+        # Group by category
+        by_cat: dict[str, list[tuple[int, int, str, str]]] = {}
+        for start, end, cat, text in matches:
+            by_cat.setdefault(cat, []).append((start, end, cat, text))
+        result: list[tuple[int, int, str, str]] = []
+        for cat, items in by_cat.items():
+            if cat == "task_goal":
+                result.extend(items)
+                continue
+            # Remove subsumed: if A contains B, keep A; if they overlap, keep the longer one
+            kept: list[tuple[int, int, str, str]] = []
+            for item in sorted(items, key=lambda x: (x[0], -(x[1] - x[0]))):
+                if any(not (item[1] <= k[0] or item[0] >= k[1]) for k in kept):
+                    continue
+                kept.append(item)
+            result.extend(kept)
         return result
 
     def _dedupe(self, matches: list[tuple[int, int, str, str]]) -> list[tuple[int, int, str, str]]:
