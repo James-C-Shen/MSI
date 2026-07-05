@@ -195,6 +195,8 @@ class RuleInformationParser:
             r"\bflight\b", r"\battraction\b", r"\bmuseum\b", r"\bbook\s+a\b",
             r"\btrip\b", r"\bvisit\b", r"\btravel\b", r"\btourism\b",
             r"\bweekend\b", r"\bholiday\b", r"\bvacation\b", r"\bticket\b",
+            r"\bitinerary\b", r"\bplan\s+(?:a|my|me)\s+(?:trip|travel)\b",
+            r"\bdestination\b", r"\bdepart(?:ing|ure)?\b",
             r"\bCambridge\b", r"\bBath\b", r"\bLondon\b",
         ]
         lower = prompt.lower()
@@ -208,8 +210,8 @@ class RuleInformationParser:
         ("internet",    re.compile(r"(?:free\s+)?(?:wifi|wi-fi|internet)", re.IGNORECASE)),
     ]
     _restaurant_slots = [
-        ("food",        re.compile(r"\b(Italian|Chinese|Indian|Japanese|French|Thai|Mexican|British|Korean|Vietnamese|Mediterranean|vegetarian|vegan|seafood|steakhouse|bistro)\b", re.IGNORECASE)),
-        ("area",        re.compile(r"(?:in|near|around)\s+(the\s+(?:city\s+)?(?:centre|center)|downtown|north|south|east|west)", re.IGNORECASE)),
+        ("food",        re.compile(r"\b(Italian|Chinese|Indian|Japanese|French|Thai|Mexican|British|Korean|Vietnamese|Mediterranean|vegetarian|vegan|seafood|steakhouse|bistro|American|Spanish|Greek|Turkish|Caribbean|Brazilian|Lebanese|Moroccan|Ethiopian|Peruvian|Argentinian)\b", re.IGNORECASE)),
+        ("area",        re.compile(r"(?:in|near|around)\s+(the\s+(?:city\s+)?(?:centre|center)|downtown|north|south|east|west|midtown|uptown)", re.IGNORECASE)),
         ("book_people", re.compile(r"(?:for|table for|book for)\s+(\d+)\s*(?:people|persons?)?", re.IGNORECASE)),
     ]
     _train_slots = [
@@ -226,12 +228,24 @@ class RuleInformationParser:
         ("type",        re.compile(r"\b(museums?|galleries|park|church|cathedral|castle|gardens?|theatres?|cinemas?|shopping|market|spa|Roman\s+Baths?|palace|zoo|aquarium|stadium)\b", re.IGNORECASE)),
         ("area",        re.compile(r"(?:in|near|around)\s+(the\s+(?:city\s+)?(?:centre|center)|downtown|north|south|east|west)", re.IGNORECASE)),
     ]
-    # Cross-domain slots
+    # Cross-domain slots (supports both UK MultiWOZ and US TravelPlanner)
     _common_travel_slots = [
-        ("city",        re.compile(r"\b(London|Cambridge|Bath|Oxford|Edinburgh|Manchester|York|Brighton|Bristol|Cardiff|Glasgow|Liverpool|Birmingham)\b")),
+        # US + UK major cities
+        ("city", re.compile(r"\b(New\s+York|Los\s+Angeles|San\s+Francisco|San\s+Diego|Las\s+Vegas|Kansas\s+City|St\.\s*Petersburg|Myrtle\s+Beach|Salt\s+Lake\s+City|New\s+Orleans|San\s+Antonio|San\s+Jose|Santa\s+Fe|Palm\s+Springs|Long\s+Beach|Fort\s+Worth|Grand\s+Rapids|Des\s+Moines|Baton\s+Rouge|Colorado\s+Springs|Oklahoma\s+City)\b", re.IGNORECASE)),
+        ("city", re.compile(r"\b(Chicago|Houston|Phoenix|Philadelphia|Seattle|Miami|Boston|Atlanta|Detroit|Dallas|Portland|Denver|Tampa|Orlando|Nashville|Austin|Memphis|Baltimore|Charlotte|Raleigh|Omaha|Tucson|Pensacola|Sarasota|Rockford|Oakland|Washington|London|Cambridge|Bath|Oxford|Edinburgh|Manchester|York|Brighton|Bristol|Cardiff|Glasgow|Liverpool|Birmingham|Paris|Tokyo|Sydney|Berlin|Rome|Madrid|Barcelona|Amsterdam|Toronto|Vancouver|Montreal|Singapore|Dubai|Beijing|Shanghai)\b")),
+        # Date range: March 16th to March 18th, 2022 / from March 13th to March 15th
+        ("date_range", re.compile(r"(?:(?:from\s+)?(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*\d{4})?\s+(?:to|through|until|[\-–—])\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*\d{4})?)", re.IGNORECASE)),
+        ("date",        re.compile(r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*\d{4})?\b", re.IGNORECASE)),
         ("day",         re.compile(r"\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|weekend|weekday|tonight|tomorrow|today)\b", re.IGNORECASE)),
         ("specific_time", re.compile(r"(?:at|by|before|after|around)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm|o'clock)?)", re.IGNORECASE)),
         ("price",       re.compile(r"\b(mid-range|midrange|cheap|moderate|expensive|luxury|budget|affordable|free)\b", re.IGNORECASE)),
+        ("budget",      re.compile(r"(?:budget\s+(?:of\s+)?|within\s+(?:a\s+)?budget\s+(?:of\s+)?)\$?([\d,]+)", re.IGNORECASE)),
+        # People: single person / 2 people / for 1 person / one person
+        ("people_count", re.compile(r"(?:for\s+)?(a\s+single\s+person|one\s+person|solo\s+travel(?:er)?)", re.IGNORECASE)),
+        ("people_count", re.compile(r"(?:for\s+)?(\d+)\s+(?:people|persons?|adults?|travelers?|passengers?)", re.IGNORECASE)),
+        # Trip duration
+        ("trip_duration", re.compile(r"(\d+)[\-\s]day\s+(?:trip|itinerary|plan|stay|visit|journey|travel)", re.IGNORECASE)),
+        ("trip_duration", re.compile(r"(?:spanning|for|of)\s+(\d+)\s+days?", re.IGNORECASE)),
         ("requirement", re.compile(r"\b(must-see|must-visit|popular|recommended|best|top-rated|guided\s+tour)\b", re.IGNORECASE)),
     ]
 
@@ -259,30 +273,48 @@ class RuleInformationParser:
         if "hotel" in domains:
             for cat, pat in self._hotel_slots:
                 for m in pat.finditer(prompt):
-                    matches.append((m.start(1), m.end(1), f"hotel_{cat}", m.group(1).strip()))
+                    try:
+                        matches.append((m.start(1), m.end(1), f"hotel_{cat}", m.group(1).strip()))
+                    except IndexError:
+                        matches.append((m.start(), m.end(), f"hotel_{cat}", m.group(0).strip()))
         if "restaurant" in domains:
             for cat, pat in self._restaurant_slots:
                 for m in pat.finditer(prompt):
-                    matches.append((m.start(1), m.end(1), f"restaurant_{cat}", m.group(1).strip()))
+                    try:
+                        matches.append((m.start(1), m.end(1), f"restaurant_{cat}", m.group(1).strip()))
+                    except IndexError:
+                        matches.append((m.start(), m.end(), f"restaurant_{cat}", m.group(0).strip()))
         if "train" in domains:
             for cat, pat in self._train_slots:
                 for m in pat.finditer(prompt):
-                    matches.append((m.start(1), m.end(1), f"train_{cat}", m.group(1).strip()))
+                    try:
+                        matches.append((m.start(1), m.end(1), f"train_{cat}", m.group(1).strip()))
+                    except IndexError:
+                        matches.append((m.start(), m.end(), f"train_{cat}", m.group(0).strip()))
         if "taxi" in domains:
             for cat, pat in self._taxi_slots:
                 for m in pat.finditer(prompt):
-                    matches.append((m.start(1), m.end(1), f"taxi_{cat}", m.group(1).strip()))
+                    try:
+                        matches.append((m.start(1), m.end(1), f"taxi_{cat}", m.group(1).strip()))
+                    except IndexError:
+                        matches.append((m.start(), m.end(), f"taxi_{cat}", m.group(0).strip()))
         if "attraction" in domains:
             for cat, pat in self._attraction_slots:
                 for m in pat.finditer(prompt):
-                    matches.append((m.start(1), m.end(1), f"attraction_{cat}", m.group(1).strip()))
+                    try:
+                        matches.append((m.start(1), m.end(1), f"attraction_{cat}", m.group(1).strip()))
+                    except IndexError:
+                        matches.append((m.start(), m.end(), f"attraction_{cat}", m.group(0).strip()))
 
         # ---- Step 3: cross-domain slots ----
         for cat, pat in self._common_travel_slots:
             for m in pat.finditer(prompt):
-                text = m.group(1).strip() if pat.groups > 0 else m.group(0).strip()
-                start = m.start(1) if pat.groups > 0 else m.start(0)
-                end = m.end(1) if pat.groups > 0 else m.end(0)
+                try:
+                    text = m.group(1).strip()
+                    start, end = m.start(1), m.end(1)
+                except IndexError:
+                    text = m.group(0).strip()
+                    start, end = m.start(), m.end()
                 matches.append((start, end, cat, text))
 
         # ---- Step 4: dedup ----

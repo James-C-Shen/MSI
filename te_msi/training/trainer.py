@@ -180,9 +180,6 @@ class Trainer:
 
             all_scores.append(scores.cpu())
             all_labels.append(gt.cpu())
-
-            all_scores.append(scores.cpu())
-            all_labels.append(labels.cpu())
             all_masks.append(mask.cpu())
 
         if count == 0:

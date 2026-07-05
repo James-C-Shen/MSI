@@ -46,7 +46,6 @@ def load_model_config(path: str) -> ModelConfig:
     loss = m.get("loss", {})
     return ModelConfig(
         backbone_name=backbone["name"],
-        backbone_embedding_dim=backbone.get("embedding_dim", 384),
         freeze_backbone=backbone.get("freeze", True),
         max_seq_length=backbone.get("max_seq_length", 512),
         d_model=proj["d_model"],
