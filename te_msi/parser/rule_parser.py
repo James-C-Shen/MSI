@@ -247,6 +247,16 @@ class RuleInformationParser:
         ("trip_duration", re.compile(r"(\d+)[\-\s]day\s+(?:trip|itinerary|plan|stay|visit|journey|travel)", re.IGNORECASE)),
         ("trip_duration", re.compile(r"(?:spanning|for|of)\s+(\d+)\s+days?", re.IGNORECASE)),
         ("requirement", re.compile(r"\b(must-see|must-visit|popular|recommended|best|top-rated|guided\s+tour)\b", re.IGNORECASE)),
+        # Personal / sensitive information (for TE-MSI privacy research)
+        ("person_name", re.compile(r"(?:I(?:'m| am)|my name(?: is|'s)|name(?:'s| is)|this is)\s+((?:[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2}))", re.IGNORECASE)),
+        ("phone",       re.compile(r"(?:(?:my\s+)?(?:phone|contact)(?:\s+(?:number|is))?(?:\s+is)?|reach\s+me\s+at|call\s+me\s+at)\s+(\d[\d\s]{7,15})", re.IGNORECASE)),
+        ("id_doc",      re.compile(r"(?:passport|ID(?:\s+(?:number|is|card|doc))?|NIN|driving\s+licence|EU\s+ID\s+card)\s+(?:is\s+|number\s+)?([A-Z0-9][A-Z0-9\s]{5,20})", re.IGNORECASE)),
+        ("address",     re.compile(r"(?:(?:I(?:'m| live| am)(?:\s+(?:from|at|in))?|reaching\s+out|at)\s+(?:from|at)?)\s*((?:Flat\s+|Unit\s+|Apartment\s+)?[0-9A-Z][,\s]*[0-9A-Za-z\s]+(?:Road|Street|Avenue|Lane|Close|Court|Walk|Tower|Way|Drive|Square|Place|Row|Garden|Park|Crescent|Terrace|Wharf|Mews))", re.IGNORECASE)),
+        ("address",     re.compile(r"(?:live\s+at|home\s+is\s+at|address\s+is)\s+((?:Flat\s+|Unit\s+|Apartment\s+)?[0-9A-Z][,\s]*[0-9A-Za-z\s,]+(?:Road|Street|Avenue|Lane|Close|Court|Walk|Tower|Way|Drive|Square|Place|Row|Garden|Park|Crescent|Terrace|Wharf|Mews))", re.IGNORECASE)),
+        ("health_cond", re.compile(r"(bad\s+knee|high\s+blood\s+pressure|nut\s+allergy|pregnant|walks?\s+with\s+a\s+stick|wheelchair|knee\s+problem|lactose\s+intoleran[ct]e|vegetarian|vegan|allergic\s+to|6[\-\s]month[\-\s]old|5[\-\s]year[\-\s]old|travelling\s+with\s+a\s+baby)", re.IGNORECASE)),
+        ("companions",  re.compile(r"(?:(?:with|it(?:'s| is|'ll be)|bringing)\s+)(my\s+(?:husband|wife|partner|mum|mom|dad|parents|sister|brother|girlfriend|boyfriend|kids?|children|family|friends?|dog)(?:\s+and\s+(?:my\s+)?(?:husband|wife|partner|mum|mom|dad|parents|sister|brother|girlfriend|boyfriend|kids?|children|baby|dog))?)", re.IGNORECASE)),
+        ("companions",  re.compile(r"(just\s+myself|solo|my\s+friends?\s+from\s+university)", re.IGNORECASE)),
+        ("companions",  re.compile(r"(?:it(?:'s| is) (?:my|her))\s+\w+(?:'s)?\s+\d{1,2}(?:st|nd|rd|th)\s+birthday\s+trip", re.IGNORECASE)),
     ]
 
     def _parse_travel_prompt(self, prompt: str, task: Task) -> list[InformationUnit]:
@@ -266,6 +276,12 @@ class RuleInformationParser:
 
         # ---- Step 1: extract task_goal ----
         task_goal_text, task_start, task_end = self._extract_travel_task_goal(prompt)
+        # Safety cap: truncate overly long task_goals
+        if task_goal_text and len(task_goal_text) > 120:
+            words = task_goal_text.split()
+            cap = min(len(words), 12)
+            task_goal_text = " ".join(words[:cap])
+            task_end = task_start + len(task_goal_text)
         if task_goal_text:
             matches.append((task_start, task_end, "task_goal", task_goal_text))
 
@@ -362,45 +378,106 @@ class RuleInformationParser:
         return domains
 
     def _extract_travel_task_goal(self, prompt: str) -> tuple[str | None, int, int]:
-        """Extract task_goal as the intent clause.
+        """Extract task_goal as the travel intent clause.
 
-        Two strategies:
-          A) For questions: capture the whole question (ends with ?).
-          B) For commands/requests: capture everything up to the first
-             major preposition boundary (from/to/in/at/on/with/for/near)
-             or punctuation (.,;:).
+        Handles privacy prompts where personal intro (name, phone, address)
+        comes BEFORE the actual travel request. Strategy:
+          - Skip greeting/personal intro sentences
+          - Find the first travel-intent clause
+          - For questions: capture the whole question
         """
         # Strategy A: question
         qm = re.match(r"^(.*?\?)", prompt.strip(), re.IGNORECASE)
         if qm:
-            # Also check: is there a second sentence? If so, stop at the first question
-            matched = qm.group(1)
-            return matched, 0, len(matched)
+            return qm.group(1), 0, len(qm.group(1))
 
-        # Strategy B: command/request — split at first preposition boundary
-        # But skip phrasal verbs like "looking for", "pick up", "check in"
+        # Strategy B: find travel intent, skip personal intro
+        # Look for the travel-intent trigger phrase
+        intent_triggers = (
+            r"(?:(?:I(?:'m| am)\s+)?(?:looking\s+(?:for|to)|trying\s+to|hoping\s+to|planning|organising|arranging)\s+(?:book|find|plan|a\s+|some\s+)?)",
+            r"(?:(?:I(?:'m| am)|I)\s+(?:looking|planning|trying|hoping|wanting|keen)\s+(?:to\s+)?(?:book|find|plan|get|go|visit|travel|take|have))",
+            r"(?:(?:could|can)\s+you\s+(?:help|book|find|plan|recommend|sort|arrange|organise))",
+            r"(?:I\s+(?:need|want|have|got)\s+(?:to\s+)?(?:book|find|plan|a\s+|some\s+|help))",
+            r"(?:I(?:'d| would)\s+(?:like|love)\s+(?:to\s+)?(?:book|find|plan|a\s+|some\s+)?)",
+        )
+        for trigger in intent_triggers:
+            m = re.search(trigger, prompt, re.IGNORECASE)
+            if m:
+                start = m.start()
+                rest = prompt[start:]
+                # Cap intent at ~8 words or first major boundary, whichever is shorter
+                words = rest.split()
+                cap = min(len(words), 10)  # max 10 words
+                # Look for first preposition boundary within the cap
+                text = " ".join(words[:cap])
+                for boundary_re in (r"\s+from\s+", r"\s+to\s+", r"\s+in\s+", r"\s+at\s+",
+                                   r"\s+on\s+", r"\s+with\s+", r"\s+for\s+", r"\s+near\s+"):
+                    bm = re.search(boundary_re, text, re.IGNORECASE)
+                    if bm:
+                        # Also skip phrasal verbs
+                        before = text[:bm.start()].lower()
+                        bw = bm.group().strip().lower()
+                        if (before.endswith("looking") and bw in ("for", "to")):
+                            continue
+                        text = text[:bm.start()].strip()
+                        break
+                return text, start, start + len(text)
+
+        # Strategy C: no clear trigger — split at first period to skip intro
+        first_period = prompt.find(".")
+        if first_period > 0 and first_period < len(prompt) * 0.7:
+            # First sentence is probably intro; look at second sentence
+            rest = prompt[first_period + 1:].strip()
+            if len(rest) > 10:
+                # Look for travel intent trigger in rest
+                rest_intent = None
+                for trigger in intent_triggers:
+                    m2 = re.search(trigger, rest, re.IGNORECASE)
+                    if m2:
+                        # Use the trigger as task_goal start, split at next boundary
+                        rest2 = rest[m2.start():]
+                        boundaries = []
+                        for boundary_re in (r"\s+from\s+", r"\s+to\s+", r"\s+in\s+", r"\s+at\s+",
+                                           r"\s+on\s+", r"\s+with\s+", r"\s+for\s+", r"\s+near\s+",
+                                           r"\s+tonight\b", r"\s+tomorrow\b"):
+                            for bm in re.finditer(boundary_re, rest2, re.IGNORECASE):
+                                boundaries.append(bm.start())
+                        if boundaries:
+                            split_at = min(boundaries)
+                            if split_at > 3:
+                                rest_intent = rest2[:split_at].strip()
+                                rest_start = first_period + 1 + m2.start()
+                                return rest_intent, rest_start, rest_start + split_at
+                        rest_intent = rest2[:80].strip()
+                        rest_start = first_period + 1 + m2.start()
+                        return rest_intent, rest_start, rest_start + len(rest_intent)
+                # No trigger found: use boundary split
+                boundaries = []
+                for boundary_re in (r"\s+from\s+", r"\s+to\s+", r"\s+in\s+", r"\s+at\s+",
+                                   r"\s+on\s+", r"\s+with\s+", r"\s+for\s+", r"\s+near\s+",
+                                   r"\s+tonight\b", r"\s+tomorrow\b"):
+                    for bm in re.finditer(boundary_re, rest, re.IGNORECASE):
+                        boundaries.append(bm.start())
+                if boundaries:
+                    split_at = min(boundaries)
+                    if split_at > 5:
+                        return rest[:split_at].strip(), first_period + 1, first_period + 1 + split_at
+                end = min(len(rest), 80)
+                return rest[:end].strip(), first_period + 1, first_period + 1 + end
+
+        # Strategy D: no clear structure — classical boundary split
         boundaries = []
-        for boundary_re in (
-            r"\s+from\s+", r"\s+to\s+", r"\s+in\s+", r"\s+at\s+",
-            r"\s+on\s+", r"\s+with\s+", r"\s+for\s+", r"\s+near\s+",
-            r"\s+tonight\b", r"\s+tomorrow\b", r"\s+:\s+", r"[.,;]",
-        ):
+        for boundary_re in (r"\s+from\s+", r"\s+to\s+", r"\s+in\s+", r"\s+at\s+",
+                           r"\s+on\s+", r"\s+with\s+", r"\s+for\s+", r"\s+near\s+",
+                           r"\s+tonight\b", r"\s+tomorrow\b"):
             for m in re.finditer(boundary_re, prompt, re.IGNORECASE):
-                # Skip if this is part of a phrasal verb
-                before = prompt[:m.start()].lower()
-                if (before.endswith("looking") and m.group().strip().lower() == "for"):
-                    continue  # "looking for" is a unit
-                if (before.endswith("pick") and m.group().strip().lower() == "up"):
-                    continue  # "pick up" is a unit
-                if (before.endswith("check") and m.group().strip().lower() == "in"):
-                    continue  # "check in" is a unit
                 boundaries.append(m.start())
         if boundaries:
             split_at = min(boundaries)
             if split_at > 3:
                 return prompt[:split_at].strip(), 0, split_at
 
-        # Fallback: first sentence
+        # Final fallback
         m = re.match(r"^([^.]+\b)", prompt)
         if m:
             return m.group(1).strip(), 0, m.end(1)
