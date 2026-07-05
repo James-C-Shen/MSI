@@ -74,17 +74,19 @@ class HybridParser:
             self._load_llm()
 
     def _load_llm(self):
-        from transformers import pipeline
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        import torch
 
-        device_id = 0 if self.device == "cuda" else -1
         print(f"Loading LLM from {self.model_path} on {self.device}...", file=sys.stderr, flush=True)
-        self.llm_pipe = pipeline(
-            "text-generation",
-            model=self.model_path,
-            tokenizer=self.model_path,
-            device=device_id,
+        self.llm_tokenizer = AutoTokenizer.from_pretrained(self.model_path, trust_remote_code=True)
+        self.llm_model = AutoModelForCausalLM.from_pretrained(
+            self.model_path,
             trust_remote_code=True,
+            torch_dtype=torch.float16 if self.device == "cuda" else torch.float32,
         )
+        if self.device == "cuda":
+            self.llm_model = self.llm_model.cuda()
+        self.llm_model.eval()
         print("LLM loaded.", file=sys.stderr, flush=True)
 
     def parse(self, prompt: str, task: Task, force_llm: bool = False) -> list[dict]:
@@ -122,6 +124,8 @@ class HybridParser:
         return False
 
     def _llm_refine(self, prompt: str, rule_ius: list[dict]) -> list[dict]:
+        import torch
+
         current = json.dumps(rule_ius, ensure_ascii=False, indent=2)
         user_msg = LLM_USER_TEMPLATE.format(prompt=prompt, current_ius=current)
 
@@ -129,14 +133,24 @@ class HybridParser:
             {"role": "system", "content": LLM_SYSTEM},
             {"role": "user", "content": user_msg},
         ]
+        chat_text = self.llm_tokenizer.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        inputs = self.llm_tokenizer(chat_text, return_tensors="pt")
+        if self.device == "cuda":
+            inputs = {k: v.cuda() for k, v in inputs.items()}
 
         try:
-            result = self.llm_pipe(messages, max_new_tokens=400, do_sample=False)
-            content = result[0]["generated_text"]
-            if isinstance(content, list):
-                content = content[-1]["content"]
-
-            # Extract JSON array from response
+            with torch.no_grad():
+                outputs = self.llm_model.generate(
+                    **inputs,
+                    max_new_tokens=400,
+                    do_sample=False,
+                    pad_token_id=self.llm_tokenizer.eos_token_id,
+                )
+            content = self.llm_tokenizer.decode(
+                outputs[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True
+            )
             refined = self._extract_json(content)
             if refined and len(refined) >= 2:
                 return refined
