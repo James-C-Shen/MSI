@@ -386,10 +386,10 @@ class RuleInformationParser:
           - Find the first travel-intent clause
           - For questions: capture the whole question
         """
-        # Strategy A: question
-        qm = re.match(r"^(.*?\?)", prompt.strip(), re.IGNORECASE)
-        if qm:
-            return qm.group(1), 0, len(qm.group(1))
+        # Strategy A: question — only if the whole prompt is a short question
+        stripped = prompt.strip()
+        if len(stripped) < 120 and stripped.endswith("?"):
+            return stripped, 0, len(stripped)
 
         # Strategy B: find travel intent, skip personal intro
         # Look for the travel-intent trigger phrase
