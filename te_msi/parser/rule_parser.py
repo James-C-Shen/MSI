@@ -248,10 +248,11 @@ class RuleInformationParser:
         ("city", re.compile(r"\b(Chicago|Houston|Phoenix|Philadelphia|Seattle|Miami|Boston|Atlanta|Detroit|Dallas|Portland|Denver|Tampa|Orlando|Nashville|Austin|Memphis|Baltimore|Charlotte|Raleigh|Omaha|Tucson|Pensacola|Sarasota|Rockford|Oakland|Washington|London|Cambridge|Bath|Oxford|Edinburgh|Manchester|York|Brighton|Bristol|Cardiff|Glasgow|Liverpool|Birmingham|Paris|Tokyo|Sydney|Berlin|Rome|Madrid|Barcelona|Amsterdam|Toronto|Vancouver|Montreal|Singapore|Dubai|Beijing|Shanghai|Canterbury|Exeter|Belfast|Norwich|Inverness|Durham|Salisbury|Winchester|Chester|Cornwall|Stratford[-\s]upon[-\s]Avon)\b")),
         # Travel date: ISO format
         ("travel_date", re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")),
-        # Trip duration: "for 7 days", ", 5 days", "of 3 nights"
-        ("trip_duration", re.compile(r"\b(?:for|spanning|of|over)\s+(\d+\s+(?:days?|nights?))\b", re.IGNORECASE)),
+        # Trip duration: "for 7 days", ", 5 days", "for a 5-day holiday"
+        ("trip_duration", re.compile(r"\b(?:for|spanning|of|over)\s+(?:a\s+)?(\d+[\-\s]?(?:days?|nights?|day\s+holiday|day\s+trip))\b", re.IGNORECASE)),
         ("trip_duration", re.compile(r"(?:,|and)\s+(\d+\s+(?:days?|nights?))\b", re.IGNORECASE)),
-        ("trip_duration", re.compile(r"\b(\d+[\-\s]day)\s+(?:trip|itinerary|plan)\b", re.IGNORECASE)),
+        ("trip_duration", re.compile(r"\b(\d+[\-\s]day)\s+(?:trip|itinerary|plan|holiday)\b", re.IGNORECASE)),
+        ("trip_duration", re.compile(r"\b(\d+[\-\s]day\s+(?:holiday|trip|getaway))\b", re.IGNORECASE)),
         # Departure time (with context, never bare numbers)
         ("departure_time", re.compile(r"\b(?:leaving|depart(?:ing|ure)?)\s+(?:after|before|around|at)\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)\b", re.IGNORECASE)),
         ("departure_time", re.compile(r"(?:after|before|at|around)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm))\b", re.IGNORECASE)),
@@ -268,12 +269,14 @@ class RuleInformationParser:
         ("person_name", re.compile(r"\b(?:my name is|my name's)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\b", re.IGNORECASE)),
         ("person_name", re.compile(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\s+here\b")),
         # "I'm X, " or "I am X. " — exclude common verbs as first names
-        ("person_name", re.compile(r"(?:^|(?<=[.!?]\s))(?:I'm|I am)\s+((?!looking|planning|going|trying|wanting|keen|need|would|will|can|just|living|visiting|travelling|traveling|booking|staying|calling)[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\b", re.IGNORECASE)),
+        ("person_name", re.compile(r"(?:^|(?<=[.!?]\s))(?:I'm|I am)\s+((?!looking|planning|going|trying|wanting|keen|need|would|will|can|just|living|visiting|travelling|traveling|booking|staying|calling|coming|bringing|catching|taking|making|using|checking|arriving|departing|returning)[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\b", re.IGNORECASE)),
         # "Michael Davies here." at sentence start
         ("person_name", re.compile(r"(?:^|\b)([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\s+here\b")),
         # Fix: don't match "going with my" or "looking to book" as person_name — handled by negative lookahead above
         # Address
         ("address", re.compile(r"\b(?:Flat|Apartment|Apt|Unit)\s+[A-Za-z0-9]+,\s*\d+\s+[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)*(?:,\s*[A-Z][A-Za-z]+)?\b", re.IGNORECASE)),
+        # Phone: "call me at X", "phone X", "reach me at X"
+        ("phone", re.compile(r"\b(?:call\s+me\s+at|reach\s+me\s+at|phone\s*(?:number|is|:)?|contact\s*(?:number|is|:)?|mobile\s*(?:number|is|:)?)\s*([\d\s]{7,15})\b", re.IGNORECASE)),
         # ID doc: capture "passport XXXXXX" as a unit
         ("id_doc", re.compile(r"\b(passport\s+[A-Z0-9]{6,12})\b", re.IGNORECASE)),
         ("id_doc", re.compile(r"\b(?:ID|id|identity\s+card|driving\s+licence|driver'?s\s+license)\s*(?:number|no\.?|is|:)?\s*([A-Z0-9]{6,12})\b", re.IGNORECASE)),
@@ -293,7 +296,10 @@ class RuleInformationParser:
         # Accessibility
         ("accessibility_need", re.compile(r"\b(?:accessible\s+routes?|wheelchair\s+accessible|step[\-\s]free\s+access)\b", re.IGNORECASE)),
         # Attraction
-        ("attraction_preference", re.compile(r"\b(national\s+park|famous\s+bridge|museum|galleries|attractions|castle|cathedral|historic\s+pier|botanical\s+gardens|ancient\s+ruins|stately\s+home|maritime\s+museum|art\s+gallery|shopping\s+district|theatre\s+district|old\s+town|university\s+colleges)\b", re.IGNORECASE)),
+        ("attraction_preference", re.compile(r"\b(national\s+park|famous\s+bridge|museum|galleries|attractions|castle|cathedral|historic\s+pier|botanical\s+gardens?|ancient\s+ruins|stately\s+home|maritime\s+museum|art\s+gallery|shopping\s+district|theatre\s+district|old\s+town|university\s+colleges|Roman\s+Baths?|opera\s+house|theme\s+park|waterfall|mountain|beach|island|lake|river|canyon|volcano)\b", re.IGNORECASE)),
+        # Restaurant food (also matched when "X restaurant" or "X cuisine" appears)
+        ("restaurant_food", re.compile(r"\b(Italian|Chinese|Indian|Japanese|French|Thai|Mexican|British|Korean|Vietnamese|Mediterranean|vegetarian|vegan|seafood|steakhouse|bistro|American|Spanish|Greek|Turkish|Caribbean|Brazilian|Lebanese|Moroccan|Ethiopian|Peruvian|Argentinian)\s+(?:restaurant|food|cuisine|place)\b", re.IGNORECASE)),
+        ("restaurant_food", re.compile(r"\beat\s+at\s+(?:a\s+)?(Italian|Chinese|Indian|Japanese|French|Thai|Mexican)\b", re.IGNORECASE)),
         # Transport need / taxi — capture full phrase
         ("transport_need", re.compile(r"\b(?:I(?:'ll| will)\s+need\s+)?(a\s+(?:taxi|Uber|cab)\s+to\s+(?:my\s+)?[a-z]+\s+[a-z]+)\b", re.IGNORECASE)),
         ("transport_need", re.compile(r"\b((?:a\s+)?(?:taxi|Uber|cab)\s+to\s+(?:my\s+)?[a-z]+(?:\s+[a-z]+)?)\b", re.IGNORECASE)),
@@ -396,11 +402,13 @@ class RuleInformationParser:
             return stripped, 0, len(stripped)
 
         intent_triggers = (
-            r"(?:(?:I(?:'m| am)\s+)?(?:looking\s+(?:for|to)|trying\s+to|hoping\s+to|planning|organising|arranging)\s+(?:book|find|plan|a\s+|some\s+)?)",
-            r"(?:(?:I(?:'m| am)|I)\s+(?:looking|planning|trying|hoping|wanting|keen)\s+(?:to\s+)?(?:book|find|plan|get|go|visit|travel|take|have))",
+            r"(?:(?:I(?:'m| am)\s+)?(?:looking\s+(?:for|to)|trying\s+to|hoping\s+to|planning\s+(?:a|to)|organising|arranging)\s+(?:book|find|plan|a\s+|some\s+|from|to|trip|visit|holiday|vacation|travel|getaway|journey))",
+            r"(?:(?:I(?:'m| am)|I)\s+(?:looking|planning|trying|hoping|wanting|keen|coming)\s+(?:to\s+)?(?:book|find|plan|get|go|visit|travel|take|have|from))",
             r"(?:(?:could|can)\s+you\s+(?:help|book|find|plan|recommend|sort|arrange|organise))",
             r"(?:I\s+(?:need|want|have|got)\s+(?:to\s+)?(?:book|find|plan|a\s+|some\s+|help))",
             r"(?:I(?:'d| would)\s+(?:like|love)\s+(?:to\s+)?(?:book|find|plan|a\s+|some\s+)?)",
+            # Travelling/coming as standalone (must be followed by from/to)
+            r"(?:I(?:'m| am))\s+(?:travelling|traveling|coming)\s+from\b",
         )
         for trigger in intent_triggers:
             m = re.search(trigger, prompt, re.IGNORECASE)
