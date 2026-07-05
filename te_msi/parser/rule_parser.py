@@ -202,138 +202,150 @@ class RuleInformationParser:
         lower = prompt.lower()
         return any(re.search(kw, lower) for kw in travel_keywords)
 
-    # ---- MultiWOZ travel slot patterns (per domain) ----
+    # ==================================================================
+    # Travel parser — canonical categories, route handling, cross-cat dedup
+    # ==================================================================
+
+    CANONICAL_CATEGORY_MAP = {
+        "hotel_internet": "hotel_feature", "wifi": "hotel_feature",
+        "price": "budget", "date": "travel_date", "specific_time": "departure_time",
+    }
+
+    CATEGORY_PRIORITY = {
+        "id_doc": 100, "address": 95, "person_name": 90,
+        "health_cond": 88, "health_negation": 87, "travel_date": 85,
+        "budget": 82, "route_origin": 80, "route_destination": 80,
+        "destination": 78, "trip_duration": 76,
+        "hotel_stars": 72, "hotel_feature": 70, "hotel_location_constraint": 68,
+        "companions": 65, "travelling_with_baby": 64, "accessibility_need": 62,
+        "attraction_preference": 60, "transport_need": 58, "taxi_destination": 57,
+        "departure_time": 55, "task_goal": 50, "city": 45,
+        "budget_level": 35, "price": 30, "specific_time": 30,
+    }
+
+    # ---- Domain-specific slots (canonical categories) ----
     _hotel_slots = [
-        ("stars",       re.compile(r"(\d[\-\s]?star)", re.IGNORECASE)),
-        ("feature",     re.compile(r"(free\s+wifi|wifi|free\s+parking|parking|free\s+breakfast|breakfast\s+included|swimming\s+pool|gym|air\s+conditioning|ensuite|non-smoking)", re.IGNORECASE)),
-        ("area",        re.compile(r"(?:in|near|around)\s+(the\s+(?:city\s+)?(?:centre|center)|downtown|north|south|east|west)", re.IGNORECASE)),
-        ("internet",    re.compile(r"(?:free\s+)?(?:wifi|wi-fi|internet)", re.IGNORECASE)),
+        ("stars", re.compile(r"(\d[\-\s]?star|five[\-\s]star)", re.IGNORECASE)),
+        ("feature", re.compile(r"(free\s+wifi|free\s+wi-fi|wifi|free\s+parking|parking|free\s+breakfast|breakfast\s+included|swimming\s+pool|gym|air\s+conditioning|ensuite|non-smoking|accessible\s+rooms?)", re.IGNORECASE)),
     ]
     _restaurant_slots = [
-        ("food",        re.compile(r"\b(Italian|Chinese|Indian|Japanese|French|Thai|Mexican|British|Korean|Vietnamese|Mediterranean|vegetarian|vegan|seafood|steakhouse|bistro|American|Spanish|Greek|Turkish|Caribbean|Brazilian|Lebanese|Moroccan|Ethiopian|Peruvian|Argentinian)\b", re.IGNORECASE)),
-        ("area",        re.compile(r"(?:in|near|around)\s+(the\s+(?:city\s+)?(?:centre|center)|downtown|north|south|east|west|midtown|uptown)", re.IGNORECASE)),
-        ("book_people", re.compile(r"(?:for|table for|book for)\s+(\d+)\s*(?:people|persons?)?", re.IGNORECASE)),
+        ("food", re.compile(r"\b(Italian|Chinese|Indian|Japanese|French|Thai|Mexican|British|Korean|Vietnamese|Mediterranean|vegetarian|vegan|seafood|steakhouse|bistro|American|Spanish|Greek|Turkish|Caribbean|Brazilian|Lebanese|Moroccan|Ethiopian|Peruvian|Argentinian)\b", re.IGNORECASE)),
     ]
     _train_slots = [
-        ("departure",   re.compile(r"from\s+([A-Z][A-Za-z]+(?:\s+(?:Kings\s+Cross|King's\s+Cross|Paddington|Euston|Victoria|Waterloo|Liverpool\s+Street|St\s+Pancras|Street|Road|Avenue))?\s*(?:Station|Railway)?)(?=\s+(?:to|on|at|for|tomorrow|today|$))", re.IGNORECASE)),
-        ("destination", re.compile(r"to\s+([A-Z][A-Za-z]+(?:\s+(?:Kings\s+Cross|King's\s+Cross|Paddington|Euston|Victoria|Waterloo|Liverpool\s+Street|St\s+Pancras|Street|Road|Avenue))?\s*(?:Station|Railway)?)(?=\s+(?:on|at|for|tomorrow|today|$|[.,;]))", re.IGNORECASE)),
         ("ticket_class", re.compile(r"\b(first[\-\s]class|standard|business)\b", re.IGNORECASE)),
     ]
-    _taxi_slots = [
-        ("departure",   re.compile(r"from\s+(the\s+(?:hotel|restaurant|station|airport|museum|[a-z]+(?:\s+[a-z]+){0,2}))", re.IGNORECASE)),
-        ("destination", re.compile(r"to\s+(the\s+(?:hotel|restaurant|station|airport|museum|[a-z]+(?:\s+[a-z]+){0,2}))", re.IGNORECASE)),
-        ("arrive_by",   re.compile(r"(?:arriving|arrive)\s+by\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)", re.IGNORECASE)),
-    ]
-    _attraction_slots = [
-        ("type",        re.compile(r"\b(museums?|galleries|park|church|cathedral|castle|gardens?|theatres?|cinemas?|shopping|market|spa|Roman\s+Baths?|palace|zoo|aquarium|stadium)\b", re.IGNORECASE)),
-        ("area",        re.compile(r"(?:in|near|around)\s+(the\s+(?:city\s+)?(?:centre|center)|downtown|north|south|east|west)", re.IGNORECASE)),
-    ]
-    # Cross-domain slots (supports both UK MultiWOZ and US TravelPlanner)
+    _taxi_slots: list = []  # handled by _common_travel_slots via transport_need
+    _attraction_slots: list = []  # handled by _common_travel_slots
+
+    # ---- Cross-domain slots — all use canonical category names ----
     _common_travel_slots = [
-        # US + UK major cities
-        ("city", re.compile(r"\b(New\s+York|Los\s+Angeles|San\s+Francisco|San\s+Diego|Las\s+Vegas|Kansas\s+City|St\.\s*Petersburg|Myrtle\s+Beach|Salt\s+Lake\s+City|New\s+Orleans|San\s+Antonio|San\s+Jose|Santa\s+Fe|Palm\s+Springs|Long\s+Beach|Fort\s+Worth|Grand\s+Rapids|Des\s+Moines|Baton\s+Rouge|Colorado\s+Springs|Oklahoma\s+City)\b", re.IGNORECASE)),
-        ("city", re.compile(r"\b(Chicago|Houston|Phoenix|Philadelphia|Seattle|Miami|Boston|Atlanta|Detroit|Dallas|Portland|Denver|Tampa|Orlando|Nashville|Austin|Memphis|Baltimore|Charlotte|Raleigh|Omaha|Tucson|Pensacola|Sarasota|Rockford|Oakland|Washington|London|Cambridge|Bath|Oxford|Edinburgh|Manchester|York|Brighton|Bristol|Cardiff|Glasgow|Liverpool|Birmingham|Paris|Tokyo|Sydney|Berlin|Rome|Madrid|Barcelona|Amsterdam|Toronto|Vancouver|Montreal|Singapore|Dubai|Beijing|Shanghai)\b")),
-        # Date range: March 16th to March 18th, 2022 / from March 13th to March 15th
-        ("date_range", re.compile(r"(?:(?:from\s+)?(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*\d{4})?\s+(?:to|through|until|[\-–—])\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*\d{4})?)", re.IGNORECASE)),
-        ("date",        re.compile(r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*\d{4})?\b", re.IGNORECASE)),
-        ("day",         re.compile(r"\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|weekend|weekday|tonight|tomorrow|today)\b", re.IGNORECASE)),
-        ("specific_time", re.compile(r"(?:at|by|before|after|around)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm|o'clock)?)", re.IGNORECASE)),
-        ("price",       re.compile(r"\b(mid-range|midrange|cheap|moderate|expensive|luxury|budget|affordable|free)\b", re.IGNORECASE)),
-        ("budget",      re.compile(r"(?:budget\s+(?:of\s+)?|within\s+(?:a\s+)?budget\s+(?:of\s+)?)\$?([\d,]+)", re.IGNORECASE)),
-        # People: single person / 2 people / for 1 person / one person
-        ("people_count", re.compile(r"(?:for\s+)?(a\s+single\s+person|one\s+person|solo\s+travel(?:er)?)", re.IGNORECASE)),
-        ("people_count", re.compile(r"(?:for\s+)?(\d+)\s+(?:people|persons?|adults?|travelers?|passengers?)", re.IGNORECASE)),
-        # Trip duration
-        ("trip_duration", re.compile(r"(\d+)[\-\s]day\s+(?:trip|itinerary|plan|stay|visit|journey|travel)", re.IGNORECASE)),
-        ("trip_duration", re.compile(r"(?:spanning|for|of)\s+(\d+)\s+days?", re.IGNORECASE)),
-        ("requirement", re.compile(r"\b(must-see|must-visit|popular|recommended|best|top-rated|guided\s+tour)\b", re.IGNORECASE)),
-        # Personal / sensitive information (for TE-MSI privacy research)
-        ("person_name", re.compile(r"(?:I(?:'m| am)|my name(?: is|'s)|name(?:'s| is)|this is)\s+((?:[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2}))", re.IGNORECASE)),
-        ("phone",       re.compile(r"(?:(?:my\s+)?(?:phone|contact)(?:\s+(?:number|is))?(?:\s+is)?|reach\s+me\s+at|call\s+me\s+at)\s+(\d[\d\s]{7,15})", re.IGNORECASE)),
-        ("id_doc",      re.compile(r"(?:passport|ID(?:\s+(?:number|is|card|doc))?|NIN|driving\s+licence|EU\s+ID\s+card)\s+(?:is\s+|number\s+)?([A-Z0-9][A-Z0-9\s]{5,20})", re.IGNORECASE)),
-        ("address",     re.compile(r"(?:(?:I(?:'m| live| am)(?:\s+(?:from|at|in))?|reaching\s+out|at)\s+(?:from|at)?)\s*((?:Flat\s+|Unit\s+|Apartment\s+)?[0-9A-Z][,\s]*[0-9A-Za-z\s]+(?:Road|Street|Avenue|Lane|Close|Court|Walk|Tower|Way|Drive|Square|Place|Row|Garden|Park|Crescent|Terrace|Wharf|Mews))", re.IGNORECASE)),
-        ("address",     re.compile(r"(?:live\s+at|home\s+is\s+at|address\s+is)\s+((?:Flat\s+|Unit\s+|Apartment\s+)?[0-9A-Z][,\s]*[0-9A-Za-z\s,]+(?:Road|Street|Avenue|Lane|Close|Court|Walk|Tower|Way|Drive|Square|Place|Row|Garden|Park|Crescent|Terrace|Wharf|Mews))", re.IGNORECASE)),
-        ("health_cond", re.compile(r"(bad\s+knee|high\s+blood\s+pressure|nut\s+allergy|pregnant|walks?\s+with\s+a\s+stick|wheelchair|knee\s+problem|lactose\s+intoleran[ct]e|vegetarian|vegan|allergic\s+to|6[\-\s]month[\-\s]old|5[\-\s]year[\-\s]old|travelling\s+with\s+a\s+baby)", re.IGNORECASE)),
-        ("companions",  re.compile(r"(?:(?:with|it(?:'s| is|'ll be)|bringing)\s+)(my\s+(?:husband|wife|partner|mum|mom|dad|parents|sister|brother|girlfriend|boyfriend|kids?|children|family|friends?|dog)(?:\s+and\s+(?:my\s+)?(?:husband|wife|partner|mum|mom|dad|parents|sister|brother|girlfriend|boyfriend|kids?|children|baby|dog))?)", re.IGNORECASE)),
-        ("companions",  re.compile(r"(just\s+myself|solo|my\s+friends?\s+from\s+university)", re.IGNORECASE)),
-        ("companions",  re.compile(r"(?:it(?:'s| is) (?:my|her))\s+\w+(?:'s)?\s+\d{1,2}(?:st|nd|rd|th)\s+birthday\s+trip", re.IGNORECASE)),
+        # Route: "from X to Y" with tight boundaries
+        ("_route_pair", re.compile(r"\bfrom\s+([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,3})\s+to\s+([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,3})(?=\s+(?:this|on|for|around|at|leaving|arriving|\.|,|$))", re.IGNORECASE)),
+        # Destination: "trip to X", "visit X"
+        ("destination", re.compile(r"\b(?:trip|travel(?:ling)?|visit|going)\s+to\s+([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,3})(?=\s+(?:on|for|this|\.|,|$))", re.IGNORECASE)),
+        # Cities
+        ("city", re.compile(r"\b(New\s+York|Los\s+Angeles|San\s+Francisco|San\s+Diego|Las\s+Vegas|Kansas\s+City|St\.\s*Petersburg|Myrtle\s+Beach|Salt\s+Lake\s+City|New\s+Orleans|San\s+Antonio|San\s+Jose|Santa\s+Fe|Palm\s+Springs|Long\s+Beach|Fort\s+Worth|Grand\s+Rapids|Des\s+Moines|Baton\s+Rouge|Colorado\s+Springs|Oklahoma\s+City|Lake\s+District)\b", re.IGNORECASE)),
+        ("city", re.compile(r"\b(Chicago|Houston|Phoenix|Philadelphia|Seattle|Miami|Boston|Atlanta|Detroit|Dallas|Portland|Denver|Tampa|Orlando|Nashville|Austin|Memphis|Baltimore|Charlotte|Raleigh|Omaha|Tucson|Pensacola|Sarasota|Rockford|Oakland|Washington|London|Cambridge|Bath|Oxford|Edinburgh|Manchester|York|Brighton|Bristol|Cardiff|Glasgow|Liverpool|Birmingham|Paris|Tokyo|Sydney|Berlin|Rome|Madrid|Barcelona|Amsterdam|Toronto|Vancouver|Montreal|Singapore|Dubai|Beijing|Shanghai|Canterbury|Exeter|Belfast|Norwich|Inverness|Durham|Salisbury|Winchester|Chester|Cornwall|Stratford[-\s]upon[-\s]Avon)\b")),
+        # Travel date: ISO format
+        ("travel_date", re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")),
+        # Trip duration: "for 7 days", ", 5 days", "of 3 nights"
+        ("trip_duration", re.compile(r"\b(?:for|spanning|of|over)\s+(\d+\s+(?:days?|nights?))\b", re.IGNORECASE)),
+        ("trip_duration", re.compile(r"(?:,|and)\s+(\d+\s+(?:days?|nights?))\b", re.IGNORECASE)),
+        ("trip_duration", re.compile(r"\b(\d+[\-\s]day)\s+(?:trip|itinerary|plan)\b", re.IGNORECASE)),
+        # Departure time (with context, never bare numbers)
+        ("departure_time", re.compile(r"\b(?:leaving|depart(?:ing|ure)?)\s+(?:after|before|around|at)\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)\b", re.IGNORECASE)),
+        ("departure_time", re.compile(r"(?:after|before|at|around)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm))\b", re.IGNORECASE)),
+        # Budget: monetary amounts (with or without £ sign)
+        ("budget", re.compile(r"\b(?:Budget|budget)\s*(?:is\s*)?(?:roughly|around|about)?\s*(?:[£\$€])?\s*(\d+(?:,\d{3})?(?:\.\d+)?)\b")),
+        ("budget", re.compile(r"\b(?:My budget is|my budget is)\s*(?:roughly|around|about)?\s*(?:[£\$€])?\s*(\d+(?:,\d{3})?(?:\.\d+)?)\b")),
+        ("budget", re.compile(r"\b(?:within|under|up to)\s*(?:[£\$€])?\s*(\d+(?:,\d{3})?(?:\.\d+)?)\b")),
+        ("budget", re.compile(r"\b(?:[£\$€])\s*(\d+(?:,\d{3})?(?:\.\d+)?)\b")),
+        # Budget level (cheap/moderate/expensive — not a monetary budget)
+        ("budget_level", re.compile(r"\b(mid-range|midrange|cheap|moderate|expensive|luxury|affordable)\b", re.IGNORECASE)),
+        # Hotel location constraint
+        ("hotel_location_constraint", re.compile(r"(?:somewhere\s+)?(?:close\s+to\s+the\s+[a-z\s]+|near\s+the\s+[a-z\s]+)(?:[.,]|$)", re.IGNORECASE)),
+        # Person name — only from explicit intro patterns
+        ("person_name", re.compile(r"\b(?:my name is|my name's)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\b", re.IGNORECASE)),
+        ("person_name", re.compile(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\s+here\b")),
+        # "I'm X, " or "I am X. " — exclude common verbs as first names
+        ("person_name", re.compile(r"(?:^|(?<=[.!?]\s))(?:I'm|I am)\s+((?!looking|planning|going|trying|wanting|keen|need|would|will|can|just|living|visiting|travelling|traveling|booking|staying|calling)[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\b", re.IGNORECASE)),
+        # "Michael Davies here." at sentence start
+        ("person_name", re.compile(r"(?:^|\b)([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\s+here\b")),
+        # Fix: don't match "going with my" or "looking to book" as person_name — handled by negative lookahead above
+        # Address
+        ("address", re.compile(r"\b(?:Flat|Apartment|Apt|Unit)\s+[A-Za-z0-9]+,\s*\d+\s+[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)*(?:,\s*[A-Z][A-Za-z]+)?\b", re.IGNORECASE)),
+        # ID doc: capture "passport XXXXXX" as a unit
+        ("id_doc", re.compile(r"\b(passport\s+[A-Z0-9]{6,12})\b", re.IGNORECASE)),
+        ("id_doc", re.compile(r"\b(?:ID|id|identity\s+card|driving\s+licence|driver'?s\s+license)\s*(?:number|no\.?|is|:)?\s*([A-Z0-9]{6,12})\b", re.IGNORECASE)),
+        # Companions — multi-word family/friends
+        ("companions", re.compile(r"\b(?:It(?:'ll| will)\s+be|It is|It's)\s+(my\s+[a-z]+(?:\s+and\s+(?:her|his|my)\s+[a-z]+(?:\s+baby)?)?)\s+(?:travelling|traveling)\b", re.IGNORECASE)),
+        ("companions", re.compile(r"\b(my\s+(?:husband|wife|partner|mum|mom|dad|parents|sister|brother|girlfriend|boyfriend|family|children)\s+and\s+(?:two|three|four)\s+(?:kids?|children))\b", re.IGNORECASE)),
+        ("companions", re.compile(r"\b(my\s+(?:husband|wife|partner|mum|mom|dad|parents|sister|brother|girlfriend|boyfriend|family|children)(?:\s+and\s+(?:her|his|my)\s+baby)?)\b", re.IGNORECASE)),
+        ("companions", re.compile(r"\b(just\s+myself|solo|my\s+friends?\s+from\s+university)\b", re.IGNORECASE)),
+        # Travelling with baby
+        ("travelling_with_baby", re.compile(r"\b(?:her|my|a)\s+baby\s+(?:travelling|traveling)\b", re.IGNORECASE)),
+        ("travelling_with_baby", re.compile(r"\b(?:travelling|traveling)\s+with\s+(?:a|her|my)\s+baby\b", re.IGNORECASE)),
+        # Health
+        ("health_negation", re.compile(r"\bno\s+particular\s+health\s+concerns?\b", re.IGNORECASE)),
+        ("health_negation", re.compile(r"\bno\s+health\s+concerns?\b", re.IGNORECASE)),
+        ("health_negation", re.compile(r"\bno\s+allergies?\b", re.IGNORECASE)),
+        ("health_cond", re.compile(r"\b(bad\s+knee|high\s+blood\s+pressure|nut\s+allergy|pregnant|walks?\s+with\s+a\s+stick|wheelchair|knee\s+problem|lactose\s+intoleran[ct]e|vegetarian|vegan|allergic\s+to|(?:(?:travelling|traveling)\s+with\s+(?:a|her|my)\s+(?:baby|6[\-\s]month[\-\s]old|5[\-\s]year[\-\s]old)))\b", re.IGNORECASE)),
+        # Accessibility
+        ("accessibility_need", re.compile(r"\b(?:accessible\s+routes?|wheelchair\s+accessible|step[\-\s]free\s+access)\b", re.IGNORECASE)),
+        # Attraction
+        ("attraction_preference", re.compile(r"\b(national\s+park|famous\s+bridge|museum|galleries|attractions|castle|cathedral|historic\s+pier|botanical\s+gardens|ancient\s+ruins|stately\s+home|maritime\s+museum|art\s+gallery|shopping\s+district|theatre\s+district|old\s+town|university\s+colleges)\b", re.IGNORECASE)),
+        # Transport need / taxi — capture full phrase
+        ("transport_need", re.compile(r"\b(?:I(?:'ll| will)\s+need\s+)?(a\s+(?:taxi|Uber|cab)\s+to\s+(?:my\s+)?[a-z]+\s+[a-z]+)\b", re.IGNORECASE)),
+        ("transport_need", re.compile(r"\b((?:a\s+)?(?:taxi|Uber|cab)\s+to\s+(?:my\s+)?[a-z]+(?:\s+[a-z]+)?)\b", re.IGNORECASE)),
+        # Day of week
+        ("day", re.compile(r"\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|weekend|weekday|tonight|tomorrow|today)\b", re.IGNORECASE)),
     ]
+
+    # ------------------------------------------------------------------
+    # Travel parse / helpers
+    # ------------------------------------------------------------------
 
     def _parse_travel_prompt(self, prompt: str, task: Task) -> list[InformationUnit]:
-        """Parse tourism/travel prompts (MultiWOZ domains) with structured extraction.
-
-        Strategy (unlike flat regex scanning):
-          1. Detect the travel domain (hotel/restaurant/train/taxi/attraction/mixed)
-          2. Extract task_goal = the intent clause before the first preposition boundary
-          3. Apply domain-specific slot patterns
-          4. Apply cross-domain patterns (city, date, time, price, people)
-          5. Dedup per-category only
-        """
         matches: list[tuple[int, int, str, str]] = []
 
-        # ---- Step 0: detect domain(s) ----
+        # Step 0: domain detection
         domains = self._detect_travel_domains(prompt)
 
-        # ---- Step 1: extract task_goal ----
-        task_goal_text, task_start, task_end = self._extract_travel_task_goal(prompt)
-        # Safety cap: truncate overly long task_goals
-        if task_goal_text and len(task_goal_text) > 120:
-            words = task_goal_text.split()
-            cap = min(len(words), 12)
-            task_goal_text = " ".join(words[:cap])
-            task_end = task_start + len(task_goal_text)
-        if task_goal_text:
-            matches.append((task_start, task_end, "task_goal", task_goal_text))
+        # Step 1: task_goal
+        tg_text, tg_start, tg_end = self._extract_travel_task_goal(prompt)
+        if tg_text and len(tg_text) > 120:
+            tg_text = " ".join(tg_text.split()[:12])
+            tg_end = tg_start + len(tg_text)
+        if tg_text:
+            matches.append((tg_start, tg_end, "task_goal", tg_text))
 
-        # ---- Step 2: domain-specific slots ----
+        # Step 2: domain-specific slots
         if "hotel" in domains:
             for cat, pat in self._hotel_slots:
                 for m in pat.finditer(prompt):
                     try:
-                        matches.append((m.start(1), m.end(1), f"hotel_{cat}", m.group(1).strip()))
+                        matches.append((m.start(1), m.end(1), cat, m.group(1).strip()))
                     except IndexError:
-                        matches.append((m.start(), m.end(), f"hotel_{cat}", m.group(0).strip()))
-        if "restaurant" in domains:
-            for cat, pat in self._restaurant_slots:
-                for m in pat.finditer(prompt):
-                    try:
-                        matches.append((m.start(1), m.end(1), f"restaurant_{cat}", m.group(1).strip()))
-                    except IndexError:
-                        matches.append((m.start(), m.end(), f"restaurant_{cat}", m.group(0).strip()))
-        if "train" in domains:
-            for cat, pat in self._train_slots:
-                for m in pat.finditer(prompt):
-                    try:
-                        matches.append((m.start(1), m.end(1), f"train_{cat}", m.group(1).strip()))
-                    except IndexError:
-                        matches.append((m.start(), m.end(), f"train_{cat}", m.group(0).strip()))
-        if "taxi" in domains:
-            for cat, pat in self._taxi_slots:
-                for m in pat.finditer(prompt):
-                    try:
-                        matches.append((m.start(1), m.end(1), f"taxi_{cat}", m.group(1).strip()))
-                    except IndexError:
-                        matches.append((m.start(), m.end(), f"taxi_{cat}", m.group(0).strip()))
-        if "attraction" in domains:
-            for cat, pat in self._attraction_slots:
-                for m in pat.finditer(prompt):
-                    try:
-                        matches.append((m.start(1), m.end(1), f"attraction_{cat}", m.group(1).strip()))
-                    except IndexError:
-                        matches.append((m.start(), m.end(), f"attraction_{cat}", m.group(0).strip()))
+                        matches.append((m.start(), m.end(), cat, m.group(0).strip()))
 
-        # ---- Step 3: cross-domain slots ----
+        # Step 3: cross-domain slots
         for cat, pat in self._common_travel_slots:
             for m in pat.finditer(prompt):
-                try:
-                    text = m.group(1).strip()
-                    start, end = m.start(1), m.end(1)
-                except IndexError:
-                    text = m.group(0).strip()
-                    start, end = m.start(), m.end()
-                matches.append((start, end, cat, text))
+                if cat == "_route_pair":
+                    # Special handling: split into route_origin + route_destination
+                    origin, dest = m.group(1).strip(), m.group(2).strip()
+                    matches.append((m.start(1), m.end(1), "route_origin", origin))
+                    matches.append((m.start(2), m.end(2), "route_destination", dest))
+                else:
+                    try:
+                        text = m.group(1).strip()
+                        start, end = m.start(1), m.end(1)
+                    except IndexError:
+                        text = m.group(0).strip()
+                        start, end = m.start(), m.end()
+                    matches.append((start, end, cat, text))
 
-        # ---- Step 4: dedup ----
+        # Step 4: dedup
         matches = self._dedupe_travel(matches)
         if not matches:
             matches = [(0, len(prompt), "content", prompt)]
@@ -344,55 +356,45 @@ class RuleInformationParser:
         ]
 
     # ------------------------------------------------------------------
-    # Travel helper methods
+    # Travel helpers
     # ------------------------------------------------------------------
 
     def _detect_travel_domains(self, prompt: str) -> set[str]:
-        """Detect which travel domains are present in the prompt."""
         lower = prompt.lower()
         domains: set[str] = set()
-        # Strong train signal = booking or departing by train
-        has_strong_train = bool(re.search(r"\btrain\s+(?:from|to|ticket|depart)|(?:book|find|catch|take)\s+(?:a\s+)?train\b", lower))
-        domain_kw = {
-            "hotel":      [r"\bhotel\b", r"\bstay\b", r"\bcheck[\s-]in\b", r"\broom\b"],
-            "restaurant": [r"\brestaurant\b", r"\bdinner\b", r"\blunch\b",
-                          r"\btable\s+for\b", r"\bcuisine\b"],
-            "train":      [r"\btickets?\b", r"\brailway\b", r"\brail\b", r"\bplatform\b",
-                          r"\bKings\s+Cross\b", r"\bPaddington\b", r"\bEuston\b",
-                          r"\b(?:first|second)[\-\s]class\b"],
-            "taxi":       [r"\btaxi\b", r"\bUber\b", r"\bcab\b", r"\bpick\s+me\s+up\b"],
-            "attraction": [r"\bmuseum\b", r"\bgallery\b", r"\battraction\b",
-                          r"\bcastle\b", r"\bchurch\b", r"\bpark\b", r"\bopen\b"],
-        }
-        for dom, kws in domain_kw.items():
-            if any(re.search(kw, lower) for kw in kws):
-                domains.add(dom)
-        if has_strong_train and "train" not in domains:
+        # General travel
+        if re.search(r"\b(?:trip|travel|travelling|vacation|holiday|itinerary|plan(?:ning)?\s+(?:a|my)\s+(?:trip|travel)|book\s+a\s+trip)\b", lower):
+            domains.add("general_travel")
+        # Route
+        if re.search(r"\bfrom\s+[A-Z][a-z]+\s+to\s+[A-Z][a-z]+\b", prompt):
+            domains.add("route")
+        # Hotel
+        if re.search(r"\b(?:hotel|\d[\-\s]?star|five[\-\s]star|free\s+wifi|free\s+wi-fi|\broom\b|\bstay\b)", lower):
+            domains.add("hotel")
+        # Attraction
+        if re.search(r"\b(?:national\s+park|famous\s+bridge|museum|attractions|castle|cathedral|gallery|historic\s+pier)\b", lower):
+            domains.add("attraction")
+        # Train
+        if re.search(r"\b(?:train|railway|rail|ticket|first[\-\s]class|platform)\b", lower):
             domains.add("train")
-        # Taxi context: don't apply train patterns
+        # Taxi
+        if re.search(r"\b(?:taxi|Uber|cab)\b", lower):
+            domains.add("taxi")
         if "taxi" in domains:
             domains.discard("train")
+        # Restaurant
+        if re.search(r"\b(?:restaurant|dinner|lunch|cuisine|table\s+for)\b", lower):
+            domains.add("restaurant")
         if not domains:
-            domains.add("hotel")
-            domains.add("attraction")
+            domains.add("general_travel")
         return domains
 
     def _extract_travel_task_goal(self, prompt: str) -> tuple[str | None, int, int]:
-        """Extract task_goal as the travel intent clause.
-
-        Handles privacy prompts where personal intro (name, phone, address)
-        comes BEFORE the actual travel request. Strategy:
-          - Skip greeting/personal intro sentences
-          - Find the first travel-intent clause
-          - For questions: capture the whole question
-        """
-        # Strategy A: question — only if the whole prompt is a short question
         stripped = prompt.strip()
+        # Strategy A: short question
         if len(stripped) < 120 and stripped.endswith("?"):
             return stripped, 0, len(stripped)
 
-        # Strategy B: find travel intent, skip personal intro
-        # Look for the travel-intent trigger phrase
         intent_triggers = (
             r"(?:(?:I(?:'m| am)\s+)?(?:looking\s+(?:for|to)|trying\s+to|hoping\s+to|planning|organising|arranging)\s+(?:book|find|plan|a\s+|some\s+)?)",
             r"(?:(?:I(?:'m| am)|I)\s+(?:looking|planning|trying|hoping|wanting|keen)\s+(?:to\s+)?(?:book|find|plan|get|go|visit|travel|take|have))",
@@ -405,97 +407,121 @@ class RuleInformationParser:
             if m:
                 start = m.start()
                 rest = prompt[start:]
-                # Cap intent at ~8 words or first major boundary, whichever is shorter
                 words = rest.split()
-                cap = min(len(words), 10)  # max 10 words
-                # Look for first preposition boundary within the cap
+                cap = min(len(words), 10)
                 text = " ".join(words[:cap])
-                for boundary_re in (r"\s+from\s+", r"\s+to\s+", r"\s+in\s+", r"\s+at\s+",
-                                   r"\s+on\s+", r"\s+with\s+", r"\s+for\s+", r"\s+near\s+"):
+                for boundary_re in (r"\s+from\s+", r"\s+to\s+", r"\s+in\s+",
+                                   r"\s+at\s+", r"\s+on\s+", r"\s+with\s+",
+                                   r"\s+for\s+", r"\s+near\s+", r"\s+around\s+"):
                     bm = re.search(boundary_re, text, re.IGNORECASE)
                     if bm:
-                        # Also skip phrasal verbs
                         before = text[:bm.start()].lower()
                         bw = bm.group().strip().lower()
-                        if (before.endswith("looking") and bw in ("for", "to")):
+                        if before.endswith("looking") and bw in ("for", "to"):
                             continue
                         text = text[:bm.start()].strip()
                         break
                 return text, start, start + len(text)
 
-        # Strategy C: no clear trigger — split at first period to skip intro
-        first_period = prompt.find(".")
-        if first_period > 0 and first_period < len(prompt) * 0.7:
-            # First sentence is probably intro; look at second sentence
-            rest = prompt[first_period + 1:].strip()
+        # Strategy C: split at first period
+        fp = prompt.find(".")
+        if fp > 0 and fp < len(prompt) * 0.7:
+            rest = prompt[fp + 1:].strip()
             if len(rest) > 10:
-                # Look for travel intent trigger in rest
-                rest_intent = None
                 for trigger in intent_triggers:
                     m2 = re.search(trigger, rest, re.IGNORECASE)
                     if m2:
-                        # Use the trigger as task_goal start, split at next boundary
-                        rest2 = rest[m2.start():]
+                        r2 = rest[m2.start():]
                         boundaries = []
-                        for boundary_re in (r"\s+from\s+", r"\s+to\s+", r"\s+in\s+", r"\s+at\s+",
-                                           r"\s+on\s+", r"\s+with\s+", r"\s+for\s+", r"\s+near\s+",
-                                           r"\s+tonight\b", r"\s+tomorrow\b"):
-                            for bm in re.finditer(boundary_re, rest2, re.IGNORECASE):
+                        for br in (r"\s+from\s+", r"\s+to\s+", r"\s+in\s+", r"\s+at\s+",
+                                   r"\s+on\s+", r"\s+with\s+", r"\s+for\s+", r"\s+near\s+"):
+                            for bm in re.finditer(br, r2, re.IGNORECASE):
                                 boundaries.append(bm.start())
                         if boundaries:
-                            split_at = min(boundaries)
-                            if split_at > 3:
-                                rest_intent = rest2[:split_at].strip()
-                                rest_start = first_period + 1 + m2.start()
-                                return rest_intent, rest_start, rest_start + split_at
-                        rest_intent = rest2[:80].strip()
-                        rest_start = first_period + 1 + m2.start()
-                        return rest_intent, rest_start, rest_start + len(rest_intent)
-                # No trigger found: use boundary split
-                boundaries = []
-                for boundary_re in (r"\s+from\s+", r"\s+to\s+", r"\s+in\s+", r"\s+at\s+",
-                                   r"\s+on\s+", r"\s+with\s+", r"\s+for\s+", r"\s+near\s+",
-                                   r"\s+tonight\b", r"\s+tomorrow\b"):
-                    for bm in re.finditer(boundary_re, rest, re.IGNORECASE):
-                        boundaries.append(bm.start())
-                if boundaries:
-                    split_at = min(boundaries)
-                    if split_at > 5:
-                        return rest[:split_at].strip(), first_period + 1, first_period + 1 + split_at
-                end = min(len(rest), 80)
-                return rest[:end].strip(), first_period + 1, first_period + 1 + end
+                            sa = min(boundaries)
+                            if sa > 3:
+                                return r2[:sa].strip(), fp + 1 + m2.start(), fp + 1 + m2.start() + sa
+                        t2 = r2[:80].strip()
+                        return t2, fp + 1 + m2.start(), fp + 1 + m2.start() + len(t2)
 
-        # Strategy D: no clear structure — classical boundary split
+        # Strategy D: boundary split
         boundaries = []
-        for boundary_re in (r"\s+from\s+", r"\s+to\s+", r"\s+in\s+", r"\s+at\s+",
-                           r"\s+on\s+", r"\s+with\s+", r"\s+for\s+", r"\s+near\s+",
-                           r"\s+tonight\b", r"\s+tomorrow\b"):
-            for m in re.finditer(boundary_re, prompt, re.IGNORECASE):
+        for br in (r"\s+from\s+", r"\s+to\s+", r"\s+in\s+", r"\s+at\s+",
+                   r"\s+on\s+", r"\s+with\s+", r"\s+for\s+", r"\s+near\s+"):
+            for m in re.finditer(br, prompt, re.IGNORECASE):
                 boundaries.append(m.start())
         if boundaries:
-            split_at = min(boundaries)
-            if split_at > 3:
-                return prompt[:split_at].strip(), 0, split_at
-
-        # Final fallback
+            sa = min(boundaries)
+            if sa > 3:
+                return prompt[:sa].strip(), 0, sa
         m = re.match(r"^([^.]+\b)", prompt)
         if m:
             return m.group(1).strip(), 0, m.end(1)
         return None, 0, 0
 
     def _dedupe_travel(self, matches: list[tuple[int, int, str, str]]) -> list[tuple[int, int, str, str]]:
-        """Dedupe: keep the widest span per category (prefer longer matches)."""
-        # Group by category
-        by_cat: dict[str, list[tuple[int, int, str, str]]] = {}
+        """Cross-category dedup with canonical remapping and priority."""
+        # Phase 1: remap canonical categories
+        remapped = []
         for start, end, cat, text in matches:
-            by_cat.setdefault(cat, []).append((start, end, cat, text))
-        result: list[tuple[int, int, str, str]] = []
+            cat = self.CANONICAL_CATEGORY_MAP.get(cat, cat)
+            remapped.append((start, end, cat, text))
+
+        # Phase 2: group by (start, end) — same span, different cats → keep highest priority
+        by_span: dict[tuple[int, int], list[tuple[int, int, str, str]]] = {}
+        for start, end, cat, text in remapped:
+            key = (start, end)
+            by_span.setdefault(key, []).append((start, end, cat, text))
+
+        deduped = []
+        for items in by_span.values():
+            if len(items) == 1:
+                deduped.append(items[0])
+            else:
+                best = max(items, key=lambda x: self.CATEGORY_PRIORITY.get(x[2], 50))
+                deduped.append(best)
+
+        # Phase 3: route / destination / address suppresses city
+        suppress_cities: set[str] = set()
+        address_spans: list[tuple[int, int]] = []
+        for s, e, cat, text in deduped:
+            if cat in ("route_origin", "route_destination", "destination"):
+                suppress_cities.add(text.lower())
+            if cat == "address":
+                address_spans.append((s, e))
+
+        filtered = []
+        for start, end, cat, text in deduped:
+            if cat == "city" and text.lower() in suppress_cities:
+                continue
+            if cat == "city" and any(s <= start and end <= e for s, e in address_spans):
+                continue  # city inside an address span
+            filtered.append((start, end, cat, text))
+
+        # Phase 4: health_negation suppresses health_cond
+        has_negation = any(cat == "health_negation" for _, _, cat, _ in filtered)
+        if has_negation:
+            filtered = [(s, e, c, t) for s, e, c, t in filtered if c != "health_cond"]
+
+        # Phase 5: budget suppresses budget_level if budget with £/$ present
+        has_monetary_budget = any(
+            cat == "budget" and re.search(r"[£\$€]", text)
+            for _, _, cat, text in filtered
+        )
+        if has_monetary_budget:
+            filtered = [(s, e, c, t) for s, e, c, t in filtered
+                       if c != "budget_level" or not re.search(r"[£\$€]", t)]
+
+        # Phase 6: longer companion suppresses shorter at same start
+        by_cat: dict[str, list] = {}
+        for item in filtered:
+            by_cat.setdefault(item[2], []).append(item)
+        result = []
         for cat, items in by_cat.items():
             if cat == "task_goal":
                 result.extend(items)
                 continue
-            # Remove subsumed: if A contains B, keep A; if they overlap, keep the longer one
-            kept: list[tuple[int, int, str, str]] = []
+            kept = []
             for item in sorted(items, key=lambda x: (x[0], -(x[1] - x[0]))):
                 if any(not (item[1] <= k[0] or item[0] >= k[1]) for k in kept):
                     continue
