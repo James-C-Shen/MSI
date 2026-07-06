@@ -18,6 +18,11 @@ training:
       mlp_head: 1.0e-4
     weight_decay: 0.01
 
+  # ---- LR Warmup ----
+  warmup:
+    epochs: 3                  # linear warmup from warmup_start_lr to base lr
+    start_lr: 1.0e-6
+
   # ---- LR Scheduler ----
   scheduler:
     type: "plateau"             # plateau | cosine | none

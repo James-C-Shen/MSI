@@ -152,23 +152,65 @@ def collate_fn(batch: list[dict]) -> dict:
     """Collate a batch of variable-length IU sequences.
 
     Tasks and IUs are kept as raw objects (the encoders handle them).
-    Labels are padded to ``max_N`` with ``-100`` (ignored in loss).
+    Labels are padded to ``max_N`` with ``0.0`` (masked out during loss).
 
     Returns:
         ``{"tasks": [...], "ius_batch": [[...], ...], "labels": (B, max_N)}``
     """
-    tasks = [item["task"] for item in batch]
-    ius_batch = [item["ius"] for item in batch]
+    return _collate_impl(batch, iu_dropout=0.0)
+
+
+def collate_fn_with_dropout(dropout_prob: float = 0.2):
+    """Return a collate function that randomly drops IUs during training.
+
+    This acts as data augmentation: the model learns to predict dependency
+    even when some IUs are missing, aligning with the Shapley-style
+    supervision philosophy.
+
+    Args:
+        dropout_prob: Probability of dropping each IU independently.
+                      At least 1 IU is always kept per sample.
+
+    Returns:
+        A collate function suitable for ``DataLoader(collate_fn=...)``.
+    """
+    def _fn(batch):
+        return _collate_impl(batch, iu_dropout=dropout_prob)
+    return _fn
+
+
+def _collate_impl(batch: list[dict], iu_dropout: float = 0.0) -> dict:
+    import random
+
+    tasks = []
+    ius_batch: list[list] = []
+    label_list: list[torch.Tensor] = []
+
+    for item in batch:
+        ius = item["ius"]
+        labels = item["labels"]
+        n = len(ius)
+
+        # IU-level dropout (training augmentation)
+        if iu_dropout > 0 and n > 1:
+            keep_mask = [
+                random.random() > iu_dropout for _ in range(n)
+            ]
+            if not any(keep_mask):
+                keep_mask[random.randint(0, n - 1)] = True  # keep at least 1
+            ius = [iu for iu, keep in zip(ius, keep_mask) if keep]
+            labels = labels[torch.tensor(keep_mask, dtype=torch.bool)]
+
+        tasks.append(item["task"])
+        ius_batch.append(ius)
+        label_list.append(labels)
 
     max_N = max(len(seq) for seq in ius_batch) if ius_batch else 1
     B = len(batch)
-    labels = torch.full((B, max_N), -100.0, dtype=torch.float32)
-    for b, item in enumerate(batch):
-        n = len(item["labels"])
-        labels[b, :n] = item["labels"]
+    labels = torch.zeros(B, max_N, dtype=torch.float32)
+    for b, lab in enumerate(label_list):
+        n = len(lab)
+        if n > 0:
+            labels[b, :n] = lab
 
-    return {
-        "tasks": tasks,
-        "ius_batch": ius_batch,
-        "labels": labels,
-    }
+    return {"tasks": tasks, "ius_batch": ius_batch, "labels": labels}

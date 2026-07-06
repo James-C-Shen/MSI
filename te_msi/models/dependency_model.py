@@ -30,93 +30,112 @@ class DependencyModel(nn.Module):
     supervision.
 
     Parameters:
-        backbone_name: SentenceTransformer model id shared by both encoders.
-        d_model: Internal representation dimension.
-        n_heads: Cross-attention heads.
-        mlp_hidden_dim: MLP hidden layer size.
-        dropout: Dropout rate.
-        freeze_backbone: If ``True``, backbone weights are not updated.
-        device: Torch device or ``"auto"``.
+        model_cfg: A ``ModelConfig`` instance (see ``te_msi.training.config``).
+            All architecture hyperparameters are read from this object.
+        freeze_backbone: If ``True``, backbone weights are frozen during training.
+        device: Torch device or ``"auto"`` (for standalone use without config).
     """
 
     def __init__(
         self,
+        model_cfg=None,          # ModelConfig (preferred)
         backbone_name: str = "sentence-transformers/all-MiniLM-L6-v2",
         d_model: int = 256,
         n_heads: int = 8,
         mlp_hidden_dim: int = 128,
-        dropout: float = 0.1,
+        mlp_activation: str = "relu",
+        mlp_dropout: float = 0.1,
+        attn_dropout: float = 0.1,
+        loss_type: str = "mse",
+        huber_delta: float = 0.1,
+        max_positions: int = 64,
+        pos_encoding_type: str = "sinusoidal",
         freeze_backbone: bool = True,
         device: str = "auto",
     ) -> None:
         super().__init__()
 
-        # Trace to file (Windows stdout may be lost on crash)
-        import sys
-        _trace = open("build_trace.txt", "w")
+        # If a ModelConfig is provided, use its values (override individual params)
+        if model_cfg is not None:
+            backbone_name = model_cfg.backbone_name
+            d_model = model_cfg.d_model
+            n_heads = model_cfg.n_heads
+            mlp_hidden_dim = model_cfg.mlp_hidden_dim
+            mlp_activation = model_cfg.mlp_activation
+            mlp_dropout = model_cfg.mlp_dropout
+            attn_dropout = model_cfg.attn_dropout
+            loss_type = model_cfg.loss_type
+            huber_delta = model_cfg.huber_delta
+            max_positions = model_cfg.max_positions
+            pos_encoding_type = model_cfg.pos_encoding_type
 
-        _trace.write("A: starting super().__init__\n"); _trace.flush()
-        _trace.write("B: importing SentenceTransformer\n"); _trace.flush()
-        from sentence_transformers import SentenceTransformer
+        self.d_model = d_model
 
-        _trace.write("C: loading backbone\n"); _trace.flush()
-        backbone = SentenceTransformer(backbone_name, device="cpu")
+        # Load backbone via HuggingFace transformers
+        from transformers import AutoModel, AutoTokenizer
 
-        _trace.write("D: building TaskEncoder\n"); _trace.flush()
+        tokenizer = AutoTokenizer.from_pretrained(backbone_name)
+        transformer = AutoModel.from_pretrained(backbone_name)
+        backbone = {"tokenizer": tokenizer, "transformer": transformer}
+
         self.task_encoder = TaskEncoder(
             backbone=backbone,
             d_model=d_model,
             freeze_backbone=freeze_backbone,
         )
-        _trace.write("E: building IUEncoder\n"); _trace.flush()
         self.iu_encoder = IUEncoder(
             backbone=backbone,
             d_model=d_model,
+            max_len=max_positions,
             freeze_backbone=freeze_backbone,
         )
-        _trace.write("F: building CrossAttention+MLP\n"); _trace.flush()
         self.cross_attn = CrossAttention(
             d_model=d_model,
             n_heads=n_heads,
-            dropout=dropout,
+            dropout=attn_dropout,
         )
         self.mlp_head = MLPHead(
             d_model=d_model,
             hidden_dim=mlp_hidden_dim,
-            dropout=dropout,
+            dropout=mlp_dropout,
+            activation=mlp_activation,
         )
 
-        _trace.write("G: done\n"); _trace.flush()
-        _trace.close()
-
-        self.d_model = d_model
-        self._loss_fn = nn.MSELoss(reduction="none")
+        # Loss function (configurable)
+        if loss_type == "huber":
+            self._loss_fn = nn.HuberLoss(delta=huber_delta, reduction="none")
+        else:
+            self._loss_fn = nn.MSELoss(reduction="none")
 
     # ------------------------------------------------------------------
-    # Single-sample inference (clean API)
+    # Single-sample inference
     # ------------------------------------------------------------------
 
     def forward(
-        self, task: Task, information_units: list[InformationUnit]
-    ) -> torch.Tensor:
+        self, task: Task, information_units: list[InformationUnit],
+        return_attention: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """Predict dependency scores for a single prompt.
 
         Args:
             task: Task specification.
             information_units: List of N InformationUnits.
+            return_attention: If True, also return cross-attention weights.
 
         Returns:
-            Tensor of shape ``(N,)`` with values in ``[0, 1]``.
+            Tensor of shape ``(N,)``, or ``(scores, attn_weights)`` tuple.
         """
-        task_emb = self.task_encoder(task)  # (1, d)
-        iu_embs, iu_mask = self.iu_encoder(information_units)  # (N, d), (N,)
-        task_aware, _attn = self.cross_attn(
-            query=task_emb.unsqueeze(0),  # (1, 1, d)
-            key=iu_embs.unsqueeze(0),  # (1, N, d)
+        task_emb = self.task_encoder(task)
+        iu_embs, iu_mask = self.iu_encoder(information_units)
+        task_aware, attn_weights = self.cross_attn(
+            query=task_emb.unsqueeze(0),
+            key=iu_embs.unsqueeze(0),
             value=iu_embs.unsqueeze(0),
         )
-        scores = self.mlp_head(task_aware)  # (1, N)
-        return scores.squeeze(0)  # (N,)
+        scores = self.mlp_head(task_aware).squeeze(0)
+        if return_attention:
+            return scores, attn_weights.squeeze(0).squeeze(0)
+        return scores
 
     # ------------------------------------------------------------------
     # Batch training step
@@ -128,38 +147,29 @@ class DependencyModel(nn.Module):
         units_batch: list[list[InformationUnit]],
         labels: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
-        """Batch training/inference step.
-
-        Args:
-            tasks: B Task objects.
-            units_batch: B lists of IU objects.
-            labels: ``(B, max_N)`` ground-truth dependency scores, or None.
-
-        Returns:
-            Dict with keys ``"scores"``, ``"attn_weights"``, ``"iu_mask"``,
-            and ``"loss"`` (if labels provided).
-        """
-        task_embs = self.task_encoder.forward_batch(tasks)  # (B, d)
-        iu_embs, iu_mask = self.iu_encoder.forward_batch(units_batch)  # (B, N, d), (B, N)
+        """Batch training/inference step."""
+        task_embs = self.task_encoder.forward_batch(tasks)
+        iu_embs, iu_mask = self.iu_encoder.forward_batch(units_batch)
 
         task_aware, attn_weights = self.cross_attn(
-            query=task_embs.unsqueeze(1),  # (B, 1, d)
+            query=task_embs.unsqueeze(1),
             key=iu_embs,
             value=iu_embs,
-            key_padding_mask=~iu_mask,  # True where padded
+            key_padding_mask=~iu_mask,
         )
-        scores = self.mlp_head(task_aware)  # (B, N)
+        scores = self.mlp_head(task_aware)
 
         result: dict[str, torch.Tensor] = {
             "scores": scores,
-            "attn_weights": attn_weights.squeeze(1),  # (B, N)
+            "attn_weights": attn_weights.squeeze(1),
             "iu_mask": iu_mask,
         }
 
         if labels is not None:
             labels = labels.to(scores.device)
-            loss_per_iu = self._loss_fn(scores, labels)  # (B, N)
-            loss = (loss_per_iu * iu_mask.float()).sum() / iu_mask.float().sum().clamp(min=1)
+            # Pad positions are 0.0 and masked out by iu_mask (also 0 for padding)
+            loss_per_iu = self._loss_fn(scores, labels) * iu_mask.float()
+            loss = loss_per_iu.sum() / iu_mask.float().sum().clamp(min=1)
             result["loss"] = loss
 
         return result
@@ -169,11 +179,7 @@ class DependencyModel(nn.Module):
     # ------------------------------------------------------------------
 
     def encode_task(self, task: Task) -> torch.Tensor:
-        """Encode a single task. Returns ``(1, d_model)``."""
         return self.task_encoder(task)
 
-    def encode_ius(
-        self, units: list[InformationUnit]
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Encode a single list of IUs. Returns ``(N, d_model)``, ``(N,)`` mask."""
+    def encode_ius(self, units: list[InformationUnit]) -> tuple[torch.Tensor, torch.Tensor]:
         return self.iu_encoder(units)
