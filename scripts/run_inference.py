@@ -48,6 +48,11 @@ def main() -> None:
         "--checkpoint", required=True, help="Path to trained model checkpoint"
     )
     parser.add_argument(
+        "--backbone-path",
+        default="sentence-transformers/all-MiniLM-L6-v2",
+        help="Local path or HuggingFace name of the encoder backbone",
+    )
+    parser.add_argument(
         "--parser", default="rule", choices=["rule"], help="Parser type"
     )
     parser.add_argument(
@@ -96,7 +101,11 @@ def main() -> None:
     state = checkpoint["model_state_dict"]
     d_model = state["task_encoder.proj.weight"].shape[0]
 
-    model = DependencyModel(d_model=d_model, device=device_str)
+    model = DependencyModel(
+        backbone_name=args.backbone_path,
+        d_model=d_model,
+        device=device_str,
+    )
     model.load_state_dict(state)
     model.to(device_str)
     model.eval()
