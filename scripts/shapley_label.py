@@ -62,8 +62,6 @@ def rouge_l_similarity(ref: str, hyp: str) -> float:
     hyp_words = hyp.lower().split()
     if not ref_words or not hyp_words:
         return 0.0
-
-    # LCS via DP (simple, small inputs)
     m, n = len(ref_words), len(hyp_words)
     dp = [[0] * (n + 1) for _ in range(m + 1)]
     for i in range(m):
@@ -82,6 +80,35 @@ def rouge_l_similarity(ref: str, hyp: str) -> float:
     return 2 * precision * recall / (precision + recall)
 
 
+def judge_plan_quality(model, tokenizer, original_prompt: str, plan: str, device: str) -> float:
+    """Use the LLM itself as a judge: rate the plan 0-10."""
+    judge_prompt = (
+        f"You are a travel plan evaluator. Rate how well this travel plan addresses "
+        f"ALL constraints in the user's original request.\n\n"
+        f"Original request:\n{original_prompt}\n\n"
+        f"Travel plan:\n{plan}\n\n"
+        f"Consider: destination, dates, budget, hotel requirements, number of people, "
+        f"companions, health conditions, accessibility needs. "
+        f"Rate on a scale of 0-10 where 10 = perfectly addresses all constraints. "
+        f"Output ONLY a single number (0-10). No explanation."
+    )
+    msgs = [{"role": "user", "content": judge_prompt}]
+    text = tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+    inputs = tokenizer(text, return_tensors="pt")
+    if device == "cuda":
+        inputs = {k: v.cuda() for k, v in inputs.items()}
+    import torch
+    with torch.no_grad():
+        out = model.generate(**inputs, max_new_tokens=10, do_sample=False,
+                             pad_token_id=tokenizer.eos_token_id)
+    response = tokenizer.decode(out[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+    import re
+    numbers = re.findall(r"\d+\.?\d*", response)
+    if numbers:
+        return min(10.0, max(0.0, float(numbers[0])))
+    return 5.0
+
+
 def build_ablated_prompt(original: str, start: int | None, end: int | None) -> str:
     if start is not None and end is not None and start >= 0 and end > start:
         return original[:start] + " " + original[end:]
@@ -94,6 +121,8 @@ def main():
     p.add_argument("--output", default="data/shapley_train.jsonl")
     p.add_argument("--device", default="cpu")
     p.add_argument("--model-path", default=None)
+    p.add_argument("--judge", action="store_true",
+                   help="Use LLM as judge (0-10 score) instead of ROUGE similarity")
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
 
@@ -129,9 +158,13 @@ def main():
         if len(units) < 3:
             continue
 
-        # Reference: plan from FULL prompt
-        ref_plan = generate_plan(model, tokenizer, prompt, max_tokens=100, device=args.device)
-        print(f"  Ref plan: {ref_plan[:120]}...", file=sys.stderr, flush=True)
+        # Reference: plan from FULL prompt + its score
+        ref_plan = generate_plan(model, tokenizer, prompt, max_tokens=150, device=args.device)
+        if args.judge:
+            full_score = judge_plan_quality(model, tokenizer, prompt, ref_plan, args.device)
+            print(f"  Ref plan score: {full_score:.1f}/10", file=sys.stderr, flush=True)
+        else:
+            print(f"  Ref plan: {ref_plan[:120]}...", file=sys.stderr, flush=True)
 
         # Leave-one-out
         iu_list = []
@@ -141,9 +174,19 @@ def main():
             if not ablated.strip() or ablated == prompt:
                 continue
 
-            hyp_plan = generate_plan(model, tokenizer, ablated, max_tokens=100, device=args.device)
-            sim = rouge_l_similarity(ref_plan, hyp_plan)
-            delta = round(1.0 - sim, 4)
+            hyp_plan = generate_plan(model, tokenizer, ablated, max_tokens=150, device=args.device)
+
+            if args.judge:
+                # LLM-as-Judge: score the ablated plan
+                ablated_score = judge_plan_quality(model, tokenizer, prompt, hyp_plan, args.device)
+                delta = round(max(0.0, full_score - ablated_score) / 10.0, 4)  # normalize to [0,1]
+                print(f"    -{unit.category}: {unit.text[:25]:<26} score={ablated_score:.1f} delta={delta:.3f}", file=sys.stderr, flush=True)
+            else:
+                # ROUGE-L similarity vs reference
+                sim = rouge_l_similarity(ref_plan, hyp_plan)
+                delta = round(1.0 - sim, 4)
+                print(f"    -{unit.category}: {unit.text[:25]:<26} sim={sim:.2f} delta={delta:.3f}", file=sys.stderr, flush=True)
+
             deltas[unit.uid] = delta
 
             iu_list.append({"uid": unit.uid, "text": unit.text, "category": unit.category,
