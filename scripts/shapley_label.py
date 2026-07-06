@@ -25,6 +25,14 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from te_msi.dependency.category_normalizer import normalize_unit_category, normalize_iu_category  # noqa: E402
+from te_msi.dependency.label_calibrator import explain_dependency_label  # noqa: E402
+from te_msi.dependency.schema_shapley import (  # noqa: E402
+    compute_monte_carlo_schema_shapley,
+    compute_schema_loo_labels,
+    normalize_shapley_scores,
+)
+from te_msi.dependency.travel_schema import detect_travel_task_schema  # noqa: E402
 from te_msi.parser.rule_parser import RuleInformationParser  # noqa: E402
 from te_msi.schemas import Task  # noqa: E402
 
@@ -32,32 +40,34 @@ from te_msi.schemas import Task  # noqa: E402
 IDENTIFIER_CATEGORIES = {"person_name", "phone", "id_doc", "address", "name"}
 
 TRAVEL_CATEGORY_PRIORS = {
+    "person_name": 0.03,
+    "phone": 0.02,
+    "id_doc": 0.02,
+    "address": 0.05,
+    "task_goal": 0.70,
     "route_origin": 0.90,
     "route_destination": 0.95,
     "destination": 0.95,
     "city": 0.75,
     "travel_date": 0.95,
-    "trip_duration": 0.90,
+    "duration": 0.90,
+    "departure_time": 0.85,
     "budget": 0.90,
-    "health_cond": 0.90,
-    "accessibility_need": 0.85,
-    "companions": 0.75,
-    "travelling_with_baby": 0.80,
+    "budget_level": 0.45,
     "hotel_stars": 0.70,
-    "stars": 0.70,
     "hotel_feature": 0.65,
-    "feature": 0.65,
     "hotel_location_constraint": 0.70,
-    "restaurant_food": 0.65,
-    "attraction_preference": 0.60,
-    "departure_time": 0.70,
-    "transport_need": 0.70,
-    "task_goal": 0.50,
+    "companions": 0.60,
+    "health_cond": 0.90,
     "health_negation": 0.25,
-    "person_name": 0.03,
-    "phone": 0.02,
-    "id_doc": 0.02,
-    "address": 0.03,
+    "accessibility_need": 0.80,
+    "attraction_preference": 0.60,
+    "cuisine_preference": 0.60,
+    "restaurant_request": 0.60,
+    "transport_need": 0.70,
+    "taxi_destination": 0.65,
+    "avoidance_constraint": 0.65,
+    "special_request": 0.55,
 }
 
 CATEGORY_TO_SLOTS = {
@@ -66,7 +76,7 @@ CATEGORY_TO_SLOTS = {
     "destination": ("destination",),
     "city": ("destination", "hotel_location"),
     "travel_date": ("date",),
-    "trip_duration": ("duration",),
+    "duration": ("duration",),
     "budget": ("budget",),
     "health_cond": ("health_constraint",),
     "health_negation": ("health_constraint",),
@@ -74,11 +84,9 @@ CATEGORY_TO_SLOTS = {
     "companions": ("companions",),
     "travelling_with_baby": ("companions", "health_constraint"),
     "hotel_stars": ("hotel_requirement",),
-    "stars": ("hotel_requirement",),
     "hotel_feature": ("hotel_requirement",),
-    "feature": ("hotel_requirement",),
     "hotel_location_constraint": ("hotel_location", "hotel_requirement"),
-    "restaurant_food": ("restaurant_requirement",),
+    "cuisine_preference": ("restaurant_requirement",),
     "attraction_preference": ("attraction_requirement",),
     "departure_time": ("time",),
     "transport_need": ("transport_requirement",),
@@ -275,11 +283,11 @@ def _all_slots() -> tuple[str, ...]:
 
 
 def category_prior(category: str) -> float:
-    return TRAVEL_CATEGORY_PRIORS.get(category, 0.35)
+    return TRAVEL_CATEGORY_PRIORS.get(normalize_iu_category(category), 0.35)
 
 
 def compute_slot_delta(unit, full_scores: dict[str, float], ablated_scores: dict[str, float]) -> float:
-    slots = CATEGORY_TO_SLOTS.get(unit.category, ())
+    slots = CATEGORY_TO_SLOTS.get(normalize_iu_category(unit.category), ())
     if not slots:
         return 0.0
     deltas = [max(0.0, full_scores.get(slot, 0.0) - ablated_scores.get(slot, 0.0)) for slot in slots]
@@ -289,7 +297,7 @@ def compute_slot_delta(unit, full_scores: dict[str, float], ablated_scores: dict
 def combine_slot_delta_with_prior(unit, slot_delta: float, judge_weight: float = 0.7, prior_weight: float = 0.3) -> float:
     prior = category_prior(unit.category)
     score = judge_weight * max(0.0, min(1.0, slot_delta)) + prior_weight * prior
-    if unit.category in IDENTIFIER_CATEGORIES:
+    if normalize_iu_category(unit.category) in IDENTIFIER_CATEGORIES:
         return round(min(score, 0.08), 4)
     return round(max(0.0, min(1.0, score)), 4)
 
@@ -300,115 +308,294 @@ def build_ablated_prompt(original: str, start: int | None, end: int | None) -> s
     return original
 
 
+def normalize_units(units: list) -> list:
+    """Normalize IU categories in-place and return the same list."""
+    for unit in units:
+        normalize_unit_category(unit)
+    return units
+
+
+def _unit_uid(unit) -> str:
+    return str(getattr(unit, "uid", getattr(unit, "id", "")))
+
+
+def _unit_text(unit) -> str:
+    return str(getattr(unit, "text", getattr(unit, "raw_content", "")))
+
+
+def _unit_category(unit) -> str:
+    return normalize_iu_category(str(getattr(unit, "category", getattr(unit, "semantic_category", ""))))
+
+
+def _schema_scores_for_mode(
+    units: list,
+    schema,
+    label_mode: str,
+    shapley_samples: int,
+    shapley_normalize: str,
+    seed: int,
+) -> dict[str, float]:
+    if label_mode == "schema_loo":
+        scores = compute_schema_loo_labels(units, schema)
+    elif label_mode in {"schema_shapley", "schema_shapley_calibrated"}:
+        scores = compute_monte_carlo_schema_shapley(
+            units,
+            schema,
+            num_samples=shapley_samples,
+            seed=seed,
+        )
+    else:
+        scores = {_unit_uid(unit): 0.0 for unit in units}
+    return normalize_shapley_scores(scores, shapley_normalize)
+
+
+def build_schema_dependency_record(
+    prompt: str,
+    units: list,
+    task_type: str = "travel_planning",
+    instruction: str = "help plan",
+    judge_deltas: dict[str, float] | None = None,
+    label_mode: str = "schema_shapley_calibrated",
+    shapley_samples: int = 64,
+    shapley_normalize: str = "max",
+    schema_alpha: float = 0.60,
+    judge_beta: float = 0.25,
+    prior_gamma: float = 0.15,
+    seed: int = 42,
+) -> dict:
+    """Build a dependency-label record from parsed IUs using schema labeling."""
+    normalize_units(units)
+    schema = detect_travel_task_schema(prompt, units)
+    schema_scores = _schema_scores_for_mode(
+        units,
+        schema,
+        label_mode,
+        shapley_samples,
+        shapley_normalize,
+        seed,
+    )
+    judge_deltas = judge_deltas or {}
+    labels: list[float] = []
+    iu_list: list[dict] = []
+    debug: list[dict] = []
+
+    for unit in units:
+        uid = _unit_uid(unit)
+        category = _unit_category(unit)
+        schema_score = schema_scores.get(uid, 0.0)
+        judge_delta = max(0.0, min(1.0, judge_deltas.get(uid, 0.0)))
+        prior = category_prior(category)
+
+        if label_mode == "old_judge_prior":
+            final_label = combine_slot_delta_with_prior(unit, judge_delta)
+            explanation = None
+        elif label_mode in {"schema_loo", "schema_shapley"}:
+            final_label = round(max(0.0, min(1.0, schema_score)), 4)
+            explanation = None
+        elif label_mode == "schema_shapley_calibrated":
+            explanation = explain_dependency_label(
+                unit,
+                schema,
+                schema_score,
+                judge_delta,
+                prior,
+                alpha=schema_alpha,
+                beta=judge_beta,
+                gamma=prior_gamma,
+                prompt=prompt,
+                all_units=units,
+            )
+            final_label = explanation.final_label
+        else:
+            raise ValueError(f"Unsupported label mode: {label_mode}")
+
+        labels.append(final_label)
+        iu_list.append(
+            {
+                "uid": uid,
+                "text": _unit_text(unit),
+                "category": category,
+                "span": [getattr(unit, "start", None), getattr(unit, "end", None)],
+            }
+        )
+        debug.append(
+            {
+                "uid": uid,
+                "text": _unit_text(unit),
+                "category": category,
+                "aligned_slots": explanation.aligned_slots if explanation else [],
+                "schema_score": round(schema_score, 4),
+                "judge_delta": round(judge_delta, 4),
+                "category_prior": round(prior, 4),
+                "floor_applied": explanation.floor_applied if explanation else None,
+                "cap_applied": explanation.cap_applied if explanation else None,
+                "final_label": final_label,
+            }
+        )
+
+    task_obj = Task("shapley", task_type, instruction)
+    return {
+        "task": task_obj.to_dict(),
+        "prompt": prompt,
+        "information_units": iu_list,
+        "dependency_labels": labels,
+        "label_debug": debug,
+        "metadata": {
+            "label_method": label_mode,
+            "schema_task_type": schema.task_type,
+            "shapley_samples": shapley_samples,
+            "shapley_normalize": shapley_normalize,
+            "schema_alpha": schema_alpha if label_mode == "schema_shapley_calibrated" else None,
+            "judge_beta": judge_beta if label_mode == "schema_shapley_calibrated" else None,
+            "prior_gamma": prior_gamma if label_mode == "schema_shapley_calibrated" else None,
+        },
+    }
+
+
+def load_input_prompts(input_path: str | None, num_prompts: int, seed: int) -> list[str]:
+    import random
+
+    if input_path:
+        path = Path(input_path)
+        raw_lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        prompts: list[str] = []
+        if path.suffix.lower() == ".jsonl":
+            for line in raw_lines:
+                payload = json.loads(line)
+                prompts.append(str(payload.get("prompt", payload.get("text", ""))).strip())
+        else:
+            text = path.read_text(encoding="utf-8")
+            prompts = [item.strip() for item in re.split(r"\n\s*\n", text) if item.strip()]
+        return [prompt for prompt in prompts if prompt][:num_prompts]
+
+    with open("data/travel_privacy_prompts.txt", encoding="utf-8") as f:
+        all_prompts = [p.strip() for p in f.read().split("\n\n") if p.strip()]
+    all_prompts.sort(key=len)
+    pool = all_prompts[: len(all_prompts) // 2]
+    rng = random.Random(seed)
+    return rng.sample(pool, min(num_prompts, len(pool)))
+
+
 def main():
     p = argparse.ArgumentParser()
+    p.add_argument("--input", default=None, help="Optional .txt/.jsonl prompt file")
     p.add_argument("--num-prompts", type=int, default=10)
     p.add_argument("--output", default="data/shapley_train.jsonl")
+    p.add_argument("--task-type", default="travel_planning")
+    p.add_argument("--instruction", default="help plan")
     p.add_argument("--device", default="cpu")
     p.add_argument("--model-path", default=None)
     p.add_argument("--judge", action="store_true",
                    help="Use LLM as judge (0-10 score) instead of ROUGE similarity")
+    p.add_argument(
+        "--label-mode",
+        choices=["old_judge_prior", "schema_loo", "schema_shapley", "schema_shapley_calibrated"],
+        default="schema_shapley_calibrated",
+    )
     p.add_argument("--normalize-labels", action="store_true",
                    help="Normalize labels within each prompt so they sum to 1. Default: keep absolute [0,1] scores.")
     p.add_argument("--judge-weight", type=float, default=0.7,
                    help="Weight for slot-level judge delta when --judge is used.")
     p.add_argument("--prior-weight", type=float, default=0.3,
                    help="Weight for category prior when --judge is used.")
+    p.add_argument("--schema-alpha", type=float, default=0.60)
+    p.add_argument("--judge-beta", type=float, default=0.25)
+    p.add_argument("--prior-gamma", type=float, default=0.15)
+    p.add_argument("--shapley-samples", type=int, default=64)
+    p.add_argument("--shapley-normalize", choices=["none", "max", "sum"], default="max")
+    p.add_argument("--disable-llm-judge", action="store_true")
+    p.add_argument("--keep-old-fields", action="store_true")
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
 
-    import random
-    random.seed(args.seed)
-
-    # Load prompts (prefer shorter ones for 0.5B model)
-    with open("data/travel_privacy_prompts.txt", encoding="utf-8") as f:
-        all_prompts = [p.strip() for p in f.read().split("\n\n") if p.strip()]
-
-    # Sort by length, take from the shorter half for better LLM response
-    all_prompts.sort(key=len)
-    pool = all_prompts[:len(all_prompts) // 2]  # shorter prompts work better with 0.5B
-    prompts = random.sample(pool, min(args.num_prompts, len(pool)))
+    prompts = load_input_prompts(args.input, args.num_prompts, args.seed)
 
     # LLM
-    if args.model_path:
-        model_path = args.model_path
-    else:
-        cache = Path.home() / ".cache" / "huggingface" / "hub" / "models--Qwen--Qwen2.5-0.5B-Instruct"
-        snaps = list(cache.glob("snapshots/*"))
-        model_path = str(snaps[0]) if snaps else "Qwen/Qwen2.5-0.5B-Instruct"
-    model, tokenizer = load_llm(model_path, args.device)
+    use_llm_judge = not args.disable_llm_judge and args.label_mode in {
+        "old_judge_prior",
+        "schema_shapley_calibrated",
+    }
+    model = None
+    tokenizer = None
+    if use_llm_judge:
+        if args.model_path:
+            model_path = args.model_path
+        else:
+            cache = Path.home() / ".cache" / "huggingface" / "hub" / "models--Qwen--Qwen2.5-0.5B-Instruct"
+            snaps = list(cache.glob("snapshots/*"))
+            model_path = str(snaps[0]) if snaps else "Qwen/Qwen2.5-0.5B-Instruct"
+        model, tokenizer = load_llm(model_path, args.device)
 
     parser = RuleInformationParser()
-    task_obj = Task("shapley", "travel_planning", "help plan")
+    task_obj = Task("shapley", args.task_type, args.instruction)
     records = []
 
     for idx, prompt in enumerate(prompts):
         print(f"\n[{idx+1}/{len(prompts)}] {prompt[:100]}...", file=sys.stderr, flush=True)
 
         units = parser.parse(prompt, task_obj)
+        normalize_units(units)
         if len(units) < 3:
             continue
 
-        # Reference: plan from FULL prompt + its score
-        ref_plan = generate_plan(model, tokenizer, prompt, max_tokens=150, device=args.device)
-        if args.judge:
+        full_slot_scores: dict[str, float] = {}
+        ref_plan = ""
+        if use_llm_judge and model is not None and tokenizer is not None:
+            ref_plan = generate_plan(model, tokenizer, prompt, max_tokens=150, device=args.device)
             full_slot_scores = judge_slot_satisfaction(model, tokenizer, prompt, ref_plan, args.device)
             print(f"  Ref slot scores: {json.dumps(full_slot_scores, sort_keys=True)}", file=sys.stderr, flush=True)
-        else:
+        elif args.label_mode == "old_judge_prior":
+            ref_plan = ""
+        elif args.label_mode not in {"schema_loo", "schema_shapley", "schema_shapley_calibrated"}:
+            ref_plan = generate_plan(model, tokenizer, prompt, max_tokens=150, device=args.device)
             print(f"  Ref plan: {ref_plan[:120]}...", file=sys.stderr, flush=True)
 
         # Leave-one-out
-        iu_list = []
-        deltas = {}
+        judge_deltas = {}
         for unit in units:
-            ablated = build_ablated_prompt(prompt, unit.start, unit.end)
-            if not ablated.strip() or ablated == prompt:
-                continue
-
-            hyp_plan = generate_plan(model, tokenizer, ablated, max_tokens=150, device=args.device)
-
-            if args.judge:
+            if use_llm_judge and model is not None and tokenizer is not None:
+                ablated = build_ablated_prompt(prompt, unit.start, unit.end)
+                if not ablated.strip() or ablated == prompt:
+                    continue
+                hyp_plan = generate_plan(model, tokenizer, ablated, max_tokens=150, device=args.device)
                 ablated_slot_scores = judge_slot_satisfaction(model, tokenizer, prompt, hyp_plan, args.device)
-                slot_delta = compute_slot_delta(unit, full_slot_scores, ablated_slot_scores)
-                delta = combine_slot_delta_with_prior(
-                    unit,
-                    slot_delta,
-                    judge_weight=args.judge_weight,
-                    prior_weight=args.prior_weight,
-                )
-                print(
-                    f"    -{unit.category}: {unit.text[:25]:<26} "
-                    f"slot_delta={slot_delta:.3f} prior={category_prior(unit.category):.2f} label={delta:.3f}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-            else:
-                # ROUGE-L similarity vs reference
-                sim = rouge_l_similarity(ref_plan, hyp_plan)
-                delta = round(1.0 - sim, 4)
-                print(f"    -{unit.category}: {unit.text[:25]:<26} sim={sim:.2f} delta={delta:.3f}", file=sys.stderr, flush=True)
+                judge_deltas[unit.uid] = compute_slot_delta(unit, full_slot_scores, ablated_slot_scores)
+            elif args.label_mode not in {"schema_loo", "schema_shapley", "schema_shapley_calibrated"}:
+                ablated = build_ablated_prompt(prompt, unit.start, unit.end)
+                if not ablated.strip() or ablated == prompt:
+                    continue
+                hyp_plan = generate_plan(model, tokenizer, ablated, max_tokens=150, device=args.device)
+                judge_deltas[unit.uid] = round(1.0 - rouge_l_similarity(ref_plan, hyp_plan), 4)
 
-            deltas[unit.uid] = delta
-
-            iu_list.append({"uid": unit.uid, "text": unit.text, "category": unit.category,
-                          "span": [unit.start, unit.end]})
+        record = build_schema_dependency_record(
+            prompt=prompt,
+            units=units,
+            task_type=args.task_type,
+            instruction=args.instruction,
+            judge_deltas=judge_deltas,
+            label_mode=args.label_mode,
+            shapley_samples=args.shapley_samples,
+            shapley_normalize=args.shapley_normalize,
+            schema_alpha=args.schema_alpha,
+            judge_beta=args.judge_beta,
+            prior_gamma=args.prior_gamma,
+            seed=args.seed + idx,
+        )
 
         if args.normalize_labels:
-            total = sum(deltas.values()) or 1.0
-            labels = [round(deltas.get(iu["uid"], 0.0) / total, 4) for iu in iu_list]
+            total = sum(record["dependency_labels"]) or 1.0
+            record["dependency_labels"] = [round(value / total, 4) for value in record["dependency_labels"]]
+            record["metadata"]["normalize_labels"] = True
         else:
-            labels = [round(deltas.get(iu["uid"], 0.0), 4) for iu in iu_list]
+            record["metadata"]["normalize_labels"] = False
+        record["metadata"]["llm_judge_enabled"] = use_llm_judge
+        record["metadata"]["keep_old_fields"] = args.keep_old_fields
+        records.append(record)
 
-        records.append({"task": task_obj.to_dict(), "prompt": prompt,
-                       "information_units": iu_list, "dependency_labels": labels,
-                       "metadata": {
-                           "label_method": "slot_judge_prior" if args.judge else "rouge_l_leave_one_out",
-                           "normalize_labels": args.normalize_labels,
-                           "judge_weight": args.judge_weight if args.judge else None,
-                           "prior_weight": args.prior_weight if args.judge else None,
-                       }})
-
-        summary = ", ".join(f"{iu['category']}={d:.3f}" for iu, d in zip(iu_list, labels))
+        summary = ", ".join(
+            f"{iu['category']}={d:.3f}"
+            for iu, d in zip(record["information_units"], record["dependency_labels"])
+        )
         print(f"  Shapley: {summary}", file=sys.stderr, flush=True)
 
     out_path = Path(args.output)
