@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 
-PRIVACY_RISK_PRIORS: dict[str, float] = {
+TRAVEL_PRIVACY_RISK_PRIORS: dict[str, float] = {
     "person_name": 0.95,
     "phone": 1.00,
     "id_doc": 1.00,
@@ -37,6 +37,8 @@ PRIVACY_RISK_PRIORS: dict[str, float] = {
     "day_trip_destination": 0.35,
     "address_city": 0.45,
 }
+
+PRIVACY_RISK_PRIORS = TRAVEL_PRIVACY_RISK_PRIORS
 
 MEDICAL_PRIVACY_RISK_PRIORS: dict[str, float] = {
     "person_name": 0.95,
@@ -110,10 +112,13 @@ def estimate_privacy_risk(
     category: str,
     text: str | None = None,
     task_type: str | None = None,
+    domain: str | None = None,
 ) -> float:
     """Estimate privacy risk independently from task dependency."""
-    if task_type == "medical_diagnosis":
+    if domain == "medical" or task_type == "medical_diagnosis":
         risk = MEDICAL_PRIVACY_RISK_PRIORS.get(category, PRIVACY_RISK_PRIORS.get(category, 0.30))
+    elif domain == "travel" or task_type == "travel_planning":
+        risk = TRAVEL_PRIVACY_RISK_PRIORS.get(category, 0.30)
     elif category in UNAMBIGUOUS_MEDICAL_CATEGORIES:
         risk = MEDICAL_PRIVACY_RISK_PRIORS.get(category, 0.30)
     else:

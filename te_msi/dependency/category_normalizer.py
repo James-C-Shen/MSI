@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-CATEGORY_NORMALIZATION_MAP: dict[str, str] = {
+TRAVEL_CATEGORY_NORMALIZATION_MAP: dict[str, str] = {
     "stars": "hotel_stars",
     "feature": "hotel_feature",
     "hotel_internet": "hotel_feature",
@@ -15,6 +15,8 @@ CATEGORY_NORMALIZATION_MAP: dict[str, str] = {
     "budget_keyword": "budget",
     "specific_time": "departure_time",
 }
+
+CATEGORY_NORMALIZATION_MAP = TRAVEL_CATEGORY_NORMALIZATION_MAP
 
 MEDICAL_CATEGORY_NORMALIZATION_MAP: dict[str, str] = {
     "sex": "gender",
@@ -47,20 +49,27 @@ def normalize_iu_category(
     category: str,
     text: str | None = None,
     task_type: str | None = None,
+    domain: str | None = None,
 ) -> str:
     """Return the schema-level category name for a parser category."""
     del text
-    if task_type == "medical_diagnosis":
+    if domain == "medical" or task_type == "medical_diagnosis":
         return MEDICAL_CATEGORY_NORMALIZATION_MAP.get(category, category)
+    if domain == "travel" or task_type == "travel_planning":
+        return TRAVEL_CATEGORY_NORMALIZATION_MAP.get(category, category)
     if category in MEDICAL_CATEGORY_NORMALIZATION_MAP and category not in CATEGORY_NORMALIZATION_MAP:
         return MEDICAL_CATEGORY_NORMALIZATION_MAP[category]
     return CATEGORY_NORMALIZATION_MAP.get(category, category)
 
 
-def normalize_unit_category(unit, task_type: str | None = None) -> None:
+def normalize_unit_category(
+    unit,
+    task_type: str | None = None,
+    domain: str | None = None,
+) -> None:
     """Normalize a mutable InformationUnit-like object in place."""
     category = getattr(unit, "category", getattr(unit, "semantic_category", ""))
-    normalized = normalize_iu_category(category, getattr(unit, "text", None), task_type=task_type)
+    normalized = normalize_iu_category(category, getattr(unit, "text", None), task_type=task_type, domain=domain)
     if hasattr(unit, "category"):
         unit.category = normalized
     elif hasattr(unit, "semantic_category"):

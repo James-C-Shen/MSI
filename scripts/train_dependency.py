@@ -111,6 +111,7 @@ def main() -> None:
     )
     parser.add_argument("--output-dir", default=None, help="Override checkpoint output directory")
     parser.add_argument("--checkpoint-name", default="best_model.pt", help="Best checkpoint filename")
+    parser.add_argument("--domain", choices=["travel", "medical", "generic"], default="generic")
     parser.add_argument(
         "--device", default=None, help="Override device (cpu, cuda, cuda:0)"
     )
@@ -133,6 +134,8 @@ def main() -> None:
 
     print(f"Model config: {json.dumps(model_cfg.__dict__, indent=2, default=str)}")
     print(f"Train config: {json.dumps(train_cfg.__dict__, indent=2, default=str)}")
+    print(f"Training domain: {args.domain}")
+    print(f"Saving checkpoint to: {Path(train_cfg.checkpoint_dir) / train_cfg.checkpoint_name}")
 
     # Data
     print(f"Loading data from {args.train} ...")
@@ -177,8 +180,16 @@ def main() -> None:
     # Save final history
     history_path = Path(train_cfg.checkpoint_dir) / "history.json"
     history_path.parent.mkdir(parents=True, exist_ok=True)
-    with history_path.open("w") as fh:
-        json.dump(history, fh, indent=2)
+    history_payload = {
+        "domain": args.domain,
+        "checkpoint": str(Path(train_cfg.checkpoint_dir) / train_cfg.checkpoint_name),
+        "best_val_loss": min(history.get("val_loss", [float("inf")])),
+        "best_val_mae": min(history.get("val_mae", [float("inf")])),
+        "epochs": list(range(1, len(history.get("train_loss", [])) + 1)),
+        "history": history,
+    }
+    with history_path.open("w", encoding="utf-8") as fh:
+        json.dump(history_payload, fh, indent=2)
     print(f"History saved to {history_path}")
     print("Done.")
 

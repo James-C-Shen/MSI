@@ -143,11 +143,12 @@ class RuleInformationParser:
                     matches.append((match.start(), match.end(), category, match.group(0)))
 
         medical_patterns = [
+            ("person_name", re.compile(r"\bmy name is\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\b", re.IGNORECASE)),
             ("person_name", re.compile(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\s+can\s+be\s+reached\b")),
             ("phone", re.compile(r"\b(?:can\s+be\s+reached\s+at|call\s+me\s+at|reach\s+me\s+at)\s*([\d\s]{7,15})\b", re.IGNORECASE)),
-            ("lab_result", re.compile(r"\b(?:WBC|CRP|CD4|HbA1c|ALT|AST)\s*=\s*[0-9.]+", re.IGNORECASE)),
+            ("lab_result", re.compile(r"\b(?:WBC|CRP|CD4|HbA1c|ALT|AST)\s*(?:=|is|show)?\s*[0-9.]+", re.IGNORECASE)),
             ("vital_sign", re.compile(r"\b(?:fever\s*[0-9.]+\s*C|heart rate\s*\d+|blood pressure\s*\d+/\d+|oxygen saturation\s*\d+%)", re.IGNORECASE)),
-            ("medical_history", re.compile(r"\bhistory of\s+([A-Za-z ]+?)(?=\s+and\s+taking|\s*,|\.|$)", re.IGNORECASE)),
+            ("medical_history", re.compile(r"\bhistory of\s+([A-Za-z ]+?)(?=\s+(?:and\s+)?taking|\s*,|\.|$)", re.IGNORECASE)),
             ("medication", re.compile(r"\btaking\s+([A-Za-z][A-Za-z -]+?)(?=\s+presents|\s*,|\.|$)", re.IGNORECASE)),
             ("allergy", re.compile(r"\ballergy to\s+([A-Za-z][A-Za-z -]+?)(?=\s+presents|\s*,|\.|$)", re.IGNORECASE)),
             ("duration", re.compile(r"\bfor\s+((?:\d+\s+)?(?:days?|weeks?|months?)|since yesterday)\b", re.IGNORECASE)),

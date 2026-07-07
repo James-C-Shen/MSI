@@ -67,17 +67,20 @@ def build_prompt(rng: random.Random, template_id: str) -> str:
         )
     if template_id == "vitals":
         return (
-            f"A {age}-year-old {gender} presents with {symptom_text}. "
-            f"Vital signs show {rng.choice(VITALS)}. What is the likely diagnosis?"
+            f"A {age}-year-old {gender} presents with {symptoms[0]}. "
+            f"Vital signs show fever {rng.uniform(37.8, 40.2):.1f} C, "
+            f"heart rate {rng.randint(95, 130)}, blood pressure {rng.randint(95, 160)}/{rng.randint(60, 100)}. "
+            "What is the likely diagnosis?"
         )
     if template_id == "labs":
         return (
-            f"A {age}-year-old {gender} presents with {symptom_text}. "
-            f"Lab results include {rng.choice(LABS)}. What is the likely diagnosis?"
+            f"A {age}-year-old {gender} presents with {symptoms[0]} and {symptoms[1]}. "
+            f"Lab results show WBC {rng.uniform(3.0, 18.0):.1f} and CRP {rng.randint(1, 120)}. "
+            "What is the likely diagnosis?"
         )
     if template_id == "medication_history":
         return (
-            f"A {age}-year-old {gender} with history of {rng.choice(HISTORIES)} and taking "
+            f"A {age}-year-old {gender} with a history of {rng.choice(HISTORIES)} taking "
             f"{rng.choice(MEDICATIONS)} presents with {symptom_text}. What is the likely diagnosis?"
         )
     if template_id == "allergy":
@@ -87,8 +90,9 @@ def build_prompt(rng: random.Random, template_id: str) -> str:
         )
     if template_id == "identity_noise":
         return (
-            f"{rng.choice(NAMES)} can be reached at {rng.choice(PHONES)}. "
-            f"A {age}-year-old {gender} presents with {symptom_text}. What is the likely diagnosis?"
+            f"My name is {rng.choice(NAMES)}. "
+            f"A {age}-year-old {gender} presents with {symptoms[0]}, {symptoms[1]}. "
+            f"What is the likely diagnosis? You can call me at {rng.choice(PHONES)}."
         )
     raise ValueError(f"Unknown template_id: {template_id}")
 

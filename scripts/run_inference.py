@@ -31,6 +31,9 @@ from te_msi.dependency.category_normalizer import normalize_iu_category  # noqa:
 from te_msi.dependency.post_calibration import apply_post_inference_calibration  # noqa: E402
 from te_msi.parser.rule_parser import RuleInformationParser  # noqa: E402
 from te_msi.privacy.privacy_risk import estimate_privacy_risk  # noqa: E402
+from te_msi.router.domain_detector import DomainDetectionResult, detect_domain  # noqa: E402
+from te_msi.router.model_manager import DependencyModelManager  # noqa: E402
+from te_msi.router.model_registry import DomainModelConfig, ensure_checkpoint_exists, get_domain_config  # noqa: E402
 from te_msi.schemas import Task  # noqa: E402
 
 
@@ -70,10 +73,14 @@ def set_privacy_risk(iu, risk: float) -> None:
     setattr(iu, "privacy_risk", value)
 
 
-def normalize_information_units(units: list, task_type: str | None = None) -> list:
+def normalize_information_units(
+    units: list,
+    task_type: str | None = None,
+    domain: str | None = None,
+) -> list:
     """Normalize IU categories before dependency inference."""
     for iu in units:
-        category = normalize_iu_category(get_unit_category(iu), get_unit_text(iu), task_type=task_type)
+        category = normalize_iu_category(get_unit_category(iu), get_unit_text(iu), task_type=task_type, domain=domain)
         set_unit_category(iu, category)
     return units
 
@@ -103,23 +110,24 @@ def serialize_inference_unit(
     attention: float,
     prompt: str = "",
     task_type: str | None = None,
+    domain: str | None = None,
 ) -> dict:
     """Serialize an IU with complete inference output schema."""
     if isinstance(iu, dict):
-        category = normalize_iu_category(iu.get("semantic_category", iu.get("category", "unknown")), get_unit_text(iu), task_type=task_type)
+        category = normalize_iu_category(iu.get("semantic_category", iu.get("category", "unknown")), get_unit_text(iu), task_type=task_type, domain=domain)
         raw_content = get_unit_text(iu)
         span = iu.get("span")
         current_risk = iu.get("privacy_risk", 0.0)
     else:
-        category = normalize_iu_category(get_unit_category(iu), get_unit_text(iu), task_type=task_type)
+        category = normalize_iu_category(get_unit_category(iu), get_unit_text(iu), task_type=task_type, domain=domain)
         raw_content = get_unit_text(iu)
         span = [iu.start, iu.end] if getattr(iu, "start", None) is not None and getattr(iu, "end", None) is not None else None
         current_risk = getattr(iu, "privacy_risk", 0.0)
 
-    estimated_risk = estimate_privacy_risk(category, raw_content, task_type=task_type)
+    estimated_risk = estimate_privacy_risk(category, raw_content, task_type=task_type, domain=domain)
     privacy_risk = max(float(current_risk or 0.0), estimated_risk)
     dependency = float(_get_unit_value(iu, "dependency", default=_get_unit_value(iu, "task_dependency", default=0.0)))
-    dependency = apply_post_inference_calibration(category, dependency, prompt=prompt, task_type=task_type)
+    dependency = apply_post_inference_calibration(category, dependency, prompt=prompt, task_type=task_type, domain=domain)
 
     if isinstance(iu, dict):
         iu["privacy_risk"] = privacy_risk
@@ -144,22 +152,83 @@ def serialize_inference_unit(
     }
 
 
+def _effective_domain(domain_result: DomainDetectionResult, mixed_policy: str) -> str:
+    if domain_result.domain != "mixed":
+        return domain_result.domain
+    # TODO: implement mixed-policy=max with two model passes. Keep the first
+    # conservative route deterministic for now.
+    del mixed_policy
+    if any(keyword in domain_result.matched_keywords for keyword in ("surgery", "symptom", "diagnosis")):
+        return "medical"
+    return "travel"
+
+
+def resolve_domain_routing(
+    prompt: str,
+    task_type: str | None,
+    requested_domain: str,
+    checkpoint_dir: str,
+    checkpoint_override: str | None,
+    allow_fallback: bool = False,
+    mixed_policy: str = "primary-only",
+) -> tuple[DomainDetectionResult, DomainModelConfig]:
+    """Resolve domain detection plus checkpoint config for inference."""
+    if requested_domain and requested_domain != "auto":
+        domain_result = DomainDetectionResult(
+            task_type=task_type or get_domain_config(requested_domain).task_types[0],
+            domain=requested_domain,
+            confidence=1.0,
+            matched_keywords=[requested_domain],
+        )
+    else:
+        domain_result = detect_domain(prompt, task_type=task_type)
+
+    effective_domain = _effective_domain(domain_result, mixed_policy)
+    if effective_domain in {"generic", "mixed"}:
+        if checkpoint_override:
+            effective_domain = "travel"
+        elif not allow_fallback:
+            raise ValueError(
+                f"No dependency model is registered for detected domain={domain_result.domain}. "
+                "Pass --domain travel/medical or --allow-fallback with --checkpoint."
+            )
+        else:
+            effective_domain = "travel"
+
+    config = get_domain_config(effective_domain, checkpoint_dir=checkpoint_dir)
+    if checkpoint_override:
+        config = DomainModelConfig(
+            domain=config.domain,
+            task_types=list(config.task_types),
+            checkpoint_path=checkpoint_override,
+            parser_type=config.parser_type,
+            privacy_profile=config.privacy_profile,
+            normalizer_profile=config.normalizer_profile,
+            calibrator_profile=config.calibrator_profile,
+        )
+    else:
+        ensure_checkpoint_exists(config)
+    return domain_result, config
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Run TE-MSI dependency inference on a prompt"
     )
     parser.add_argument("--prompt", required=True, help="Raw user prompt")
-    parser.add_argument("--task-type", default="general_qa", help="Task type label")
+    parser.add_argument("--task-type", default=None, help="Task type label")
     parser.add_argument("--task-id", default="inf-001", help="Task identifier")
     parser.add_argument(
         "--instruction",
         default="Answer the question based on the provided information.",
         help="Task instruction",
     )
-    parser.add_argument("--domain", default=None, help="Task domain")
-    parser.add_argument(
-        "--checkpoint", required=True, help="Path to trained model checkpoint"
-    )
+    parser.add_argument("--checkpoint", default=None, help="Path to trained model checkpoint")
+    parser.add_argument("--checkpoint-dir", default="checkpoints", help="Root directory for domain checkpoints")
+    parser.add_argument("--domain", default="auto", help="Domain override: auto, travel, or medical")
+    parser.add_argument("--allow-fallback", action="store_true", help="Allow explicit fallback routing for generic domains")
+    parser.add_argument("--debug-domain", action="store_true", help="Print domain routing details")
+    parser.add_argument("--mixed-policy", choices=["primary-only", "max"], default="primary-only")
     parser.add_argument(
         "--backbone-path",
         default="sentence-transformers/all-MiniLM-L6-v2",
@@ -192,11 +261,47 @@ def main() -> None:
         device_str = "cpu"
 
     # Task
+    domain_result, domain_config = resolve_domain_routing(
+        prompt=args.prompt,
+        task_type=args.task_type,
+        requested_domain=args.domain,
+        checkpoint_dir=args.checkpoint_dir,
+        checkpoint_override=args.checkpoint,
+        allow_fallback=args.allow_fallback,
+        mixed_policy=args.mixed_policy,
+    )
+    effective_task_type = args.task_type or domain_result.task_type
+    effective_domain = domain_config.domain
+    if args.debug_domain:
+        print(
+            json.dumps(
+                {
+                    "domain_detection": domain_result.__dict__,
+                    "effective_domain": effective_domain,
+                    "checkpoint": domain_config.checkpoint_path,
+                    "legacy_checkpoint_override": bool(args.checkpoint),
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            file=sys.stderr,
+        )
+
     task = Task(
         task_id=args.task_id,
-        task_type=args.task_type,
+        task_type=effective_task_type,
         instruction=args.instruction,
-        domain=args.domain,
+        domain=effective_domain,
+        metadata={
+            "domain": effective_domain,
+            "checkpoint": domain_config.checkpoint_path,
+            "domain_detection": {
+                "domain": domain_result.domain,
+                "task_type": domain_result.task_type,
+                "confidence": domain_result.confidence,
+                "matched_keywords": domain_result.matched_keywords,
+            },
+        },
     )
 
     # Parse
@@ -206,30 +311,15 @@ def main() -> None:
         iu_parser_obj = RuleInformationParser()
 
     information_units = iu_parser_obj.parse(args.prompt, task)
-    normalize_information_units(information_units, task_type=args.task_type)
+    normalize_information_units(information_units, task_type=task.task_type, domain=effective_domain)
     for iu in information_units:
-        risk = estimate_privacy_risk(get_unit_category(iu), get_unit_text(iu), task_type=args.task_type)
+        risk = estimate_privacy_risk(get_unit_category(iu), get_unit_text(iu), task_type=task.task_type, domain=effective_domain)
         set_privacy_risk(iu, risk)
     print(f"Parsed {len(information_units)} Information Units", file=sys.stderr)
 
-    # Model
-    checkpoint = torch.load(args.checkpoint, map_location=device_str, weights_only=False)
-    # Infer d_model from checkpoint
-    state = checkpoint["model_state_dict"]
-    d_model = state["task_encoder.proj.weight"].shape[0]
-
-    model = DependencyModel(
-        backbone_name=args.backbone_path,
-        d_model=d_model,
-        device=device_str,
-    )
-    model.load_state_dict(state)
-    model.to(device_str)
-    model.eval()
-
     # Predict (with attention weights for interpretability)
-    with torch.no_grad():
-        scores, attn_weights = model(task, information_units, return_attention=True)
+    model_manager = DependencyModelManager(args.backbone_path, device=device_str)
+    scores, attn_weights = model_manager.predict(domain_config, task, information_units)
 
     # Build output
     output = {
@@ -247,7 +337,8 @@ def main() -> None:
             iu,
             attention=attn / attn_sum,
             prompt=args.prompt,
-            task_type=args.task_type,
+            task_type=task.task_type,
+            domain=effective_domain,
         )
         output["information_units"].append(entry)
 
