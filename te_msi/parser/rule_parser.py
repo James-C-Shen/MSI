@@ -5,6 +5,14 @@ import re
 from te_msi.schemas import InformationUnit, Task
 
 
+def clean_medical_unit_text(text: str, category: str) -> str:
+    """Clean trailing punctuation for medical IU text without changing task goals."""
+    value = text.strip()
+    if category in {"lab_result", "vital_sign", "symptom", "medical_history", "diagnosis"}:
+        return value.rstrip(".,;:").strip()
+    return value
+
+
 class RuleInformationParser:
     """Local-first rule parser for the Milestone 1 runnable system."""
 
@@ -164,6 +172,7 @@ class RuleInformationParser:
                     text = match.group(0).strip()
                     start = match.start()
                     end = match.end()
+                text = clean_medical_unit_text(text, category)
                 matches.append((start, end, category, text))
 
         symptom_match = re.search(
@@ -177,6 +186,7 @@ class RuleInformationParser:
             for part in re.split(r",|\band\b", symptom_text):
                 symptom = part.strip(" .;:")
                 symptom = re.sub(r"^(?:mild|moderate|severe)\s+", "", symptom, flags=re.IGNORECASE).strip()
+                symptom = clean_medical_unit_text(symptom, "symptom")
                 if not symptom:
                     continue
                 start = prompt.find(symptom, symptom_match.start(1))

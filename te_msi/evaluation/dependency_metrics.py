@@ -107,10 +107,10 @@ def _category(unit) -> str:
     return str(getattr(unit, "category", getattr(unit, "semantic_category", "")))
 
 
-def identity_suppression_accuracy(units, y_pred, threshold: float = 0.1) -> float:
+def identity_suppression_accuracy(units, y_pred, threshold: float = 0.1) -> float | None:
     pairs = [(unit, float(score)) for unit, score in zip(units, y_pred) if _category(unit) in IDENTITY_CATEGORIES]
     if not pairs:
-        return 0.0
+        return None
     return sum(score <= threshold for _, score in pairs) / len(pairs)
 
 
@@ -119,4 +119,3 @@ def hard_slot_recall(units, y_pred, threshold: float = 0.6) -> float:
     if not pairs:
         return 0.0
     return sum(score >= threshold for _, score in pairs) / len(pairs)
-

@@ -28,8 +28,9 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from te_msi.models.dependency_model import DependencyModel  # noqa: E402
 from te_msi.dependency.category_normalizer import normalize_iu_category  # noqa: E402
-from te_msi.dependency.post_calibration import apply_post_inference_calibration  # noqa: E402
-from te_msi.parser.rule_parser import RuleInformationParser  # noqa: E402
+from te_msi.dependency.medical_context_rewriter import rewrite_medical_category_by_context  # noqa: E402
+from te_msi.dependency.post_calibration import apply_post_inference_calibration_with_debug  # noqa: E402
+from te_msi.parser.rule_parser import RuleInformationParser, clean_medical_unit_text  # noqa: E402
 from te_msi.privacy.privacy_risk import estimate_privacy_risk  # noqa: E402
 from te_msi.router.domain_detector import DomainDetectionResult, detect_domain  # noqa: E402
 from te_msi.router.model_manager import DependencyModelManager  # noqa: E402
@@ -64,6 +65,33 @@ def set_unit_category(iu, category: str) -> None:
         iu.semantic_category = category
 
 
+def set_unit_text(iu, text: str) -> None:
+    """Set IU text/raw content for dict or object units."""
+    if isinstance(iu, dict):
+        if "raw_content" in iu:
+            iu["raw_content"] = text
+        iu["text"] = text
+        return
+    if hasattr(iu, "raw_content"):
+        iu.raw_content = text
+    elif hasattr(iu, "text"):
+        iu.text = text
+
+
+def get_unit_span(iu) -> tuple[int, int] | None:
+    """Return IU span as a tuple when available."""
+    if isinstance(iu, dict):
+        span = iu.get("span")
+        if isinstance(span, (list, tuple)) and len(span) == 2 and span[0] is not None and span[1] is not None:
+            return int(span[0]), int(span[1])
+        return None
+    start = getattr(iu, "start", None)
+    end = getattr(iu, "end", None)
+    if start is None or end is None:
+        return None
+    return int(start), int(end)
+
+
 def set_privacy_risk(iu, risk: float) -> None:
     """Set privacy risk for dict or object units."""
     value = float(risk)
@@ -77,11 +105,21 @@ def normalize_information_units(
     units: list,
     task_type: str | None = None,
     domain: str | None = None,
+    prompt: str = "",
 ) -> list:
     """Normalize IU categories before dependency inference."""
     for iu in units:
         category = normalize_iu_category(get_unit_category(iu), get_unit_text(iu), task_type=task_type, domain=domain)
+        if domain == "medical" or task_type == "medical_diagnosis":
+            category = rewrite_medical_category_by_context(
+                category=category,
+                text=get_unit_text(iu),
+                prompt=prompt,
+                span=get_unit_span(iu),
+            )
         set_unit_category(iu, category)
+        if domain == "medical" or task_type == "medical_diagnosis":
+            set_unit_text(iu, clean_medical_unit_text(get_unit_text(iu), category))
     return units
 
 
@@ -111,6 +149,7 @@ def serialize_inference_unit(
     prompt: str = "",
     task_type: str | None = None,
     domain: str | None = None,
+    include_calibration_debug: bool = False,
 ) -> dict:
     """Serialize an IU with complete inference output schema."""
     if isinstance(iu, dict):
@@ -126,8 +165,14 @@ def serialize_inference_unit(
 
     estimated_risk = estimate_privacy_risk(category, raw_content, task_type=task_type, domain=domain)
     privacy_risk = max(float(current_risk or 0.0), estimated_risk)
-    dependency = float(_get_unit_value(iu, "dependency", default=_get_unit_value(iu, "task_dependency", default=0.0)))
-    dependency = apply_post_inference_calibration(category, dependency, prompt=prompt, task_type=task_type, domain=domain)
+    raw_dependency = float(_get_unit_value(iu, "dependency", default=_get_unit_value(iu, "task_dependency", default=0.0)))
+    dependency, calibration_debug = apply_post_inference_calibration_with_debug(
+        category,
+        raw_dependency,
+        prompt=prompt,
+        task_type=task_type,
+        domain=domain,
+    )
 
     if isinstance(iu, dict):
         iu["privacy_risk"] = privacy_risk
@@ -140,7 +185,7 @@ def serialize_inference_unit(
         set_dependency_score(iu, dependency)
         uid = getattr(iu, "uid", getattr(iu, "id", None))
 
-    return {
+    payload = {
         "id": uid,
         "raw_content": raw_content,
         "span": span,
@@ -150,6 +195,9 @@ def serialize_inference_unit(
         "dependency": round(dependency, 4),
         "attention": round(float(attention), 4),
     }
+    if include_calibration_debug:
+        payload["calibration"] = calibration_debug
+    return payload
 
 
 def _effective_domain(domain_result: DomainDetectionResult, mixed_policy: str) -> str:
@@ -228,6 +276,7 @@ def main() -> None:
     parser.add_argument("--domain", default="auto", help="Domain override: auto, travel, or medical")
     parser.add_argument("--allow-fallback", action="store_true", help="Allow explicit fallback routing for generic domains")
     parser.add_argument("--debug-domain", action="store_true", help="Print domain routing details")
+    parser.add_argument("--debug-calibration", action="store_true", help="Include raw/calibrated dependency debug fields per IU")
     parser.add_argument("--mixed-policy", choices=["primary-only", "max"], default="primary-only")
     parser.add_argument(
         "--backbone-path",
@@ -311,7 +360,7 @@ def main() -> None:
         iu_parser_obj = RuleInformationParser()
 
     information_units = iu_parser_obj.parse(args.prompt, task)
-    normalize_information_units(information_units, task_type=task.task_type, domain=effective_domain)
+    normalize_information_units(information_units, task_type=task.task_type, domain=effective_domain, prompt=args.prompt)
     for iu in information_units:
         risk = estimate_privacy_risk(get_unit_category(iu), get_unit_text(iu), task_type=task.task_type, domain=effective_domain)
         set_privacy_risk(iu, risk)
@@ -339,6 +388,7 @@ def main() -> None:
             prompt=args.prompt,
             task_type=task.task_type,
             domain=effective_domain,
+            include_calibration_debug=args.debug_calibration,
         )
         output["information_units"].append(entry)
 

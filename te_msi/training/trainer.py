@@ -137,16 +137,19 @@ class Trainer:
             ):
                 self.history[f"val_{key}"].append(val_metrics.get(key, 0.0))
 
+            def _fmt_metric(value) -> str:
+                return "N/A" if value is None else f"{value:.4f}"
+
             print(
                 f"Epoch {epoch:3d}/{cfg.epochs} | "
                 f"train_loss={train_loss:.4f} | "
                 f"val_loss={val_loss:.4f} | "
                 f"val_mae={val_metrics['mae']:.4f} | "
-                f"val_spearman={val_metrics.get('spearman', 0.0):.4f} | "
-                f"val_ndcg@5={val_metrics.get('ndcg@5', 0.0):.4f} | "
-                f"val_topk_recall@5={val_metrics.get('topk_recall@5', 0.0):.4f} | "
-                f"val_identity_suppression={val_metrics.get('identity_suppression', 0.0):.4f} | "
-                f"val_hard_slot_recall={val_metrics.get('hard_slot_recall', 0.0):.4f}"
+                f"val_spearman={_fmt_metric(val_metrics.get('spearman'))} | "
+                f"val_ndcg@5={_fmt_metric(val_metrics.get('ndcg@5'))} | "
+                f"val_topk_recall@5={_fmt_metric(val_metrics.get('topk_recall@5'))} | "
+                f"val_identity_suppression={_fmt_metric(val_metrics.get('identity_suppression'))} | "
+                f"val_hard_slot_recall={_fmt_metric(val_metrics.get('hard_slot_recall'))}"
                 + (f" | pearson_r={val_metrics.get('pearson_r', 0):.4f}"
                    if "pearson_r" in val_metrics else "")
             )
@@ -224,7 +227,7 @@ class Trainer:
                 ranking_metric_values["topk_recall@5"].append(topk_recall(true_vals, pred_vals, k=5, threshold=0.7))
                 identity = identity_suppression_accuracy(units, pred_vals, threshold=0.1)
                 hard = hard_slot_recall(units, pred_vals, threshold=0.6)
-                if identity > 0:
+                if identity is not None:
                     ranking_metric_values["identity_suppression"].append(identity)
                 if hard > 0:
                     ranking_metric_values["hard_slot_recall"].append(hard)
@@ -234,7 +237,7 @@ class Trainer:
 
         metrics = {"mse": total_mse / count, "mae": total_mae / count}
         for key, values in ranking_metric_values.items():
-            metrics[key] = sum(values) / len(values) if values else 0.0
+            metrics[key] = sum(values) / len(values) if values else None
 
         # Advanced metrics on concatenated valid positions
         try:

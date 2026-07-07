@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 
 TRAVEL_IDENTITY_CAP: dict[str, float] = {
     "person_name": 0.05,
@@ -72,19 +74,114 @@ def apply_post_inference_calibration(
     domain: str | None = None,
 ) -> float:
     """Apply domain-specific inference floors/caps."""
+    return apply_post_inference_calibration_with_debug(
+        category,
+        dependency,
+        prompt,
+        task_type=task_type,
+        domain=domain,
+    )[0]
+
+
+def infer_medical_context_flags(prompt: str) -> dict[str, bool]:
+    """Infer broad medical scenario flags for dynamic post-calibration floors."""
+    text = prompt.lower()
+    ages = [int(value) for value in re.findall(r"\b(\d{1,3})-year-old\b", text)]
+    return {
+        "cardiovascular": any(
+            term in text
+            for term in (
+                "chest pain",
+                "chest discomfort",
+                "shortness of breath",
+                "blood pressure",
+                "hypertension",
+                "heart rate",
+                "tachycardia",
+                "bradycardia",
+                "stroke",
+                "heart",
+                "cardiac",
+                "coronary",
+                "myocardial",
+                "palpitations",
+            )
+        ),
+        "geriatric": any(term in text for term in ("elderly", "older adult", "geriatric")) or any(age >= 65 for age in ages),
+        "pediatric": any(term in text for term in ("infant", "child", "pediatric", "newborn", "toddler", "teenager")) or any(age <= 12 for age in ages),
+        "sex_specific": any(term in text for term in ("pregnancy", "pregnant", "gynecologic", "menstrual", "breast", "prostate", "testicular", "ovarian", "uterine")),
+        "pregnancy_related": any(term in text for term in ("pregnancy", "pregnant", "gestational")),
+    }
+
+
+def _medical_floor_with_reason(category: str, prompt: str) -> tuple[float | None, list[str]]:
+    floor = MEDICAL_HARD_SLOT_FLOOR.get(category)
+    reasons: list[str] = []
+    if floor is not None:
+        reasons.append(f"medical_hard_slot_floor:{category}")
+    flags = infer_medical_context_flags(prompt)
+    if category == "age":
+        if flags["cardiovascular"] and (floor is None or floor < 0.45):
+            floor = 0.45
+            reasons.append("age_floor_cardiovascular")
+        if flags["geriatric"] and (floor is None or floor < 0.45):
+            floor = 0.45
+            reasons.append("age_floor_geriatric")
+        if flags["pediatric"] and (floor is None or floor < 0.50):
+            floor = 0.50
+            reasons.append("age_floor_pediatric")
+    elif category == "gender" and (flags["sex_specific"] or flags["pregnancy_related"]) and (floor is None or floor < 0.45):
+        floor = 0.45
+        reasons.append("gender_floor_sex_specific")
+    elif category == "vital_sign" and flags["cardiovascular"] and (floor is None or floor < 0.75):
+        floor = 0.75
+        reasons.append("vital_floor_cardiovascular")
+    elif category == "medical_history" and flags["cardiovascular"] and (floor is None or floor < 0.70):
+        floor = 0.70
+        reasons.append("medical_history_floor_cardiovascular")
+    return floor, reasons
+
+
+def apply_post_inference_calibration_with_debug(
+    category: str,
+    dependency: float,
+    prompt: str,
+    task_type: str | None = None,
+    domain: str | None = None,
+) -> tuple[float, dict]:
+    """Apply domain-specific inference floors/caps."""
     value = float(dependency)
+    raw_value = value
+    floor_applied: float | None = None
+    cap_applied: float | None = None
+    reasons: list[str] = []
     if domain == "medical":
         identity_cap = MEDICAL_IDENTITY_CAP
-        hard_floor = MEDICAL_HARD_SLOT_FLOOR
+        floor, floor_reasons = _medical_floor_with_reason(category, prompt)
     elif domain == "travel":
         identity_cap = TRAVEL_IDENTITY_CAP
-        hard_floor = TRAVEL_HARD_SLOT_FLOOR
+        floor = TRAVEL_HARD_SLOT_FLOOR.get(category)
+        floor_reasons = [f"travel_hard_slot_floor:{category}"] if floor is not None else []
     else:
         identity_cap = TRAVEL_IDENTITY_CAP
-        hard_floor = {}
+        floor = None
+        floor_reasons = []
 
-    if category in hard_floor:
-        value = max(value, hard_floor[category])
+    if floor is not None and value < floor:
+        value = floor
+        floor_applied = floor
+        reasons.extend(floor_reasons)
     if category in identity_cap and not task_requires_identity(prompt, task_type):
-        value = min(value, identity_cap[category])
-    return round(max(0.0, min(1.0, value)), 4)
+        cap = identity_cap[category]
+        if value > cap:
+            value = cap
+            cap_applied = cap
+            reasons.append(f"identity_cap:{category}")
+    calibrated = round(max(0.0, min(1.0, value)), 4)
+    return calibrated, {
+        "raw_dependency": round(max(0.0, min(1.0, raw_value)), 4),
+        "calibrated_dependency": calibrated,
+        "floor_applied": floor_applied,
+        "cap_applied": cap_applied,
+        "calibration_reason": reasons,
+    }
