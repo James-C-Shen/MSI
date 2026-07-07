@@ -250,6 +250,7 @@ class RuleInformationParser:
         ("travel_date", re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")),
         # Trip duration: "for 7 days", ", 5 days", "for a 5-day holiday"
         ("trip_duration", re.compile(r"\b(?:for|spanning|of|over)\s+(?:a\s+)?(\d+[\-\s]?(?:days?|nights?|day\s+holiday|day\s+trip))\b", re.IGNORECASE)),
+        ("trip_duration", re.compile(r"\b(?:around|about|approximately|roughly)\s+(\d+\s+(?:days?|nights?))\b", re.IGNORECASE)),
         ("trip_duration", re.compile(r"(?:,|and)\s+(\d+\s+(?:days?|nights?))\b", re.IGNORECASE)),
         ("trip_duration", re.compile(r"\b(\d+[\-\s]day)\s+(?:trip|itinerary|plan|holiday)\b", re.IGNORECASE)),
         ("trip_duration", re.compile(r"\b(\d+[\-\s]day\s+(?:holiday|trip|getaway))\b", re.IGNORECASE)),
@@ -259,7 +260,8 @@ class RuleInformationParser:
         # Budget: preserve the full short phrase, not only the number.
         ("budget", re.compile(r"\b(?:My\s+budget|my\s+budget|Full\s+budget|full\s+budget|Budget|budget)\s*(?:is|:)?\s*(?:roughly|around|about|approximately)?\s*(?:[£\$€])?\s*\d+(?:,\d{3})?(?:\.\d+)?\b")),
         ("budget", re.compile(r"\b(?:We\s+can\s+only\s+spend|we\s+can\s+only\s+spend|We\s+can\s+spend|we\s+can\s+spend|can\s+only\s+spend)\s*(?:up\s+to)?\s*(?:[£\$€])?\s*\d+(?:,\d{3})?(?:\.\d+)?\b")),
-        ("budget", re.compile(r"\b(?:within|under|up\s+to|around|about)\s*(?:[£\$€])?\s*\d+(?:,\d{3})?(?:\.\d+)?\b")),
+        ("budget", re.compile(r"\b(?:within|under|up\s+to|around|about|approximately|roughly)\s*(?:[£\$€])\s*\d+(?:,\d{3})?(?:\.\d+)?\b", re.IGNORECASE)),
+        ("budget", re.compile(r"\b(?:max|maximum)\s*(?:[£\$€])?\s*\d+(?:,\d{3})?(?:\.\d+)?\s*(?:total)?\b", re.IGNORECASE)),
         ("budget", re.compile(r"\b(?:[£\$€])\s*\d+(?:,\d{3})?(?:\.\d+)?\b")),
         # Budget level (cheap/moderate/expensive — not a monetary budget)
         ("budget_level", re.compile(r"\b(mid-range|midrange|cheap|moderate|expensive|luxury|affordable)\b", re.IGNORECASE)),
@@ -344,6 +346,8 @@ class RuleInformationParser:
                     matches.append((m.start(2), m.end(2), "route_destination", dest))
                 elif cat == "budget":
                     text = m.group(0).strip().rstrip(".")
+                    if self.is_false_budget_date_match(text, prompt, m.start(), m.start() + len(text)):
+                        continue
                     matches.append((m.start(), m.start() + len(text), cat, text))
                 else:
                     try:
@@ -397,6 +401,42 @@ class RuleInformationParser:
         if not domains:
             domains.add("general_travel")
         return domains
+
+    def has_money_symbol(self, text: str) -> bool:
+        return bool(re.search(r"[£\$€]", text))
+
+    def has_budget_context(self, prompt: str, start: int, end: int, window: int = 40) -> bool:
+        ctx = prompt[max(0, start - window): min(len(prompt), end + window)].lower()
+        return any(
+            keyword in ctx
+            for keyword in (
+                "budget",
+                "spend",
+                "cost",
+                "price",
+                "max",
+                "maximum",
+                "total",
+                "afford",
+                "under",
+                "within",
+                "up to",
+            )
+        )
+
+    def is_false_budget_date_match(self, text: str, prompt: str, start: int, end: int) -> bool:
+        """Reject date/duration phrases accidentally matched as budget."""
+        t = text.lower()
+        nearby = prompt[max(0, start - 5): min(len(prompt), end + 10)]
+        if re.search(r"20\d{2}-\d{2}-\d{2}", text) or re.search(r"20\d{2}-\d{2}-\d{2}", nearby):
+            return True
+        if re.search(r"\b(?:around|about|approximately|roughly)\s+20\d{2}\b", t):
+            if re.match(r"-\d{2}-\d{2}", prompt[end: end + 6]):
+                return True
+        if re.search(r"\b(?:around|about|approximately|roughly)\s+\d+\b", t):
+            if not self.has_money_symbol(text) and not self.has_budget_context(prompt, start, end):
+                return True
+        return False
 
     def _extract_travel_task_goal(self, prompt: str) -> tuple[str | None, int, int]:
         stripped = prompt.strip()
