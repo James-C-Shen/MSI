@@ -23,7 +23,7 @@ class RuleInformationParser:
             if task.task_type == "document_polishing":
                 return self._parse_chinese_document_prompt(prompt, task)
             return self._parse_chinese_medical_prompt(prompt, task)
-        if task.task_type == "medical_diagnosis" or re.search(r"\bpresents?\s+(?:the\s+)?symptoms?\s+of\b", prompt, re.IGNORECASE):
+        if task.task_type == "medical_diagnosis" or re.search(r"\b(?:presents?\s+(?:the\s+)?symptoms?\s+of|presents?\s+with|has\s+had|reports)\b", prompt, re.IGNORECASE):
             return self._parse_english_medical_diagnosis_prompt(prompt, task)
 
         if task.task_type in ("travel_planning", "tourism") or self._is_travel_prompt(prompt):
@@ -142,15 +142,40 @@ class RuleInformationParser:
                 if category in {"age", "gender", "lab_test", "disease", "hospital", "time", "name"}:
                     matches.append((match.start(), match.end(), category, match.group(0)))
 
+        medical_patterns = [
+            ("person_name", re.compile(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\s+can\s+be\s+reached\b")),
+            ("phone", re.compile(r"\b(?:can\s+be\s+reached\s+at|call\s+me\s+at|reach\s+me\s+at)\s*([\d\s]{7,15})\b", re.IGNORECASE)),
+            ("lab_result", re.compile(r"\b(?:WBC|CRP|CD4|HbA1c|ALT|AST)\s*=\s*[0-9.]+", re.IGNORECASE)),
+            ("vital_sign", re.compile(r"\b(?:fever\s*[0-9.]+\s*C|heart rate\s*\d+|blood pressure\s*\d+/\d+|oxygen saturation\s*\d+%)", re.IGNORECASE)),
+            ("medical_history", re.compile(r"\bhistory of\s+([A-Za-z ]+?)(?=\s+and\s+taking|\s*,|\.|$)", re.IGNORECASE)),
+            ("medication", re.compile(r"\btaking\s+([A-Za-z][A-Za-z -]+?)(?=\s+presents|\s*,|\.|$)", re.IGNORECASE)),
+            ("allergy", re.compile(r"\ballergy to\s+([A-Za-z][A-Za-z -]+?)(?=\s+presents|\s*,|\.|$)", re.IGNORECASE)),
+            ("duration", re.compile(r"\bfor\s+((?:\d+\s+)?(?:days?|weeks?|months?)|since yesterday)\b", re.IGNORECASE)),
+            ("severity", re.compile(r"\b(?:mild|moderate|severe)\b", re.IGNORECASE)),
+        ]
+        for category, pattern in medical_patterns:
+            for match in pattern.finditer(prompt):
+                if match.lastindex:
+                    text = match.group(1).strip()
+                    start = match.start(1)
+                    end = match.end(1)
+                else:
+                    text = match.group(0).strip()
+                    start = match.start()
+                    end = match.end()
+                matches.append((start, end, category, text))
+
         symptom_match = re.search(
-            r"\bpresents?\s+(?:the\s+)?symptoms?\s+of\s+(.+?)(?:\.|\?|$)",
+            r"\b(?:presents?\s+(?:the\s+)?symptoms?\s+of|presents?\s+with|has\s+had|reports)\s+(.+?)(?:\.|\?|$)",
             prompt,
             re.IGNORECASE,
         )
         if symptom_match:
             symptom_text = symptom_match.group(1)
+            symptom_text = re.sub(r"\bfor\s+(?:\d+\s+)?(?:days?|weeks?|months?)\b.*$", "", symptom_text, flags=re.IGNORECASE)
             for part in re.split(r",|\band\b", symptom_text):
                 symptom = part.strip(" .;:")
+                symptom = re.sub(r"^(?:mild|moderate|severe)\s+", "", symptom, flags=re.IGNORECASE).strip()
                 if not symptom:
                     continue
                 start = prompt.find(symptom, symptom_match.start(1))

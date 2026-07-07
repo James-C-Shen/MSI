@@ -92,6 +92,7 @@ class TrainConfig:
     # Logging
     log_interval: int = 10
     checkpoint_dir: str = "checkpoints"
+    checkpoint_name: str = "best_model.pt"
     save_best_only: bool = True
 
     # Hardware

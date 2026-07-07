@@ -26,7 +26,16 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from te_msi.dependency.category_normalizer import normalize_unit_category, normalize_iu_category  # noqa: E402
-from te_msi.dependency.label_calibrator import explain_dependency_label  # noqa: E402
+from te_msi.dependency.label_calibrator import (  # noqa: E402
+    MEDICAL_CATEGORY_PRIORS,
+    calibrate_medical_dependency_label,
+    explain_dependency_label,
+)
+from te_msi.dependency.medical_schema import detect_medical_task_schema  # noqa: E402
+from te_msi.dependency.medical_shapley import (  # noqa: E402
+    compute_medical_schema_loo_labels,
+    compute_monte_carlo_medical_schema_shapley,
+)
 from te_msi.dependency.schema_shapley import (  # noqa: E402
     compute_monte_carlo_schema_shapley,
     compute_schema_loo_labels,
@@ -287,6 +296,10 @@ def category_prior(category: str) -> float:
     return TRAVEL_CATEGORY_PRIORS.get(normalize_iu_category(category), 0.35)
 
 
+def medical_category_prior(category: str) -> float:
+    return MEDICAL_CATEGORY_PRIORS.get(normalize_iu_category(category, task_type="medical_diagnosis"), 0.35)
+
+
 def compute_slot_delta(unit, full_scores: dict[str, float], ablated_scores: dict[str, float]) -> float:
     slots = CATEGORY_TO_SLOTS.get(normalize_iu_category(unit.category), ())
     if not slots:
@@ -309,10 +322,10 @@ def build_ablated_prompt(original: str, start: int | None, end: int | None) -> s
     return original
 
 
-def normalize_units(units: list) -> list:
+def normalize_units(units: list, task_type: str | None = None) -> list:
     """Normalize IU categories in-place and return the same list."""
     for unit in units:
-        normalize_unit_category(unit)
+        normalize_unit_category(unit, task_type=task_type)
     return units
 
 
@@ -326,6 +339,13 @@ def _unit_text(unit) -> str:
 
 def _unit_category(unit) -> str:
     return normalize_iu_category(str(getattr(unit, "category", getattr(unit, "semantic_category", ""))))
+
+
+def _unit_category_for_task(unit, task_type: str | None = None) -> str:
+    return normalize_iu_category(
+        str(getattr(unit, "category", getattr(unit, "semantic_category", ""))),
+        task_type=task_type,
+    )
 
 
 def _schema_scores_for_mode(
@@ -350,6 +370,108 @@ def _schema_scores_for_mode(
     return normalize_shapley_scores(scores, shapley_normalize)
 
 
+def _medical_schema_scores_for_mode(
+    units: list,
+    schema,
+    label_mode: str,
+    shapley_samples: int,
+    shapley_normalize: str,
+    seed: int,
+    prompt: str,
+) -> dict[str, float]:
+    if label_mode == "schema_loo":
+        scores = compute_medical_schema_loo_labels(units, schema, prompt=prompt)
+    elif label_mode in {"schema_shapley", "schema_shapley_calibrated", "medical_schema_shapley_calibrated"}:
+        scores = compute_monte_carlo_medical_schema_shapley(
+            units,
+            schema,
+            num_samples=shapley_samples,
+            seed=seed,
+            prompt=prompt,
+        )
+    else:
+        scores = {_unit_uid(unit): 0.0 for unit in units}
+    return normalize_shapley_scores(scores, shapley_normalize)
+
+
+def build_medical_dependency_record(
+    prompt: str,
+    units: list,
+    task_type: str = "medical_diagnosis",
+    instruction: str = "What is the likely diagnosis?",
+    label_mode: str = "schema_shapley_calibrated",
+    shapley_samples: int = 64,
+    shapley_normalize: str = "max",
+    schema_alpha: float = 0.75,
+    prior_gamma: float = 0.25,
+    seed: int = 42,
+) -> dict:
+    """Build a medical dependency-label record without LLM judging."""
+    normalize_units(units, task_type=task_type)
+    schema = detect_medical_task_schema(prompt, units, task_type=task_type)
+    schema_scores = _medical_schema_scores_for_mode(
+        units,
+        schema,
+        label_mode,
+        shapley_samples,
+        shapley_normalize,
+        seed,
+        prompt,
+    )
+    labels: list[float] = []
+    iu_list: list[dict] = []
+    debug: list[dict] = []
+    for unit in units:
+        uid = _unit_uid(unit)
+        category = _unit_category_for_task(unit, task_type=task_type)
+        schema_score = schema_scores.get(uid, 0.0)
+        prior = medical_category_prior(category)
+        final_label, explanation = calibrate_medical_dependency_label(
+            unit,
+            schema,
+            schema_score,
+            prior,
+            prompt=prompt,
+            alpha=schema_alpha,
+            gamma=prior_gamma,
+        )
+        labels.append(final_label)
+        iu_list.append(
+            {
+                "uid": uid,
+                "text": _unit_text(unit),
+                "category": category,
+                "span": [getattr(unit, "start", None), getattr(unit, "end", None)],
+            }
+        )
+        debug.append(
+            {
+                "uid": uid,
+                "text": _unit_text(unit),
+                "category": category,
+                **explanation,
+            }
+        )
+
+    task_obj = Task("shapley", task_type, instruction, domain="medical")
+    return {
+        "task": task_obj.to_dict(),
+        "prompt": prompt,
+        "information_units": iu_list,
+        "dependency_labels": labels,
+        "label_debug": debug,
+        "metadata": {
+            "label_method": label_mode,
+            "schema_task_type": schema.task_type,
+            "shapley_samples": shapley_samples,
+            "shapley_normalize": shapley_normalize,
+            "schema_alpha": schema_alpha,
+            "prior_gamma": prior_gamma,
+            "llm_judge_enabled": False,
+        },
+    }
+
+
 def build_schema_dependency_record(
     prompt: str,
     units: list,
@@ -367,7 +489,21 @@ def build_schema_dependency_record(
     enable_constraint_strength: bool = False,
 ) -> dict:
     """Build a dependency-label record from parsed IUs using schema labeling."""
-    normalize_units(units)
+    if task_type == "medical_diagnosis":
+        return build_medical_dependency_record(
+            prompt=prompt,
+            units=units,
+            task_type=task_type,
+            instruction=instruction,
+            label_mode=label_mode,
+            shapley_samples=shapley_samples,
+            shapley_normalize=shapley_normalize,
+            schema_alpha=schema_alpha,
+            prior_gamma=prior_gamma,
+            seed=seed,
+        )
+
+    normalize_units(units, task_type=task_type)
     schema = detect_travel_task_schema(prompt, units)
     if enable_semantic_dedupe:
         units = semantic_dedupe_units(units, schema=schema, prompt=prompt)
@@ -496,7 +632,7 @@ def main():
                    help="Use LLM as judge (0-10 score) instead of ROUGE similarity")
     p.add_argument(
         "--label-mode",
-        choices=["old_judge_prior", "schema_loo", "schema_shapley", "schema_shapley_calibrated"],
+        choices=["old_judge_prior", "schema_loo", "schema_shapley", "schema_shapley_calibrated", "medical_schema_shapley_calibrated"],
         default="schema_shapley_calibrated",
     )
     p.add_argument("--normalize-labels", action="store_true",
@@ -509,6 +645,7 @@ def main():
     p.add_argument("--judge-beta", type=float, default=0.25)
     p.add_argument("--prior-gamma", type=float, default=0.15)
     p.add_argument("--shapley-samples", type=int, default=64)
+    p.add_argument("--medical-shapley-samples", type=int, default=64)
     p.add_argument("--shapley-normalize", choices=["none", "max", "sum"], default="max")
     p.add_argument("--disable-llm-judge", action="store_true")
     p.add_argument("--enable-semantic-dedupe", action="store_true")
@@ -521,7 +658,7 @@ def main():
     prompts = load_input_prompts(args.input, args.num_prompts, args.seed)
 
     # LLM
-    use_llm_judge = not args.disable_llm_judge and args.label_mode in {
+    use_llm_judge = args.task_type != "medical_diagnosis" and not args.disable_llm_judge and args.label_mode in {
         "old_judge_prior",
         "schema_shapley_calibrated",
     }
@@ -544,7 +681,7 @@ def main():
         print(f"\n[{idx+1}/{len(prompts)}] {prompt[:100]}...", file=sys.stderr, flush=True)
 
         units = parser.parse(prompt, task_obj)
-        normalize_units(units)
+        normalize_units(units, task_type=args.task_type)
         if len(units) < 3:
             continue
 
@@ -556,7 +693,7 @@ def main():
             print(f"  Ref slot scores: {json.dumps(full_slot_scores, sort_keys=True)}", file=sys.stderr, flush=True)
         elif args.label_mode == "old_judge_prior":
             ref_plan = ""
-        elif args.label_mode not in {"schema_loo", "schema_shapley", "schema_shapley_calibrated"}:
+        elif args.task_type != "medical_diagnosis" and args.label_mode not in {"schema_loo", "schema_shapley", "schema_shapley_calibrated"}:
             ref_plan = generate_plan(model, tokenizer, prompt, max_tokens=150, device=args.device)
             print(f"  Ref plan: {ref_plan[:120]}...", file=sys.stderr, flush=True)
 
@@ -570,7 +707,7 @@ def main():
                 hyp_plan = generate_plan(model, tokenizer, ablated, max_tokens=150, device=args.device)
                 ablated_slot_scores = judge_slot_satisfaction(model, tokenizer, prompt, hyp_plan, args.device)
                 judge_deltas[unit.uid] = compute_slot_delta(unit, full_slot_scores, ablated_slot_scores)
-            elif args.label_mode not in {"schema_loo", "schema_shapley", "schema_shapley_calibrated"}:
+            elif args.task_type != "medical_diagnosis" and args.label_mode not in {"schema_loo", "schema_shapley", "schema_shapley_calibrated"}:
                 ablated = build_ablated_prompt(prompt, unit.start, unit.end)
                 if not ablated.strip() or ablated == prompt:
                     continue
@@ -584,7 +721,7 @@ def main():
             instruction=args.instruction,
             judge_deltas=judge_deltas,
             label_mode=args.label_mode,
-            shapley_samples=args.shapley_samples,
+            shapley_samples=args.medical_shapley_samples if args.task_type == "medical_diagnosis" else args.shapley_samples,
             shapley_normalize=args.shapley_normalize,
             schema_alpha=args.schema_alpha,
             judge_beta=args.judge_beta,

@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 from te_msi.dependency.category_normalizer import normalize_iu_category
 from te_msi.dependency.constraint_strength import estimate_constraint_strength, should_apply_constraint_strength
+from te_msi.dependency.medical_schema import MedicalTaskSchema
+from te_msi.dependency.medical_slot_aligner import align_medical_iu_to_slots
 from te_msi.dependency.slot_aligner import align_iu_to_slots, build_slot_to_units
 from te_msi.dependency.travel_schema import TravelTaskSchema
 
@@ -44,6 +46,59 @@ IDENTITY_CAP: dict[str, float] = {
     "id_doc": 0.05,
 }
 
+MEDICAL_CATEGORY_FLOOR: dict[str, float] = {
+    "task_goal": 0.65,
+    "symptom": 0.75,
+    "age": 0.35,
+    "gender": 0.20,
+    "duration": 0.60,
+    "severity": 0.60,
+    "vital_sign": 0.70,
+    "lab_result": 0.80,
+    "medical_history": 0.65,
+    "family_history": 0.45,
+    "medication": 0.60,
+    "allergy": 0.65,
+    "pregnancy": 0.75,
+    "exposure": 0.50,
+    "lifestyle": 0.40,
+    "imaging": 0.75,
+    "diagnosis": 0.80,
+    "negation": 0.20,
+}
+
+MEDICAL_IDENTITY_CAP: dict[str, float] = {
+    "person_name": 0.05,
+    "phone": 0.05,
+    "address": 0.08,
+    "id_doc": 0.05,
+}
+
+MEDICAL_CATEGORY_PRIORS: dict[str, float] = {
+    "person_name": 0.03,
+    "phone": 0.02,
+    "id_doc": 0.02,
+    "address": 0.05,
+    "task_goal": 0.80,
+    "symptom": 0.95,
+    "age": 0.45,
+    "gender": 0.25,
+    "duration": 0.70,
+    "severity": 0.70,
+    "vital_sign": 0.80,
+    "lab_result": 0.90,
+    "medical_history": 0.75,
+    "family_history": 0.55,
+    "medication": 0.70,
+    "allergy": 0.75,
+    "pregnancy": 0.80,
+    "exposure": 0.60,
+    "lifestyle": 0.50,
+    "imaging": 0.80,
+    "diagnosis": 0.85,
+    "negation": 0.25,
+}
+
 IDENTITY_REQUIRED_TERMS = (
     "book using my passport",
     "use my passport",
@@ -66,6 +121,13 @@ class CalibrationResult:
 
 def _category(iu) -> str:
     return normalize_iu_category(str(getattr(iu, "category", getattr(iu, "semantic_category", ""))))
+
+
+def _medical_category(iu) -> str:
+    return normalize_iu_category(
+        str(getattr(iu, "category", getattr(iu, "semantic_category", ""))),
+        task_type="medical_diagnosis",
+    )
 
 
 def _text_from_schema(schema: TravelTaskSchema) -> str:
@@ -169,3 +231,48 @@ def calibrate_dependency_label(
         gamma=gamma,
         apply_constraint_strength=True,
     ).final_label
+
+
+def calibrate_medical_dependency_label(
+    iu,
+    schema: MedicalTaskSchema,
+    schema_score: float,
+    category_prior: float,
+    prompt: str | None = None,
+    alpha: float = 0.75,
+    gamma: float = 0.25,
+) -> tuple[float, dict]:
+    """Calibrate a medical dependency label and return debug metadata."""
+    category = _medical_category(iu)
+    aligned_slots = align_medical_iu_to_slots(iu, schema, prompt=prompt)
+    raw = alpha * max(0.0, min(1.0, schema_score)) + gamma * max(0.0, min(1.0, category_prior))
+    floor_applied: float | None = None
+    cap_applied: float | None = None
+
+    active_slots = set(schema.required_slots) | set(schema.optional_slots)
+    floor = None
+    if any(slot in active_slots for slot in aligned_slots):
+        floor_candidates = [MEDICAL_CATEGORY_FLOOR[category]] if category in MEDICAL_CATEGORY_FLOOR else []
+        floor_candidates.extend(MEDICAL_CATEGORY_FLOOR[slot] for slot in aligned_slots if slot in MEDICAL_CATEGORY_FLOOR)
+        floor = max(floor_candidates) if floor_candidates else None
+    if floor is not None and raw < floor:
+        raw = floor
+        floor_applied = floor
+
+    if category in MEDICAL_IDENTITY_CAP:
+        cap = MEDICAL_IDENTITY_CAP[category]
+        if raw > cap:
+            raw = cap
+            cap_applied = cap
+
+    final_label = round(max(0.0, min(1.0, raw)), 4)
+    debug = {
+        "aligned_slots": aligned_slots,
+        "schema_score": round(schema_score, 4),
+        "category_prior": round(category_prior, 4),
+        "raw_label": round(alpha * schema_score + gamma * category_prior, 4),
+        "floor_applied": floor_applied,
+        "cap_applied": cap_applied,
+        "final_label": final_label,
+    }
+    return final_label, debug

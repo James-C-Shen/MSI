@@ -107,8 +107,10 @@ def main() -> None:
         "--model-config", default="configs/model.yaml", help="Model YAML config"
     )
     parser.add_argument(
-        "--train-config", default="configs/train.yaml", help="Training YAML config"
+        "--train-config", "--config", default="configs/train.yaml", help="Training YAML config"
     )
+    parser.add_argument("--output-dir", default=None, help="Override checkpoint output directory")
+    parser.add_argument("--checkpoint-name", default="best_model.pt", help="Best checkpoint filename")
     parser.add_argument(
         "--device", default=None, help="Override device (cpu, cuda, cuda:0)"
     )
@@ -125,6 +127,9 @@ def main() -> None:
     train_cfg = load_train_config(args.train_config)
     if args.device:
         train_cfg.device = args.device
+    if args.output_dir:
+        train_cfg.checkpoint_dir = args.output_dir
+    train_cfg.checkpoint_name = args.checkpoint_name
 
     print(f"Model config: {json.dumps(model_cfg.__dict__, indent=2, default=str)}")
     print(f"Train config: {json.dumps(train_cfg.__dict__, indent=2, default=str)}")

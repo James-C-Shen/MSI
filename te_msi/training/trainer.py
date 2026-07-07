@@ -160,8 +160,9 @@ class Trainer:
                 self.best_epoch = epoch
                 self._no_improve_count = 0
                 if cfg.save_best_only:
+                    checkpoint_name = getattr(cfg, "checkpoint_name", "best_model.pt")
                     self.save_checkpoint(
-                        Path(cfg.checkpoint_dir) / "best_model.pt",
+                        Path(cfg.checkpoint_dir) / checkpoint_name,
                         {"epoch": epoch, "val_loss": val_loss, **val_metrics},
                     )
             else:

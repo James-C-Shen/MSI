@@ -70,10 +70,10 @@ def set_privacy_risk(iu, risk: float) -> None:
     setattr(iu, "privacy_risk", value)
 
 
-def normalize_information_units(units: list) -> list:
+def normalize_information_units(units: list, task_type: str | None = None) -> list:
     """Normalize IU categories before dependency inference."""
     for iu in units:
-        category = normalize_iu_category(get_unit_category(iu), get_unit_text(iu))
+        category = normalize_iu_category(get_unit_category(iu), get_unit_text(iu), task_type=task_type)
         set_unit_category(iu, category)
     return units
 
@@ -106,17 +106,17 @@ def serialize_inference_unit(
 ) -> dict:
     """Serialize an IU with complete inference output schema."""
     if isinstance(iu, dict):
-        category = normalize_iu_category(iu.get("semantic_category", iu.get("category", "unknown")), get_unit_text(iu))
+        category = normalize_iu_category(iu.get("semantic_category", iu.get("category", "unknown")), get_unit_text(iu), task_type=task_type)
         raw_content = get_unit_text(iu)
         span = iu.get("span")
         current_risk = iu.get("privacy_risk", 0.0)
     else:
-        category = normalize_iu_category(get_unit_category(iu), get_unit_text(iu))
+        category = normalize_iu_category(get_unit_category(iu), get_unit_text(iu), task_type=task_type)
         raw_content = get_unit_text(iu)
         span = [iu.start, iu.end] if getattr(iu, "start", None) is not None and getattr(iu, "end", None) is not None else None
         current_risk = getattr(iu, "privacy_risk", 0.0)
 
-    estimated_risk = estimate_privacy_risk(category, raw_content)
+    estimated_risk = estimate_privacy_risk(category, raw_content, task_type=task_type)
     privacy_risk = max(float(current_risk or 0.0), estimated_risk)
     dependency = float(_get_unit_value(iu, "dependency", default=_get_unit_value(iu, "task_dependency", default=0.0)))
     dependency = apply_post_inference_calibration(category, dependency, prompt=prompt, task_type=task_type)
@@ -206,9 +206,9 @@ def main() -> None:
         iu_parser_obj = RuleInformationParser()
 
     information_units = iu_parser_obj.parse(args.prompt, task)
-    normalize_information_units(information_units)
+    normalize_information_units(information_units, task_type=args.task_type)
     for iu in information_units:
-        risk = estimate_privacy_risk(get_unit_category(iu), get_unit_text(iu))
+        risk = estimate_privacy_risk(get_unit_category(iu), get_unit_text(iu), task_type=args.task_type)
         set_privacy_risk(iu, risk)
     print(f"Parsed {len(information_units)} Information Units", file=sys.stderr)
 
