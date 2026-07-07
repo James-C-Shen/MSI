@@ -33,12 +33,70 @@ CURRENT_DIAGNOSIS_CONTEXT = (
 )
 
 
+NEGATED_HISTORY_PREFIX_PATTERNS = (
+    r"no\s+(?:prior\s+|past\s+|known\s+)?history\s+of\s*$",
+    r"denies\s+(?:any\s+)?history\s+of\s*$",
+    r"without\s+(?:prior\s+)?history\s+of\s*$",
+    r"negative\s+history\s+of\s*$",
+    r"no\s+pmh\s+of\s*$",
+    r"pmh\s+negative\s+for\s*$",
+    r"no\s+(?:previous|prior)\s*$",
+    r"never\s+had\s*$",
+    r"has\s+never\s+had\s*$",
+)
+
+
 def _window_before(prompt: str, start: int, width: int = 80) -> str:
     return prompt[max(0, start - width):start].lower()
 
 
 def _sentence_boundary_between(text: str) -> bool:
-    return any(mark in text for mark in ".?!")
+    return any(mark in text for mark in ".?!;")
+
+
+def _recent_clause(text: str) -> str:
+    parts = re.split(r"[.?!;]", text)
+    return parts[-1] if parts else text
+
+
+def detect_negated_medical_history_context(
+    text: str,
+    prompt: str,
+    span: tuple[int, int] | None = None,
+    window: int = 80,
+) -> bool:
+    """Return True when an IU appears in explicit negated history context."""
+    content = (text or "").strip()
+    if not content:
+        return False
+    lower_prompt = prompt.lower()
+    start = span[0] if span and span[0] is not None else lower_prompt.find(content.lower())
+    end = span[1] if span and span[1] is not None else start + len(content)
+    if start < 0 or end <= start:
+        return False
+
+    left = lower_prompt[max(0, start - window):start]
+    recent_left = _recent_clause(left)
+    escaped = re.escape(content.lower())
+    nearby = lower_prompt[max(0, start - window):min(len(prompt), end + 30)]
+
+    if any(re.search(pattern, recent_left, flags=re.IGNORECASE) for pattern in NEGATED_HISTORY_PREFIX_PATTERNS):
+        return True
+
+    phrase_patterns = (
+        rf"no\s+(?:prior\s+|past\s+|known\s+)?history\s+of\s+{escaped}\b",
+        rf"denies\s+(?:any\s+)?history\s+of\s+{escaped}\b",
+        rf"without\s+(?:prior\s+)?history\s+of\s+{escaped}\b",
+        rf"without\s+(?:prior\s+)?{escaped}\b",
+        rf"negative\s+history\s+of\s+{escaped}\b",
+        rf"negative\s+for\s+{escaped}\b",
+        rf"no\s+pmh\s+of\s+{escaped}\b",
+        rf"pmh\s+negative\s+for\s+{escaped}\b",
+        rf"no\s+(?:previous|prior)\s+{escaped}\b",
+        rf"never\s+had\s+{escaped}\b",
+        rf"has\s+never\s+had\s+{escaped}\b",
+    )
+    return any(re.search(pattern, nearby, flags=re.IGNORECASE) for pattern in phrase_patterns)
 
 
 def rewrite_medical_category_by_context(
@@ -47,9 +105,9 @@ def rewrite_medical_category_by_context(
     prompt: str,
     span: tuple[int, int] | None = None,
 ) -> str:
-    """Rewrite chronic diseases in history context to medical_history."""
+    """Rewrite disease categories by local medical context."""
     normalized = category
-    if normalized not in {"diagnosis", "disease", "condition"}:
+    if normalized not in {"diagnosis", "disease", "condition", "medical_history"}:
         return normalized
 
     content = (text or "").strip().lower()
@@ -64,6 +122,9 @@ def rewrite_medical_category_by_context(
 
     if any(pattern in combined for pattern in CURRENT_DIAGNOSIS_CONTEXT):
         return normalized
+
+    if detect_negated_medical_history_context(content, prompt, (start, start + len(content))):
+        return "negated_medical_history"
 
     for trigger in HISTORY_TRIGGER_PATTERNS:
         idx = before.rfind(trigger)

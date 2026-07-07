@@ -73,6 +73,21 @@ class MedicalRegressionCasesTest(unittest.TestCase):
         pneumonia = [item for item in items if item["raw_content"].lower() == "pneumonia"]
         self.assertTrue(all(item["semantic_category"] != "medical_history" for item in pneumonia))
 
+    def test_negated_medical_history(self):
+        items = _simulate_medical_output(
+            "A 65-year-old man with no history of pneumonia presents with cough and fever. "
+            "What is the likely diagnosis?",
+            raw_score=0.30,
+        )
+        pneumonia = next(item for item in items if item["raw_content"].lower() == "pneumonia")
+        self.assertEqual(pneumonia["semantic_category"], "negated_medical_history")
+        self.assertGreaterEqual(pneumonia["privacy_risk"], 0.55)
+        self.assertLessEqual(pneumonia["privacy_risk"], 0.70)
+        self.assertGreaterEqual(pneumonia["dependency"], 0.35)
+        self.assertLessEqual(pneumonia["dependency"], 0.55)
+        self.assertTrue(pneumonia["negated"])
+        self.assertTrue(all(item["dependency"] >= 0.70 for item in items if item["semantic_category"] == "symptom"))
+
 
 if __name__ == "__main__":
     unittest.main()

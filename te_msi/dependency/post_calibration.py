@@ -41,6 +41,7 @@ MEDICAL_HARD_SLOT_FLOOR: dict[str, float] = {
     "vital_sign": 0.70,
     "lab_result": 0.80,
     "medical_history": 0.65,
+    "negated_medical_history": 0.40,
     "medication": 0.60,
     "allergy": 0.65,
     "pregnancy": 0.75,

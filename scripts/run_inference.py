@@ -195,6 +195,8 @@ def serialize_inference_unit(
         "dependency": round(dependency, 4),
         "attention": round(float(attention), 4),
     }
+    if category == "negated_medical_history":
+        payload["negated"] = True
     if include_calibration_debug:
         payload["calibration"] = calibration_debug
     return payload

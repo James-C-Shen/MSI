@@ -31,6 +31,7 @@ MEDICAL_OPTIONAL_SLOTS = {
     "vital_sign": 0.75,
     "lab_result": 0.85,
     "medical_history": 0.75,
+    "negated_medical_history": 0.35,
     "family_history": 0.55,
     "medication": 0.70,
     "allergy": 0.70,

@@ -16,6 +16,7 @@ MEDICAL_CATEGORY_TO_SLOTS: dict[str, tuple[str, ...]] = {
     "vital_sign": ("vital_sign",),
     "lab_result": ("lab_result",),
     "medical_history": ("medical_history",),
+    "negated_medical_history": ("negated_medical_history",),
     "family_history": ("family_history",),
     "medication": ("medication",),
     "allergy": ("allergy",),
