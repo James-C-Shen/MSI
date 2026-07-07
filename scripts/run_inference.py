@@ -28,7 +28,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from te_msi.models.dependency_model import DependencyModel  # noqa: E402
 from te_msi.dependency.category_normalizer import normalize_iu_category  # noqa: E402
-from te_msi.dependency.medical_context_rewriter import rewrite_medical_category_by_context  # noqa: E402
+from te_msi.dependency.medical_context_rewriter import rewrite_medical_context_with_span  # noqa: E402
 from te_msi.dependency.post_calibration import apply_post_inference_calibration_with_debug  # noqa: E402
 from te_msi.parser.rule_parser import RuleInformationParser, clean_medical_unit_text  # noqa: E402
 from te_msi.privacy.privacy_risk import estimate_privacy_risk  # noqa: E402
@@ -92,6 +92,34 @@ def get_unit_span(iu) -> tuple[int, int] | None:
     return int(start), int(end)
 
 
+def set_unit_span(iu, span: tuple[int, int]) -> None:
+    """Set IU span for dict or object units."""
+    start, end = int(span[0]), int(span[1])
+    if isinstance(iu, dict):
+        iu["span"] = [start, end]
+        return
+    if hasattr(iu, "start"):
+        iu.start = start
+    if hasattr(iu, "end"):
+        iu.end = end
+
+
+def set_negation_flag(iu, negated: bool) -> None:
+    """Store an explicit negation flag when the IU container supports it."""
+    value = bool(negated)
+    if isinstance(iu, dict):
+        iu["negated"] = value
+        return
+    metadata = getattr(iu, "metadata", None)
+    if isinstance(metadata, dict):
+        metadata["negated"] = value
+    else:
+        try:
+            setattr(iu, "metadata", {"negated": value})
+        except Exception:
+            pass
+
+
 def set_privacy_risk(iu, risk: float) -> None:
     """Set privacy risk for dict or object units."""
     value = float(risk)
@@ -111,12 +139,19 @@ def normalize_information_units(
     for iu in units:
         category = normalize_iu_category(get_unit_category(iu), get_unit_text(iu), task_type=task_type, domain=domain)
         if domain == "medical" or task_type == "medical_diagnosis":
-            category = rewrite_medical_category_by_context(
+            rewrite_result = rewrite_medical_context_with_span(
                 category=category,
                 text=get_unit_text(iu),
                 prompt=prompt,
                 span=get_unit_span(iu),
             )
+            category = rewrite_result.category
+            if rewrite_result.raw_content:
+                set_unit_text(iu, rewrite_result.raw_content)
+            if rewrite_result.span:
+                set_unit_span(iu, rewrite_result.span)
+            if rewrite_result.negated:
+                set_negation_flag(iu, True)
         set_unit_category(iu, category)
         if domain == "medical" or task_type == "medical_diagnosis":
             set_unit_text(iu, clean_medical_unit_text(get_unit_text(iu), category))

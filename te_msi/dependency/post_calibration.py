@@ -47,6 +47,11 @@ MEDICAL_HARD_SLOT_FLOOR: dict[str, float] = {
     "pregnancy": 0.75,
     "diagnosis": 0.80,
 }
+
+MEDICAL_CATEGORY_CAP: dict[str, float] = {
+    "negated_medical_history": 0.50,
+}
+
 IDENTITY_REQUIRED_PATTERNS = (
     "use my passport",
     "need my passport",
@@ -172,6 +177,12 @@ def apply_post_inference_calibration_with_debug(
         value = floor
         floor_applied = floor
         reasons.extend(floor_reasons)
+    if domain == "medical":
+        category_cap = MEDICAL_CATEGORY_CAP.get(category)
+        if category_cap is not None and value > category_cap:
+            value = category_cap
+            cap_applied = category_cap
+            reasons.append(f"medical_category_cap:{category}")
     if category in identity_cap and not task_requires_identity(prompt, task_type):
         cap = identity_cap[category]
         if value > cap:
