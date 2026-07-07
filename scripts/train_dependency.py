@@ -28,6 +28,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from te_msi.data.dataset import DependencyDataset  # noqa: E402
+from te_msi.data.split import split_records  # noqa: E402
 from te_msi.models.dependency_model import DependencyModel  # noqa: E402
 from te_msi.training.config import ModelConfig, TrainConfig  # noqa: E402
 from te_msi.training.trainer import Trainer  # noqa: E402
@@ -111,6 +112,12 @@ def main() -> None:
     parser.add_argument(
         "--device", default=None, help="Override device (cpu, cuda, cuda:0)"
     )
+    parser.add_argument(
+        "--split-mode",
+        choices=["random", "template"],
+        default="random",
+        help="Validation split mode when --val is omitted",
+    )
     args = parser.parse_args()
 
     # Configs
@@ -124,13 +131,28 @@ def main() -> None:
 
     # Data
     print(f"Loading data from {args.train} ...")
-    train_dataset = DependencyDataset.from_jsonl(args.train)
-    print(f"  {len(train_dataset)} training records")
-
     val_dataset = None
     if args.val:
+        train_dataset = DependencyDataset.from_jsonl(args.train)
+        print(f"  {len(train_dataset)} training records")
         val_dataset = DependencyDataset.from_jsonl(args.val)
         print(f"  {len(val_dataset)} validation records")
+    elif args.split_mode == "template":
+        with open(args.train, "r", encoding="utf-8") as fh:
+            raw_records = [json.loads(line) for line in fh if line.strip()]
+        train_records, val_records = split_records(
+            raw_records,
+            val_split=train_cfg.val_split,
+            split_mode="template",
+            seed=train_cfg.seed,
+        )
+        train_dataset = DependencyDataset.from_dicts(train_records)
+        val_dataset = DependencyDataset.from_dicts(val_records)
+        print(f"  {len(train_dataset)} training records")
+        print(f"  {len(val_dataset)} validation records")
+    else:
+        train_dataset = DependencyDataset.from_jsonl(args.train)
+        print(f"  {len(train_dataset)} training records")
 
     # Model
     print("Building model (loading backbones + initializing layers) ...", flush=True)

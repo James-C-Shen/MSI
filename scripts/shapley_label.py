@@ -32,6 +32,7 @@ from te_msi.dependency.schema_shapley import (  # noqa: E402
     compute_schema_loo_labels,
     normalize_shapley_scores,
 )
+from te_msi.dependency.semantic_dedupe import semantic_dedupe_units  # noqa: E402
 from te_msi.dependency.travel_schema import detect_travel_task_schema  # noqa: E402
 from te_msi.parser.rule_parser import RuleInformationParser  # noqa: E402
 from te_msi.schemas import Task  # noqa: E402
@@ -362,10 +363,15 @@ def build_schema_dependency_record(
     judge_beta: float = 0.25,
     prior_gamma: float = 0.15,
     seed: int = 42,
+    enable_semantic_dedupe: bool = False,
+    enable_constraint_strength: bool = False,
 ) -> dict:
     """Build a dependency-label record from parsed IUs using schema labeling."""
     normalize_units(units)
     schema = detect_travel_task_schema(prompt, units)
+    if enable_semantic_dedupe:
+        units = semantic_dedupe_units(units, schema=schema, prompt=prompt)
+        schema = detect_travel_task_schema(prompt, units)
     schema_scores = _schema_scores_for_mode(
         units,
         schema,
@@ -404,6 +410,7 @@ def build_schema_dependency_record(
                 gamma=prior_gamma,
                 prompt=prompt,
                 all_units=units,
+                apply_constraint_strength=enable_constraint_strength,
             )
             final_label = explanation.final_label
         else:
@@ -504,6 +511,9 @@ def main():
     p.add_argument("--shapley-samples", type=int, default=64)
     p.add_argument("--shapley-normalize", choices=["none", "max", "sum"], default="max")
     p.add_argument("--disable-llm-judge", action="store_true")
+    p.add_argument("--enable-semantic-dedupe", action="store_true")
+    p.add_argument("--enable-constraint-strength", action="store_true")
+    p.add_argument("--debug-alignment", action="store_true")
     p.add_argument("--keep-old-fields", action="store_true")
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
@@ -580,6 +590,8 @@ def main():
             judge_beta=args.judge_beta,
             prior_gamma=args.prior_gamma,
             seed=args.seed + idx,
+            enable_semantic_dedupe=args.enable_semantic_dedupe,
+            enable_constraint_strength=args.enable_constraint_strength,
         )
 
         if args.normalize_labels:
@@ -590,6 +602,10 @@ def main():
             record["metadata"]["normalize_labels"] = False
         record["metadata"]["llm_judge_enabled"] = use_llm_judge
         record["metadata"]["keep_old_fields"] = args.keep_old_fields
+        record["metadata"]["semantic_dedupe_enabled"] = args.enable_semantic_dedupe
+        record["metadata"]["constraint_strength_enabled"] = args.enable_constraint_strength
+        if args.debug_alignment:
+            print(json.dumps(record["label_debug"], ensure_ascii=False, indent=2), file=sys.stderr)
         records.append(record)
 
         summary = ", ".join(

@@ -28,7 +28,67 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from te_msi.models.dependency_model import DependencyModel  # noqa: E402
 from te_msi.parser.rule_parser import RuleInformationParser  # noqa: E402
+from te_msi.privacy.privacy_risk import estimate_privacy_risk  # noqa: E402
 from te_msi.schemas import Task  # noqa: E402
+
+
+def set_dependency_score(iu, score: float) -> None:
+    """Synchronize dependency score fields on object or dict IUs."""
+    value = float(score)
+    if isinstance(iu, dict):
+        iu["dependency"] = value
+        iu["task_dependency"] = value
+        return
+    setattr(iu, "task_dependency", value)
+    try:
+        setattr(iu, "dependency", value)
+    except Exception:
+        pass
+
+
+def _get_unit_value(iu, attr: str, key: str | None = None, default=None):
+    if isinstance(iu, dict):
+        return iu.get(key or attr, default)
+    return getattr(iu, attr, default)
+
+
+def serialize_inference_unit(iu, attention: float) -> dict:
+    """Serialize an IU with complete inference output schema."""
+    if isinstance(iu, dict):
+        category = iu.get("semantic_category", iu.get("category", "unknown"))
+        raw_content = iu.get("raw_content", iu.get("text", ""))
+        span = iu.get("span")
+        current_risk = iu.get("privacy_risk", 0.0)
+    else:
+        category = getattr(iu, "semantic_category", getattr(iu, "category", "unknown"))
+        raw_content = getattr(iu, "raw_content", getattr(iu, "text", ""))
+        span = [iu.start, iu.end] if getattr(iu, "start", None) is not None and getattr(iu, "end", None) is not None else None
+        current_risk = getattr(iu, "privacy_risk", 0.0)
+
+    estimated_risk = estimate_privacy_risk(category, raw_content)
+    privacy_risk = max(float(current_risk or 0.0), estimated_risk)
+    dependency = float(_get_unit_value(iu, "dependency", default=_get_unit_value(iu, "task_dependency", default=0.0)))
+
+    if isinstance(iu, dict):
+        iu["privacy_risk"] = privacy_risk
+        iu["task_dependency"] = dependency
+        iu["dependency"] = dependency
+        uid = iu.get("id", iu.get("uid"))
+    else:
+        iu.privacy_risk = privacy_risk
+        iu.task_dependency = dependency
+        uid = getattr(iu, "uid", getattr(iu, "id", None))
+
+    return {
+        "id": uid,
+        "raw_content": raw_content,
+        "span": span,
+        "semantic_category": category,
+        "privacy_risk": round(privacy_risk, 4),
+        "task_dependency": round(dependency, 4),
+        "dependency": round(dependency, 4),
+        "attention": round(float(attention), 4),
+    }
 
 
 def main() -> None:
@@ -124,9 +184,9 @@ def main() -> None:
     attn_list = attn_weights.tolist()
     attn_sum = sum(attn_list) or 1.0
     for iu, score, attn in zip(information_units, scores.tolist(), attn_list):
-        entry = iu.to_dict()
-        entry["dependency"] = round(score, 4)
-        entry["attention"] = round(attn / attn_sum, 4)  # normalized cross-attention weight
+        pred_dependency = float(score)
+        set_dependency_score(iu, pred_dependency)
+        entry = serialize_inference_unit(iu, attention=attn / attn_sum)
         output["information_units"].append(entry)
 
     print(json.dumps(output, ensure_ascii=False, indent=2))

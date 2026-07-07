@@ -13,6 +13,13 @@ from torch.utils.data import DataLoader, random_split
 from contextlib import contextmanager
 
 from te_msi.data.dataset import DependencyDataset, collate_fn, collate_fn_with_dropout
+from te_msi.evaluation.dependency_metrics import (
+    hard_slot_recall,
+    identity_suppression_accuracy,
+    ndcg_at_k,
+    spearman_corr,
+    topk_recall,
+)
 from te_msi.models.dependency_model import DependencyModel
 from te_msi.training.config import TrainConfig
 from te_msi.training.metrics import compute_metrics
@@ -51,6 +58,11 @@ class Trainer:
             "val_loss": [],
             "val_mse": [],
             "val_mae": [],
+            "val_spearman": [],
+            "val_ndcg@5": [],
+            "val_topk_recall@5": [],
+            "val_identity_suppression": [],
+            "val_hard_slot_recall": [],
         }
 
     # ------------------------------------------------------------------
@@ -116,12 +128,25 @@ class Trainer:
             self.history["val_loss"].append(val_loss)
             self.history["val_mse"].append(val_metrics["mse"])
             self.history["val_mae"].append(val_metrics["mae"])
+            for key in (
+                "spearman",
+                "ndcg@5",
+                "topk_recall@5",
+                "identity_suppression",
+                "hard_slot_recall",
+            ):
+                self.history[f"val_{key}"].append(val_metrics.get(key, 0.0))
 
             print(
                 f"Epoch {epoch:3d}/{cfg.epochs} | "
                 f"train_loss={train_loss:.4f} | "
                 f"val_loss={val_loss:.4f} | "
-                f"val_mae={val_metrics['mae']:.4f}"
+                f"val_mae={val_metrics['mae']:.4f} | "
+                f"val_spearman={val_metrics.get('spearman', 0.0):.4f} | "
+                f"val_ndcg@5={val_metrics.get('ndcg@5', 0.0):.4f} | "
+                f"val_topk_recall@5={val_metrics.get('topk_recall@5', 0.0):.4f} | "
+                f"val_identity_suppression={val_metrics.get('identity_suppression', 0.0):.4f} | "
+                f"val_hard_slot_recall={val_metrics.get('hard_slot_recall', 0.0):.4f}"
                 + (f" | pearson_r={val_metrics.get('pearson_r', 0):.4f}"
                    if "pearson_r" in val_metrics else "")
             )
@@ -159,6 +184,13 @@ class Trainer:
         all_scores: list[torch.Tensor] = []
         all_labels: list[torch.Tensor] = []
         all_masks: list[torch.Tensor] = []
+        ranking_metric_values: dict[str, list[float]] = {
+            "spearman": [],
+            "ndcg@5": [],
+            "topk_recall@5": [],
+            "identity_suppression": [],
+            "hard_slot_recall": [],
+        }
 
         for batch in loader:
             # Pass labels=None to skip internal loss computation in forward_batch
@@ -182,10 +214,26 @@ class Trainer:
             all_labels.append(gt.cpu())
             all_masks.append(mask.cpu())
 
+            for idx, units in enumerate(batch["ius_batch"]):
+                n = len(units)
+                true_vals = gt[idx, :n].detach().cpu().tolist()
+                pred_vals = scores[idx, :n].detach().cpu().tolist()
+                ranking_metric_values["spearman"].append(spearman_corr(true_vals, pred_vals))
+                ranking_metric_values["ndcg@5"].append(ndcg_at_k(true_vals, pred_vals, k=5))
+                ranking_metric_values["topk_recall@5"].append(topk_recall(true_vals, pred_vals, k=5, threshold=0.7))
+                identity = identity_suppression_accuracy(units, pred_vals, threshold=0.1)
+                hard = hard_slot_recall(units, pred_vals, threshold=0.6)
+                if identity > 0:
+                    ranking_metric_values["identity_suppression"].append(identity)
+                if hard > 0:
+                    ranking_metric_values["hard_slot_recall"].append(hard)
+
         if count == 0:
             return {"mse": float("inf"), "mae": float("inf")}
 
         metrics = {"mse": total_mse / count, "mae": total_mae / count}
+        for key, values in ranking_metric_values.items():
+            metrics[key] = sum(values) / len(values) if values else 0.0
 
         # Advanced metrics on concatenated valid positions
         try:

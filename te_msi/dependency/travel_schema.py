@@ -40,6 +40,8 @@ MIXED_OPTIONAL_SLOTS: dict[str, float] = {
     "restaurant_request": 0.55,
     "transport_need": 0.60,
     "taxi_destination": 0.55,
+    "day_trip_destination": 0.45,
+    "address_city": 0.05,
     "departure_time": 0.70,
     "avoidance_constraint": 0.60,
     "special_request": 0.55,
@@ -133,4 +135,3 @@ def detect_travel_task_schema(prompt: str, information_units: list) -> TravelTas
         privacy_slots=dict(PRIVACY_SLOTS),
         combo_rules=dict(COMBO_RULES),
     )
-
