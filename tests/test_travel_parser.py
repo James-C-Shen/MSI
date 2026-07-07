@@ -56,12 +56,11 @@ class TravelParserTests(unittest.TestCase):
         self.assertTrue(has_unit(units, "companions", "my sister and her baby"))
         self.assertTrue(has_unit(units, "stars", "4-star"))
         self.assertTrue(has_unit(units, "feature", "free WiFi"))
-        self.assertTrue(has_unit(units, "budget", "2500"))
+        self.assertTrue(has_unit(units, "budget", "Budget is roughly 2500"))
 
         self.assertTrue(not_has_unit(units, "city", "Manchester"))
         self.assertTrue(not_has_unit(units, "city", "Belfast"))
         self.assertTrue(not_has_unit_exact(units, "trip_duration", "7"))
-        self.assertTrue(not_has_unit(units, "budget", "Budget"))
         self.assertTrue(not_has_unit(units, "price", "free"))
 
     def test_emily_chen(self):

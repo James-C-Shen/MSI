@@ -27,9 +27,55 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from te_msi.models.dependency_model import DependencyModel  # noqa: E402
+from te_msi.dependency.category_normalizer import normalize_iu_category  # noqa: E402
+from te_msi.dependency.post_calibration import apply_post_inference_calibration  # noqa: E402
 from te_msi.parser.rule_parser import RuleInformationParser  # noqa: E402
 from te_msi.privacy.privacy_risk import estimate_privacy_risk  # noqa: E402
 from te_msi.schemas import Task  # noqa: E402
+
+
+def get_unit_text(iu) -> str:
+    """Return IU raw text for dict or object units."""
+    if isinstance(iu, dict):
+        return str(iu.get("raw_content", iu.get("text", "")))
+    return str(getattr(iu, "raw_content", getattr(iu, "text", "")))
+
+
+def get_unit_category(iu) -> str:
+    """Return IU category for dict or object units."""
+    if isinstance(iu, dict):
+        return str(iu.get("semantic_category", iu.get("category", "unknown")))
+    return str(getattr(iu, "semantic_category", getattr(iu, "category", "unknown")))
+
+
+def set_unit_category(iu, category: str) -> None:
+    """Set IU category for dict or object units."""
+    if isinstance(iu, dict):
+        if "semantic_category" in iu:
+            iu["semantic_category"] = category
+        iu["category"] = category
+        return
+    if hasattr(iu, "category"):
+        iu.category = category
+    elif hasattr(iu, "semantic_category"):
+        iu.semantic_category = category
+
+
+def set_privacy_risk(iu, risk: float) -> None:
+    """Set privacy risk for dict or object units."""
+    value = float(risk)
+    if isinstance(iu, dict):
+        iu["privacy_risk"] = value
+        return
+    setattr(iu, "privacy_risk", value)
+
+
+def normalize_information_units(units: list) -> list:
+    """Normalize IU categories before dependency inference."""
+    for iu in units:
+        category = normalize_iu_category(get_unit_category(iu), get_unit_text(iu))
+        set_unit_category(iu, category)
+    return units
 
 
 def set_dependency_score(iu, score: float) -> None:
@@ -52,22 +98,28 @@ def _get_unit_value(iu, attr: str, key: str | None = None, default=None):
     return getattr(iu, attr, default)
 
 
-def serialize_inference_unit(iu, attention: float) -> dict:
+def serialize_inference_unit(
+    iu,
+    attention: float,
+    prompt: str = "",
+    task_type: str | None = None,
+) -> dict:
     """Serialize an IU with complete inference output schema."""
     if isinstance(iu, dict):
-        category = iu.get("semantic_category", iu.get("category", "unknown"))
-        raw_content = iu.get("raw_content", iu.get("text", ""))
+        category = normalize_iu_category(iu.get("semantic_category", iu.get("category", "unknown")), get_unit_text(iu))
+        raw_content = get_unit_text(iu)
         span = iu.get("span")
         current_risk = iu.get("privacy_risk", 0.0)
     else:
-        category = getattr(iu, "semantic_category", getattr(iu, "category", "unknown"))
-        raw_content = getattr(iu, "raw_content", getattr(iu, "text", ""))
+        category = normalize_iu_category(get_unit_category(iu), get_unit_text(iu))
+        raw_content = get_unit_text(iu)
         span = [iu.start, iu.end] if getattr(iu, "start", None) is not None and getattr(iu, "end", None) is not None else None
         current_risk = getattr(iu, "privacy_risk", 0.0)
 
     estimated_risk = estimate_privacy_risk(category, raw_content)
     privacy_risk = max(float(current_risk or 0.0), estimated_risk)
     dependency = float(_get_unit_value(iu, "dependency", default=_get_unit_value(iu, "task_dependency", default=0.0)))
+    dependency = apply_post_inference_calibration(category, dependency, prompt=prompt, task_type=task_type)
 
     if isinstance(iu, dict):
         iu["privacy_risk"] = privacy_risk
@@ -76,7 +128,8 @@ def serialize_inference_unit(iu, attention: float) -> dict:
         uid = iu.get("id", iu.get("uid"))
     else:
         iu.privacy_risk = privacy_risk
-        iu.task_dependency = dependency
+        set_unit_category(iu, category)
+        set_dependency_score(iu, dependency)
         uid = getattr(iu, "uid", getattr(iu, "id", None))
 
     return {
@@ -153,6 +206,10 @@ def main() -> None:
         iu_parser_obj = RuleInformationParser()
 
     information_units = iu_parser_obj.parse(args.prompt, task)
+    normalize_information_units(information_units)
+    for iu in information_units:
+        risk = estimate_privacy_risk(get_unit_category(iu), get_unit_text(iu))
+        set_privacy_risk(iu, risk)
     print(f"Parsed {len(information_units)} Information Units", file=sys.stderr)
 
     # Model
@@ -186,7 +243,12 @@ def main() -> None:
     for iu, score, attn in zip(information_units, scores.tolist(), attn_list):
         pred_dependency = float(score)
         set_dependency_score(iu, pred_dependency)
-        entry = serialize_inference_unit(iu, attention=attn / attn_sum)
+        entry = serialize_inference_unit(
+            iu,
+            attention=attn / attn_sum,
+            prompt=args.prompt,
+            task_type=args.task_type,
+        )
         output["information_units"].append(entry)
 
     print(json.dumps(output, ensure_ascii=False, indent=2))

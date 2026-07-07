@@ -256,11 +256,11 @@ class RuleInformationParser:
         # Departure time (with context, never bare numbers)
         ("departure_time", re.compile(r"\b(?:leaving|depart(?:ing|ure)?)\s+(?:after|before|around|at)\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)\b", re.IGNORECASE)),
         ("departure_time", re.compile(r"(?:after|before|at|around)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm))\b", re.IGNORECASE)),
-        # Budget: monetary amounts (with or without £ sign)
-        ("budget", re.compile(r"\b(?:Budget|budget)\s*(?:is\s*)?(?:roughly|around|about)?\s*(?:[£\$€])?\s*(\d+(?:,\d{3})?(?:\.\d+)?)\b")),
-        ("budget", re.compile(r"\b(?:My budget is|my budget is)\s*(?:roughly|around|about)?\s*(?:[£\$€])?\s*(\d+(?:,\d{3})?(?:\.\d+)?)\b")),
-        ("budget", re.compile(r"\b(?:within|under|up to)\s*(?:[£\$€])?\s*(\d+(?:,\d{3})?(?:\.\d+)?)\b")),
-        ("budget", re.compile(r"\b(?:[£\$€])\s*(\d+(?:,\d{3})?(?:\.\d+)?)\b")),
+        # Budget: preserve the full short phrase, not only the number.
+        ("budget", re.compile(r"\b(?:My\s+budget|my\s+budget|Full\s+budget|full\s+budget|Budget|budget)\s*(?:is|:)?\s*(?:roughly|around|about|approximately)?\s*(?:[£\$€])?\s*\d+(?:,\d{3})?(?:\.\d+)?\b")),
+        ("budget", re.compile(r"\b(?:We\s+can\s+only\s+spend|we\s+can\s+only\s+spend|We\s+can\s+spend|we\s+can\s+spend|can\s+only\s+spend)\s*(?:up\s+to)?\s*(?:[£\$€])?\s*\d+(?:,\d{3})?(?:\.\d+)?\b")),
+        ("budget", re.compile(r"\b(?:within|under|up\s+to|around|about)\s*(?:[£\$€])?\s*\d+(?:,\d{3})?(?:\.\d+)?\b")),
+        ("budget", re.compile(r"\b(?:[£\$€])\s*\d+(?:,\d{3})?(?:\.\d+)?\b")),
         # Budget level (cheap/moderate/expensive — not a monetary budget)
         ("budget_level", re.compile(r"\b(mid-range|midrange|cheap|moderate|expensive|luxury|affordable)\b", re.IGNORECASE)),
         # Hotel location constraint
@@ -342,6 +342,9 @@ class RuleInformationParser:
                     origin, dest = m.group(1).strip(), m.group(2).strip()
                     matches.append((m.start(1), m.end(1), "route_origin", origin))
                     matches.append((m.start(2), m.end(2), "route_destination", dest))
+                elif cat == "budget":
+                    text = m.group(0).strip().rstrip(".")
+                    matches.append((m.start(), m.start() + len(text), cat, text))
                 else:
                     try:
                         text = m.group(1).strip()
