@@ -296,6 +296,142 @@ def resolve_domain_routing(
     return domain_result, config
 
 
+def run_inference_core(
+    prompt: str,
+    task_type: str | None = None,
+    instruction: str = "Answer the question based on the provided information.",
+    task_id: str = "inf-001",
+    checkpoint: str | None = None,
+    checkpoint_dir: str = "checkpoints",
+    domain: str = "auto",
+    allow_fallback: bool = False,
+    debug_domain: bool = False,
+    debug_calibration: bool = False,
+    mixed_policy: str = "primary-only",
+    backbone_path: str = "sentence-transformers/all-MiniLM-L6-v2",
+    parser_type: str = "rule",
+    device: str = "auto",
+    no_cuda_fallback: bool = False,
+) -> dict:
+    """Reusable core: parse prompt → run dependency inference → return structured dict.
+
+    This function contains the core logic extracted from ``main()`` so that the
+    TE-MSI pipeline can reuse the existing parser + dependency model without
+    duplicating code.  The CLI ``main()`` calls this function and prints JSON.
+
+    Returns:
+        dict with keys ``task``, ``prompt``, ``information_units``.
+    """
+    # Device
+    device_str = device
+    if device_str == "auto":
+        if torch.cuda.is_available():
+            device_str = "cuda"
+        else:
+            device_str = "cpu"
+    elif device_str.startswith("cuda") and not torch.cuda.is_available():
+        if no_cuda_fallback:
+            raise RuntimeError("CUDA requested but not available")
+        device_str = "cpu"
+
+    # Task / domain routing
+    domain_result, domain_config = resolve_domain_routing(
+        prompt=prompt,
+        task_type=task_type,
+        requested_domain=domain,
+        checkpoint_dir=checkpoint_dir,
+        checkpoint_override=checkpoint,
+        allow_fallback=allow_fallback,
+        mixed_policy=mixed_policy,
+    )
+    effective_task_type = task_type or domain_result.task_type
+    effective_domain = domain_config.domain
+    if debug_domain:
+        import json as _json
+
+        print(
+            _json.dumps(
+                {
+                    "domain_detection": domain_result.__dict__,
+                    "effective_domain": effective_domain,
+                    "checkpoint": domain_config.checkpoint_path,
+                    "legacy_checkpoint_override": bool(checkpoint),
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            file=sys.stderr,
+        )
+
+    task = Task(
+        task_id=task_id,
+        task_type=effective_task_type,
+        instruction=instruction,
+        domain=effective_domain,
+        metadata={
+            "domain": effective_domain,
+            "checkpoint": domain_config.checkpoint_path,
+            "domain_detection": {
+                "domain": domain_result.domain,
+                "task_type": domain_result.task_type,
+                "confidence": domain_result.confidence,
+                "matched_keywords": domain_result.matched_keywords,
+            },
+        },
+    )
+
+    # Parse
+    if parser_type == "rule":
+        iu_parser_obj = RuleInformationParser()
+    else:
+        iu_parser_obj = RuleInformationParser()
+
+    information_units = iu_parser_obj.parse(prompt, task)
+    normalize_information_units(
+        information_units,
+        task_type=task.task_type,
+        domain=effective_domain,
+        prompt=prompt,
+    )
+    for iu in information_units:
+        risk = estimate_privacy_risk(
+            get_unit_category(iu),
+            get_unit_text(iu),
+            task_type=task.task_type,
+            domain=effective_domain,
+        )
+        set_privacy_risk(iu, risk)
+
+    # Predict (with attention weights for interpretability)
+    model_manager = DependencyModelManager(backbone_path, device=device_str)
+    scores, attn_weights = model_manager.predict(
+        domain_config, task, information_units
+    )
+
+    # Build output
+    output: dict = {
+        "task": task.to_dict(),
+        "prompt": prompt,
+        "information_units": [],
+    }
+    attn_list = attn_weights.tolist()
+    attn_sum = sum(attn_list) or 1.0
+    for iu, score, attn in zip(information_units, scores.tolist(), attn_list):
+        pred_dependency = float(score)
+        set_dependency_score(iu, pred_dependency)
+        entry = serialize_inference_unit(
+            iu,
+            attention=attn / attn_sum,
+            prompt=prompt,
+            task_type=task.task_type,
+            domain=effective_domain,
+            include_calibration_debug=debug_calibration,
+        )
+        output["information_units"].append(entry)
+
+    return output
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Run TE-MSI dependency inference on a prompt"
@@ -333,101 +469,25 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    # Device
-    device_str = args.device
-    if device_str == "auto":
-        if torch.cuda.is_available():
-            device_str = "cuda"
-        else:
-            device_str = "cpu"
-    elif device_str.startswith("cuda") and not torch.cuda.is_available():
-        if args.no_cuda_fallback:
-            raise RuntimeError("CUDA requested but not available")
-        print("[WARN] CUDA not available, falling back to CPU")
-        device_str = "cpu"
-
-    # Task
-    domain_result, domain_config = resolve_domain_routing(
+    print(f"Running inference...", file=sys.stderr)
+    output = run_inference_core(
         prompt=args.prompt,
         task_type=args.task_type,
-        requested_domain=args.domain,
-        checkpoint_dir=args.checkpoint_dir,
-        checkpoint_override=args.checkpoint,
-        allow_fallback=args.allow_fallback,
-        mixed_policy=args.mixed_policy,
-    )
-    effective_task_type = args.task_type or domain_result.task_type
-    effective_domain = domain_config.domain
-    if args.debug_domain:
-        print(
-            json.dumps(
-                {
-                    "domain_detection": domain_result.__dict__,
-                    "effective_domain": effective_domain,
-                    "checkpoint": domain_config.checkpoint_path,
-                    "legacy_checkpoint_override": bool(args.checkpoint),
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            file=sys.stderr,
-        )
-
-    task = Task(
-        task_id=args.task_id,
-        task_type=effective_task_type,
         instruction=args.instruction,
-        domain=effective_domain,
-        metadata={
-            "domain": effective_domain,
-            "checkpoint": domain_config.checkpoint_path,
-            "domain_detection": {
-                "domain": domain_result.domain,
-                "task_type": domain_result.task_type,
-                "confidence": domain_result.confidence,
-                "matched_keywords": domain_result.matched_keywords,
-            },
-        },
+        task_id=args.task_id,
+        checkpoint=args.checkpoint,
+        checkpoint_dir=args.checkpoint_dir,
+        domain=args.domain,
+        allow_fallback=args.allow_fallback,
+        debug_domain=args.debug_domain,
+        debug_calibration=args.debug_calibration,
+        mixed_policy=args.mixed_policy,
+        backbone_path=args.backbone_path,
+        parser_type=args.parser,
+        device=args.device,
+        no_cuda_fallback=args.no_cuda_fallback,
     )
-
-    # Parse
-    if args.parser == "rule":
-        iu_parser_obj = RuleInformationParser()
-    else:
-        iu_parser_obj = RuleInformationParser()
-
-    information_units = iu_parser_obj.parse(args.prompt, task)
-    normalize_information_units(information_units, task_type=task.task_type, domain=effective_domain, prompt=args.prompt)
-    for iu in information_units:
-        risk = estimate_privacy_risk(get_unit_category(iu), get_unit_text(iu), task_type=task.task_type, domain=effective_domain)
-        set_privacy_risk(iu, risk)
-    print(f"Parsed {len(information_units)} Information Units", file=sys.stderr)
-
-    # Predict (with attention weights for interpretability)
-    model_manager = DependencyModelManager(args.backbone_path, device=device_str)
-    scores, attn_weights = model_manager.predict(domain_config, task, information_units)
-
-    # Build output
-    output = {
-        "task": task.to_dict(),
-        "prompt": args.prompt,
-        "information_units": [],
-    }
-    # Normalize attention weights for display
-    attn_list = attn_weights.tolist()
-    attn_sum = sum(attn_list) or 1.0
-    for iu, score, attn in zip(information_units, scores.tolist(), attn_list):
-        pred_dependency = float(score)
-        set_dependency_score(iu, pred_dependency)
-        entry = serialize_inference_unit(
-            iu,
-            attention=attn / attn_sum,
-            prompt=args.prompt,
-            task_type=task.task_type,
-            domain=effective_domain,
-            include_calibration_debug=args.debug_calibration,
-        )
-        output["information_units"].append(entry)
+    print(f"Parsed {len(output['information_units'])} Information Units", file=sys.stderr)
 
     print(json.dumps(output, ensure_ascii=False, indent=2))
 
