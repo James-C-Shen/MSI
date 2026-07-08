@@ -1,7 +1,4 @@
-"""Deterministic transform rules for Abstract and Obfuscate actions.
-
-All transforms are rule-based (no LLM calls) and guaranteed to return strings.
-"""
+"""Deterministic information-unit transforms for allocation candidates."""
 
 from __future__ import annotations
 
@@ -9,16 +6,21 @@ import re
 from typing import Any
 
 
+def _category(unit: dict[str, Any]) -> str:
+    return str(unit.get("semantic_category", unit.get("category", "unknown")))
+
+
+def _raw(unit: dict[str, Any]) -> str:
+    return str(unit.get("raw_content", unit.get("text", "")))
+
+
 def abstract_information_unit(unit: dict[str, Any]) -> str:
-    """Produce a semantic abstraction of an information unit's content.
-
-    Rules are category-specific; defaults to a generic placeholder.
-    """
-    category = str(unit.get("semantic_category", "unknown"))
-    raw_content = str(unit.get("raw_content", ""))
-
-    rules: dict[str, str] = {
+    """Return a deterministic semantic abstraction for an information unit."""
+    category = _category(unit)
+    raw = _raw(unit)
+    mapping = {
         "person_name": "a person",
+        "name": "a person",
         "phone": "a phone number",
         "id_doc": "an identity document",
         "address": "an address",
@@ -27,77 +29,45 @@ def abstract_information_unit(unit: dict[str, Any]) -> str:
         "lab_result": "a laboratory result",
         "vital_sign": "a vital sign",
         "medical_history": "a medical history item",
-        "negated_medical_history": _abstract_negated_history(raw_content),
-        "task_goal": raw_content,
-        "symptom": f"a symptom: {raw_content}",
     }
-
-    if category in rules:
-        return rules[category]
-
-    return f"a {category} information unit"
+    if category == "symptom":
+        return f"a symptom: {raw}" if raw else "a symptom"
+    if category == "negated_medical_history":
+        return raw or "no history of a medical condition"
+    if category == "task_goal":
+        return raw
+    return mapping.get(category, f"a {category} information unit")
 
 
 def obfuscate_information_unit(unit: dict[str, Any]) -> str:
-    """Produce an obfuscated (reduced-precision) version of an information unit.
-
-    Rules are category-specific; defaults to a bracketed placeholder.
-    """
-    category = str(unit.get("semantic_category", "unknown"))
-    raw_content = str(unit.get("raw_content", ""))
-
-    rules: dict[str, str | None] = {
-        "person_name": "a masked person name",
-        "phone": "a masked phone number",
-        "id_doc": "a masked identity document",
-        "address": "a coarse location",
-        "task_goal": raw_content,
-        "symptom": raw_content,
-    }
-
-    if category in rules:
-        result = rules[category]
-        if result is not None:
-            return result
-
-    # Age → age bucket
+    """Return a deterministic low-precision representation for an information unit."""
+    category = _category(unit)
+    raw = _raw(unit)
     if category == "age":
-        return _obfuscate_age(raw_content)
-
-    # lab_result
-    if category == "lab_result":
-        return "a laboratory result with value hidden"
-
-    # vital_sign
-    if category == "vital_sign":
-        return "a vital sign with value hidden"
-
-    return f"[obfuscated {category}]"
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
-
-def _abstract_negated_history(raw_content: str) -> str:
-    """Abstract negated medical history: keep the negation semantics."""
-    text = raw_content.strip()
-    if text and not text.startswith("no "):
-        return f"no history of {text}"
-    return text if text else "no history of a condition"
-
-
-def _obfuscate_age(raw_content: str) -> str:
-    """Map numeric age to a coarse age bucket."""
-    ages = re.findall(r"\b(\d{1,3})\b", str(raw_content))
-    if ages:
-        age_val = int(ages[0])
-        if age_val < 13:
+        match = re.search(r"\b(\d{1,3})\b", raw)
+        if not match:
+            return "an age range"
+        age = int(match.group(1))
+        if age < 13:
             return "child"
-        if age_val <= 17:
+        if age < 18:
             return "adolescent"
-        if age_val <= 64:
+        if age < 65:
             return "adult"
         return "older adult"
-    return "an age range"
+    mapping = {
+        "lab_result": "a laboratory result with value hidden",
+        "vital_sign": "a vital sign with value hidden",
+        "phone": "a masked phone number",
+        "id_doc": "a masked identity document",
+        "person_name": "a masked person name",
+        "name": "a masked person name",
+        "address": "a coarse location",
+    }
+    if category == "symptom":
+        return raw
+    if category == "task_goal":
+        return raw
+    if category == "negated_medical_history":
+        return raw or "no history of a medical condition"
+    return mapping.get(category, f"[obfuscated {category}]")

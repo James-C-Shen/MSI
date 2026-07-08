@@ -1,52 +1,18 @@
-"""TE-MSI end-to-end pipeline.
-
-Orchestrates:
-1. Parse prompt using existing inference pipeline
-2. Generate action candidates
-3. Bootstrap action search
-4. Build cloud observation
-5. Construct minimal cloud request
-6. Run cloud model inference (Llama 3 8B)
-7. Run local refinement (Qwen 2.5 7B)
-"""
+"""First-version TE-MSI end-cloud cooperative inference pipeline."""
 
 from __future__ import annotations
 
-import logging
-import sys
-from pathlib import Path
 from typing import Any
 
-# Ensure project root is importable
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
-if str(_PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(_PROJECT_ROOT))
-
-from scripts.run_inference import run_inference_core  # noqa: E402
-
-from te_msi.allocation.actions import InformationAction  # noqa: E402
-from te_msi.allocation.candidate_generator import ActionCandidateGenerator  # noqa: E402
-from te_msi.allocation.cloud_observation import CloudObservationBuilder  # noqa: E402
-from te_msi.allocation.exposure_estimator import PlaceholderExposureEstimator  # noqa: E402
-from te_msi.allocation.schemas import (  # noqa: E402
-    AllocationPolicy,
-    CloudObservation,
-    TEMSIPipelineResult,
-)
-from te_msi.allocation.searcher import BootstrapConstrainedActionSearcher  # noqa: E402
-from te_msi.allocation.utility_estimator import PlaceholderUtilityEstimator  # noqa: E402
-from te_msi.pipeline.model_client import HFChatModelClient  # noqa: E402
-from te_msi.pipeline.result_fusion import (  # noqa: E402
-    build_local_refinement_prompt,
-    fuse_with_local_model,
-)
-
-logger = logging.getLogger(__name__)
-
-
-# ---------------------------------------------------------------------------
-# Reusable parse helper – delegates to the existing run_inference pipeline
-# ---------------------------------------------------------------------------
+from scripts.run_inference import run_dependency_inference
+from te_msi.allocation.candidate_generator import ActionCandidateGenerator
+from te_msi.allocation.cloud_observation import CloudObservationBuilder
+from te_msi.allocation.exposure_estimator import PlaceholderExposureEstimator
+from te_msi.allocation.schemas import ActionCandidate, CloudObservation, TEMSIPipelineResult
+from te_msi.allocation.searcher import BootstrapConstrainedActionSearcher
+from te_msi.allocation.utility_estimator import PlaceholderUtilityEstimator
+from te_msi.pipeline.model_client import HFChatModelClient
+from te_msi.pipeline.result_fusion import fuse_with_local_model
 
 
 def parse_prompt_with_existing_pipeline(
@@ -60,12 +26,8 @@ def parse_prompt_with_existing_pipeline(
     debug_domain: bool = False,
     debug_calibration: bool = False,
 ) -> dict[str, Any]:
-    """Run the existing inference parse+dependency pipeline and return structured output.
-
-    Returns:
-        dict with keys ``task``, ``prompt``, ``information_units``.
-    """
-    return run_inference_core(
+    """Reuse the existing run_inference parser, router, dependency, and calibration flow."""
+    return run_dependency_inference(
         prompt=prompt,
         task_type=task_type,
         instruction=instruction,
@@ -78,69 +40,49 @@ def parse_prompt_with_existing_pipeline(
     )
 
 
-# ---------------------------------------------------------------------------
-# Minimal cloud request builder
-# ---------------------------------------------------------------------------
+def summarize_action_candidates(candidates: dict[str, list[ActionCandidate]]) -> dict[str, Any]:
+    return {
+        unit_id: {
+            "num_candidates": len(unit_candidates),
+            "actions": [candidate.action.value for candidate in unit_candidates],
+        }
+        for unit_id, unit_candidates in candidates.items()
+    }
 
 
 def build_minimal_cloud_request(
     cloud_observation: CloudObservation,
     original_instruction: str,
 ) -> str:
-    """Build the prompt for the cloud model using only visible information units.
-
-    No local/hidden content is included. If no units are visible, a minimal
-    prompt is still constructed.
-    """
     task = cloud_observation.task
-    task_type = task.get("task_type", task.get("type", "unknown"))
-    visible_units = cloud_observation.visible_information_units
-
-    # Instruction line
     lines = [
         "You are a cloud LLM helping with the following task.",
         "",
-        f"Task type: {task_type}",
-        f"Instruction: {original_instruction}",
+        "Task type:",
+        str(task.get("task_type", "")),
         "",
+        "Instruction:",
+        original_instruction or str(task.get("instruction", "")),
+        "",
+        "You can only use the following visible information units. Some information may be abstracted or obfuscated for privacy.",
+        "",
+        "Visible information:",
     ]
-
-    # Visible information units
-    if visible_units:
-        lines.append(
-            "You can only use the following visible information units. "
-            "Some information may be abstracted or obfuscated for privacy."
-        )
-        lines.append("")
-        lines.append("Visible information:")
-        for i, vu in enumerate(visible_units, 1):
-            category = vu.get("semantic_category", "unknown")
-            content = vu.get("content", "")
-            lines.append(f"{i}. [{category}] {content}")
+    if cloud_observation.visible_information_units:
+        for index, unit in enumerate(cloud_observation.visible_information_units, start=1):
+            lines.append(f"{index}. [{unit.get('semantic_category')}] {unit.get('content')}")
     else:
-        lines.append(
-            "No visible information units are available. "
-            "Please complete the task based on your general knowledge."
-        )
-
-    lines.append("")
-    lines.append(
-        "Please complete the task using only the visible information above. "
-        "If critical information is missing, state the uncertainty and "
-        "provide the best possible answer."
+        lines.append("No information units are visible to the cloud.")
+    lines.extend(
+        [
+            "",
+            "Please complete the task using only the visible information above. If critical information is missing, state the uncertainty and provide the best possible answer.",
+        ]
     )
-
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------------------
-# Main pipeline class
-# ---------------------------------------------------------------------------
-
-
 class TEMSIPipeline:
-    """End-to-end TE-MSI inference pipeline."""
-
     def __init__(
         self,
         checkpoint_dir: str,
@@ -167,10 +109,6 @@ class TEMSIPipeline:
         self.dry_run = dry_run
         self.skip_local_refine = skip_local_refine
 
-    # ------------------------------------------------------------------
-    # Run
-    # ------------------------------------------------------------------
-
     def run(
         self,
         prompt: str,
@@ -178,8 +116,6 @@ class TEMSIPipeline:
         instruction: str,
         domain: str = "auto",
     ) -> TEMSIPipelineResult:
-        """Execute the full TE-MSI pipeline."""
-        # 1. Parse using existing pipeline
         parsed = parse_prompt_with_existing_pipeline(
             prompt=prompt,
             task_type=task_type,
@@ -193,11 +129,10 @@ class TEMSIPipeline:
         )
         task = parsed["task"]
         units = parsed["information_units"]
+        utility_threshold = float(task.get("utility_threshold", self.utility_threshold) or self.utility_threshold)
 
-        # 2. Generate action candidates
-        candidates = ActionCandidateGenerator().generate(units, task)
-
-        # 3-4. Bootstrap search
+        candidate_generator = ActionCandidateGenerator()
+        candidates = candidate_generator.generate(units, task)
         searcher = BootstrapConstrainedActionSearcher()
         exposure_estimator = PlaceholderExposureEstimator()
         utility_estimator = PlaceholderUtilityEstimator()
@@ -207,51 +142,35 @@ class TEMSIPipeline:
             candidates=candidates,
             exposure_estimator=exposure_estimator,
             utility_estimator=utility_estimator,
-            utility_threshold=self.utility_threshold,
+            utility_threshold=utility_threshold,
         )
+        cloud_observation = CloudObservationBuilder().build(task, policy.allocated_units)
+        minimal_cloud_request = build_minimal_cloud_request(cloud_observation, instruction)
 
-        # 5. Cloud observation
-        cloud_obs = CloudObservationBuilder().build(
-            task=task, allocated_units=policy.allocated_units
-        )
-
-        # 6. Minimal cloud request
-        minimal_cloud_request = build_minimal_cloud_request(
-            cloud_observation=cloud_obs,
-            original_instruction=instruction,
-        )
-
-        # 7. Cloud inference
         if self.dry_run:
             cloud_response = "[DRY_RUN] Cloud inference skipped."
             final_response = "[DRY_RUN] Local refinement skipped."
         else:
-            # --- Cloud model ---
-            logger.info("Loading cloud model: %s", self.cloud_model_path)
-            cloud_model = HFChatModelClient(
-                model_path=self.cloud_model_path,
+            cloud_client = HFChatModelClient(
+                self.cloud_model_path,
                 device=self.device,
                 torch_dtype=self.torch_dtype,
             )
             try:
-                cloud_response = cloud_model.generate(minimal_cloud_request)
+                cloud_response = cloud_client.generate(minimal_cloud_request)
             finally:
-                cloud_model.unload()
-                logger.info("Cloud model unloaded.")
-
-            # --- Local refiner ---
+                cloud_client.unload()
             if self.skip_local_refine:
                 final_response = cloud_response
             else:
-                logger.info("Loading local model: %s", self.local_model_path)
-                local_model = HFChatModelClient(
-                    model_path=self.local_model_path,
+                local_client = HFChatModelClient(
+                    self.local_model_path,
                     device=self.device,
                     torch_dtype=self.torch_dtype,
                 )
                 try:
                     final_response = fuse_with_local_model(
-                        local_model_client=local_model,
+                        local_model_client=local_client,
                         original_prompt=prompt,
                         task=task,
                         information_units=units,
@@ -259,21 +178,15 @@ class TEMSIPipeline:
                         cloud_response=cloud_response,
                     )
                 finally:
-                    local_model.unload()
-                    logger.info("Local model unloaded.")
+                    local_client.unload()
 
-        # 8. Build action candidates summary for output
-        candidates_summary: dict[str, Any] = {}
-        for uid, cands in candidates.items():
-            candidates_summary[uid] = [c.to_dict() for c in cands]
-
-        # 9. Assemble result
         return TEMSIPipelineResult(
             task=task,
             prompt=prompt,
             information_units=units,
+            action_candidates_summary=summarize_action_candidates(candidates),
             allocation_policy=policy.to_dict(),
-            cloud_observation=cloud_obs.to_dict(),
+            cloud_observation=cloud_observation.to_dict(),
             minimal_cloud_request=minimal_cloud_request,
             cloud_response=cloud_response,
             final_response=final_response,
@@ -282,6 +195,5 @@ class TEMSIPipeline:
                 "local_model_path": self.local_model_path,
                 "dry_run": self.dry_run,
                 "skip_local_refine": self.skip_local_refine,
-                "utility_threshold": self.utility_threshold,
             },
         )

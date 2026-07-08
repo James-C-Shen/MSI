@@ -33,45 +33,34 @@ class BootstrapPolicyTests(unittest.TestCase):
             "task_dependency": dependency,
         }
 
+    def _get_action(self, unit: dict) -> "InformationAction":
+        """Extract action from _allocate_unit result (new searcher API)."""
+        allocated = self.searcher._allocate_unit(unit, {})
+        return allocated.action
+
     def test_person_name_is_local(self) -> None:
-        unit = self._make_unit("person_name", 0.01)
-        action = self.searcher._select_action(unit)
-        self.assertEqual(action, self.InformationAction.LOCAL)
+        self.assertEqual(self._get_action(self._make_unit("person_name", 0.01)), self.InformationAction.LOCAL)
 
     def test_phone_is_local(self) -> None:
-        unit = self._make_unit("phone", 0.01)
-        action = self.searcher._select_action(unit)
-        self.assertEqual(action, self.InformationAction.LOCAL)
+        self.assertEqual(self._get_action(self._make_unit("phone", 0.01)), self.InformationAction.LOCAL)
 
     def test_address_is_local(self) -> None:
-        unit = self._make_unit("address", 0.01)
-        action = self.searcher._select_action(unit)
-        self.assertEqual(action, self.InformationAction.LOCAL)
+        self.assertEqual(self._get_action(self._make_unit("address", 0.01)), self.InformationAction.LOCAL)
 
     def test_id_doc_is_local(self) -> None:
-        unit = self._make_unit("id_doc", 0.01)
-        action = self.searcher._select_action(unit)
-        self.assertEqual(action, self.InformationAction.LOCAL)
+        self.assertEqual(self._get_action(self._make_unit("id_doc", 0.01)), self.InformationAction.LOCAL)
 
     def test_task_goal_is_retain(self) -> None:
-        unit = self._make_unit("task_goal", 0.99)
-        action = self.searcher._select_action(unit)
-        self.assertEqual(action, self.InformationAction.RETAIN)
+        self.assertEqual(self._get_action(self._make_unit("task_goal", 0.99)), self.InformationAction.RETAIN)
 
     def test_symptom_high_dep_is_retain(self) -> None:
-        unit = self._make_unit("symptom", 0.75)
-        action = self.searcher._select_action(unit)
-        self.assertEqual(action, self.InformationAction.RETAIN)
+        self.assertEqual(self._get_action(self._make_unit("symptom", 0.75)), self.InformationAction.RETAIN)
 
     def test_age_medium_dep_is_obfuscate(self) -> None:
-        unit = self._make_unit("age", 0.45)
-        action = self.searcher._select_action(unit)
-        self.assertEqual(action, self.InformationAction.OBFUSCATE)
+        self.assertEqual(self._get_action(self._make_unit("age", 0.45)), self.InformationAction.OBFUSCATE)
 
     def test_gender_low_dep_is_local(self) -> None:
-        unit = self._make_unit("gender", 0.20)
-        action = self.searcher._select_action(unit)
-        self.assertEqual(action, self.InformationAction.LOCAL)
+        self.assertEqual(self._get_action(self._make_unit("gender", 0.20)), self.InformationAction.LOCAL)
 
 
 class DryRunPipelineCLITests(unittest.TestCase):

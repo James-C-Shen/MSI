@@ -296,7 +296,7 @@ def resolve_domain_routing(
     return domain_result, config
 
 
-def run_inference_core(
+def run_dependency_inference(
     prompt: str,
     task_type: str | None = None,
     instruction: str = "Answer the question based on the provided information.",
@@ -313,28 +313,16 @@ def run_inference_core(
     device: str = "auto",
     no_cuda_fallback: bool = False,
 ) -> dict:
-    """Reusable core: parse prompt → run dependency inference → return structured dict.
-
-    This function contains the core logic extracted from ``main()`` so that the
-    TE-MSI pipeline can reuse the existing parser + dependency model without
-    duplicating code.  The CLI ``main()`` calls this function and prints JSON.
-
-    Returns:
-        dict with keys ``task``, ``prompt``, ``information_units``.
-    """
-    # Device
+    """Run the existing parse + dependency inference pipeline programmatically."""
     device_str = device
     if device_str == "auto":
-        if torch.cuda.is_available():
-            device_str = "cuda"
-        else:
-            device_str = "cpu"
+        device_str = "cuda" if torch.cuda.is_available() else "cpu"
     elif device_str.startswith("cuda") and not torch.cuda.is_available():
         if no_cuda_fallback:
             raise RuntimeError("CUDA requested but not available")
+        print("[WARN] CUDA not available, falling back to CPU")
         device_str = "cpu"
 
-    # Task / domain routing
     domain_result, domain_config = resolve_domain_routing(
         prompt=prompt,
         task_type=task_type,
@@ -347,10 +335,8 @@ def run_inference_core(
     effective_task_type = task_type or domain_result.task_type
     effective_domain = domain_config.domain
     if debug_domain:
-        import json as _json
-
         print(
-            _json.dumps(
+            json.dumps(
                 {
                     "domain_detection": domain_result.__dict__,
                     "effective_domain": effective_domain,
@@ -380,36 +366,22 @@ def run_inference_core(
         },
     )
 
-    # Parse
     if parser_type == "rule":
         iu_parser_obj = RuleInformationParser()
     else:
         iu_parser_obj = RuleInformationParser()
 
     information_units = iu_parser_obj.parse(prompt, task)
-    normalize_information_units(
-        information_units,
-        task_type=task.task_type,
-        domain=effective_domain,
-        prompt=prompt,
-    )
+    normalize_information_units(information_units, task_type=task.task_type, domain=effective_domain, prompt=prompt)
     for iu in information_units:
-        risk = estimate_privacy_risk(
-            get_unit_category(iu),
-            get_unit_text(iu),
-            task_type=task.task_type,
-            domain=effective_domain,
-        )
+        risk = estimate_privacy_risk(get_unit_category(iu), get_unit_text(iu), task_type=task.task_type, domain=effective_domain)
         set_privacy_risk(iu, risk)
+    print(f"Parsed {len(information_units)} Information Units", file=sys.stderr)
 
-    # Predict (with attention weights for interpretability)
     model_manager = DependencyModelManager(backbone_path, device=device_str)
-    scores, attn_weights = model_manager.predict(
-        domain_config, task, information_units
-    )
+    scores, attn_weights = model_manager.predict(domain_config, task, information_units)
 
-    # Build output
-    output: dict = {
+    output = {
         "task": task.to_dict(),
         "prompt": prompt,
         "information_units": [],
@@ -417,8 +389,7 @@ def run_inference_core(
     attn_list = attn_weights.tolist()
     attn_sum = sum(attn_list) or 1.0
     for iu, score, attn in zip(information_units, scores.tolist(), attn_list):
-        pred_dependency = float(score)
-        set_dependency_score(iu, pred_dependency)
+        set_dependency_score(iu, float(score))
         entry = serialize_inference_unit(
             iu,
             attention=attn / attn_sum,
@@ -428,7 +399,6 @@ def run_inference_core(
             include_calibration_debug=debug_calibration,
         )
         output["information_units"].append(entry)
-
     return output
 
 
@@ -468,9 +438,7 @@ def main() -> None:
         help="If set, raise error when CUDA unavailable; otherwise fall back to CPU",
     )
     args = parser.parse_args()
-
-    print(f"Running inference...", file=sys.stderr)
-    output = run_inference_core(
+    output = run_dependency_inference(
         prompt=args.prompt,
         task_type=args.task_type,
         instruction=args.instruction,
@@ -487,8 +455,6 @@ def main() -> None:
         device=args.device,
         no_cuda_fallback=args.no_cuda_fallback,
     )
-    print(f"Parsed {len(output['information_units'])} Information Units", file=sys.stderr)
-
     print(json.dumps(output, ensure_ascii=False, indent=2))
 
 

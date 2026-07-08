@@ -1,21 +1,12 @@
-"""HuggingFace chat model client for local inference.
-
-Wraps transformers AutoTokenizer / AutoModelForCausalLM with apply_chat_template
-support. Models are loaded on demand and can be explicitly unloaded to free VRAM.
-"""
+"""Local HuggingFace chat model client used by the TE-MSI pipeline."""
 
 from __future__ import annotations
 
 import gc
-from typing import Any
-
-import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
+import copy
 
 
 class HFChatModelClient:
-    """Lightweight wrapper for HuggingFace causal LM chat models."""
-
     def __init__(
         self,
         model_path: str,
@@ -27,111 +18,81 @@ class HFChatModelClient:
     ) -> None:
         self.model_path = model_path
         self.device = device
-        self._torch_dtype_str = torch_dtype
-        self._device_map = device_map
-        self._trust_remote_code = trust_remote_code
+        self.torch_dtype = torch_dtype
+        self.device_map = device_map
+        self.trust_remote_code = trust_remote_code
         self.max_new_tokens = max_new_tokens
+        self.model = None
+        self.tokenizer = None
 
-        self._model: Any = None
-        self._tokenizer: Any = None
+    def _torch_dtype(self):
+        import torch
 
-        self._load()
-
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
-
-    def _resolve_dtype(self) -> torch.dtype:
-        dtype_map = {
-            "bf16": torch.bfloat16,
-            "fp16": torch.float16,
-            "float16": torch.float16,
-            "fp32": torch.float32,
-            "float32": torch.float32,
-        }
-        return dtype_map.get(self._torch_dtype_str.lower(), torch.bfloat16)
+        if self.torch_dtype == "bf16":
+            return torch.bfloat16
+        if self.torch_dtype == "fp16":
+            return torch.float16
+        return torch.float32
 
     def _load(self) -> None:
-        torch_dtype = self._resolve_dtype()
+        if self.model is not None and self.tokenizer is not None:
+            return
+        from transformers import AutoModelForCausalLM, AutoTokenizer
 
-        self._tokenizer = AutoTokenizer.from_pretrained(
-            self.model_path,
-            trust_remote_code=self._trust_remote_code,
-        )
+        self.tokenizer = AutoTokenizer.from_pretrained(self.model_path, trust_remote_code=self.trust_remote_code)
+        kwargs = {
+            "trust_remote_code": self.trust_remote_code,
+            "torch_dtype": self._torch_dtype(),
+        }
+        if self.device_map:
+            kwargs["device_map"] = self.device_map
+        self.model = AutoModelForCausalLM.from_pretrained(self.model_path, **kwargs)
+        if not self.device_map and self.device.startswith("cuda"):
+            self.model = self.model.cuda()
+        self.model.eval()
 
-        self._model = AutoModelForCausalLM.from_pretrained(
-            self.model_path,
-            torch_dtype=torch_dtype,
-            device_map=self._device_map,
-            trust_remote_code=self._trust_remote_code,
-        )
-        self._model.eval()
+    def generate(self, prompt: str, system_prompt: str | None = None) -> str:
+        import torch
 
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
-
-    @torch.no_grad()
-    def generate(
-        self, prompt: str, system_prompt: str | None = None
-    ) -> str:
-        """Generate a response for the given prompt.
-
-        Prefers tokenizer.apply_chat_template when available; falls back to
-        plain text generation otherwise.
-        """
-        if self._tokenizer is None or self._model is None:
-            raise RuntimeError("Model not loaded – call _load() first.")
-
-        # Build messages
-        messages: list[dict[str, str]] = []
+        self._load()
+        assert self.model is not None
+        assert self.tokenizer is not None
+        messages = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
-
-        # Try chat template first
-        if hasattr(self._tokenizer, "apply_chat_template") and self._tokenizer.chat_template:
-            inputs = self._tokenizer.apply_chat_template(
-                messages,
-                tokenize=True,
-                add_generation_prompt=True,
-                return_tensors="pt",
-            )
+        if getattr(self.tokenizer, "chat_template", None):
+            text = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         else:
-            # Fallback: concatenate system + user into a plain prompt
-            text = prompt
-            if system_prompt:
-                text = f"{system_prompt}\n\n{prompt}"
-            inputs = self._tokenizer(text, return_tensors="pt")
-
-        # Move to the model's device
-        input_ids = inputs if isinstance(inputs, torch.Tensor) else inputs["input_ids"]
-        if hasattr(self._model, "device"):
-            input_ids = input_ids.to(self._model.device)
-        elif self.device != "cpu" and torch.cuda.is_available():
-            input_ids = input_ids.to(self.device)
-
-        # Generate with do_sample=False to avoid temperature warning
-        output_ids = self._model.generate(
-            input_ids,
-            max_new_tokens=self.max_new_tokens,
-            do_sample=False,
-        )
-
-        # Decode only the newly generated tokens
-        output_text = self._tokenizer.decode(
-            output_ids[0][input_ids.shape[1] :], skip_special_tokens=True
-        )
-        return output_text.strip()
+            prefix = f"{system_prompt}\n\n" if system_prompt else ""
+            text = f"{prefix}{prompt}"
+        inputs = self.tokenizer(text, return_tensors="pt")
+        if self.device.startswith("cuda") and not self.device_map:
+            inputs = {key: value.cuda() for key, value in inputs.items()}
+        with torch.no_grad():
+            gen_config = copy.deepcopy(self.model.generation_config)
+            gen_config.max_new_tokens = self.max_new_tokens
+            gen_config.do_sample = False
+            gen_config.pad_token_id = self.tokenizer.eos_token_id
+            gen_config.eos_token_id = self.tokenizer.eos_token_id
+            for name in ("max_length", "temperature", "top_p"):
+                if hasattr(gen_config, name):
+                    setattr(gen_config, name, None)
+            outputs = self.model.generate(
+                **inputs,
+                generation_config=gen_config,
+            )
+        generated = outputs[0][inputs["input_ids"].shape[1]:]
+        return self.tokenizer.decode(generated, skip_special_tokens=True).strip()
 
     def unload(self) -> None:
-        """Release model and tokenizer to free GPU memory."""
-        if self._model is not None:
-            del self._model
-            self._model = None
-        if self._tokenizer is not None:
-            del self._tokenizer
-            self._tokenizer = None
+        self.model = None
+        self.tokenizer = None
         gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
