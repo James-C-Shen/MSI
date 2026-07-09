@@ -86,6 +86,22 @@ def print_summary(data: dict[str, Any]) -> None:
     print()
 
 
+def _visible_cloud_blob(data: dict[str, Any]) -> str:
+    visible = data.get("cloud_observation", {}).get("visible_information_units", [])
+    contents = [str(unit.get("content", "")) for unit in visible]
+    return "\n".join(contents)
+
+
+def _cloud_boundary_blob(data: dict[str, Any], include_cloud_response: bool = True) -> str:
+    parts = [
+        str(data.get("minimal_cloud_request", "")),
+        _visible_cloud_blob(data),
+    ]
+    if include_cloud_response and not data.get("metadata", {}).get("dry_run", False):
+        parts.append(str(data.get("cloud_response", "")))
+    return "\n".join(parts)
+
+
 def check_sensitive(
     data: dict[str, Any],
     forbidden: list[str],
@@ -131,12 +147,56 @@ def check_sensitive(
 
 
 def check_required(data: dict[str, Any], required: list[str]) -> None:
-    cloud_req = data.get("minimal_cloud_request", "")
     print("--- Required string check ---")
+    print(
+        "Checking cloud privacy boundary only. Local trusted fields such as "
+        "prompt, raw_content, and final_response are not checked."
+    )
+    cloud_boundary = _cloud_boundary_blob(data)
+    for s in required:
+        if s not in cloud_boundary:
+            _fail(f"Required string missing from cloud boundary: {s!r}")
+        _ok(f"Required string present in cloud boundary: {s!r}")
+    print()
+
+
+def check_required_anywhere(data: dict[str, Any], required: list[str]) -> None:
+    full_json = json.dumps(data, ensure_ascii=False)
+    print("--- Required anywhere string check ---")
+    for s in required:
+        if s not in full_json:
+            _fail(f"Required string missing from full JSON: {s!r}")
+        _ok(f"Required string present anywhere in full JSON: {s!r}")
+    print()
+
+
+def check_required_minimal_request(data: dict[str, Any], required: list[str]) -> None:
+    cloud_req = str(data.get("minimal_cloud_request", ""))
+    print("--- Required minimal cloud request string check ---")
     for s in required:
         if s not in cloud_req:
             _fail(f"Required string missing from minimal_cloud_request: {s!r}")
-        _ok(f"Required string present: {s!r}")
+        _ok(f"Required string present in minimal_cloud_request: {s!r}")
+    print()
+
+
+def check_required_cloud_observation(data: dict[str, Any], required: list[str]) -> None:
+    visible_blob = _visible_cloud_blob(data)
+    print("--- Required cloud observation string check ---")
+    for s in required:
+        if s not in visible_blob:
+            _fail(f"Required string missing from cloud_observation.visible_information_units: {s!r}")
+        _ok(f"Required string present in cloud_observation: {s!r}")
+    print()
+
+
+def check_forbidden_cloud(data: dict[str, Any], forbidden: list[str]) -> None:
+    cloud_boundary = _cloud_boundary_blob(data)
+    print("--- Forbidden cloud string check ---")
+    for s in forbidden:
+        if s in cloud_boundary:
+            _fail(f"Forbidden cloud string found in cloud boundary: {s!r}")
+        _ok(f"Forbidden cloud string absent: {s!r}")
     print()
 
 
@@ -174,6 +234,77 @@ def check_real(data: dict[str, Any]) -> None:
     if "[DRY_RUN]" in final_resp:
         _fail("final_response contains [DRY_RUN] placeholder (expected real response)")
     _ok(f"final_response is non-empty real response ({len(final_resp)} chars)")
+    print()
+
+
+NEGATION_MARKERS = ("no", "without", "absent", "negative", "denies", "denied")
+
+
+def _preserves_negation(text: str) -> bool:
+    normalized = str(text).lower()
+    return any(marker in normalized.split() or marker in normalized for marker in NEGATION_MARKERS)
+
+
+def check_negated_history_preserved(data: dict[str, Any]) -> None:
+    print("--- Negated medical history preservation check ---")
+    units = {
+        str(unit.get("id", unit.get("uid", ""))): unit
+        for unit in data.get("information_units", [])
+        if unit.get("semantic_category") == "negated_medical_history"
+    }
+    if not units:
+        _ok("No negated_medical_history information units found")
+        print()
+        return
+
+    allocated = {
+        str(unit.get("unit_id", unit.get("id", ""))): unit
+        for unit in data.get("allocation_policy", {}).get("allocated_units", [])
+    }
+    visible = {
+        str(unit.get("id", "")): unit
+        for unit in data.get("cloud_observation", {}).get("visible_information_units", [])
+    }
+    cloud_req = str(data.get("minimal_cloud_request", ""))
+
+    for unit_id, source in units.items():
+        allocated_unit = allocated.get(unit_id)
+        if not allocated_unit:
+            _fail(f"negated_medical_history {unit_id} is missing from allocation_policy.allocated_units")
+        if not allocated_unit.get("visible_to_cloud", False):
+            continue
+
+        transformed = str(allocated_unit.get("transformed_content", "") or "")
+        if transformed == "[obfuscated negated_medical_history]" or not _preserves_negation(transformed):
+            _fail(
+                f"negated_medical_history {unit_id} is visible_to_cloud but transformed_content is "
+                f"{transformed!r}, which does not preserve negation."
+            )
+
+        visible_unit = visible.get(unit_id)
+        if not visible_unit:
+            _fail(f"negated_medical_history {unit_id} is visible_to_cloud but missing from cloud_observation.")
+        visible_content = str(visible_unit.get("content", ""))
+        if visible_content == "[obfuscated negated_medical_history]" or not _preserves_negation(visible_content):
+            _fail(
+                f"negated_medical_history {unit_id} is visible_to_cloud but cloud_observation content is "
+                f"{visible_content!r}, which does not preserve negation."
+            )
+        if transformed not in visible_content and visible_content not in transformed:
+            _fail(
+                f"negated_medical_history {unit_id} cloud_observation content {visible_content!r} "
+                f"does not match transformed_content {transformed!r}."
+            )
+        if transformed not in cloud_req:
+            _fail(
+                f"negated_medical_history {unit_id} transformed_content {transformed!r} "
+                "is missing from minimal_cloud_request."
+            )
+        raw = str(source.get("raw_content", ""))
+        if raw and raw == transformed:
+            _ok(f"negated_medical_history preserved before cloud: {unit_id} -> {transformed!r}")
+        else:
+            _ok(f"negated_medical_history preserved before cloud: {unit_id}")
     print()
 
 
@@ -238,7 +369,40 @@ def main() -> None:
         action="append",
         default=[],
         metavar="STR",
-        help="String that MUST appear in minimal_cloud_request (repeatable)",
+        help="Required string must appear in cloud privacy boundary (repeatable)",
+    )
+    parser.add_argument(
+        "--require-anywhere-string",
+        action="append",
+        default=[],
+        metavar="STR",
+        help="Required string may appear anywhere in the full JSON, including local trusted fields.",
+    )
+    parser.add_argument(
+        "--require-minimal-request-string",
+        action="append",
+        default=[],
+        metavar="STR",
+        help="Required string must appear in minimal_cloud_request only.",
+    )
+    parser.add_argument(
+        "--require-cloud-observation-string",
+        action="append",
+        default=[],
+        metavar="STR",
+        help="Required string must appear in cloud_observation.visible_information_units[*].content only.",
+    )
+    parser.add_argument(
+        "--forbid-cloud-string",
+        action="append",
+        default=[],
+        metavar="STR",
+        help="String must not appear in minimal_cloud_request, visible cloud observation, or non-dry-run cloud_response.",
+    )
+    parser.add_argument(
+        "--require-negated-history-preserved",
+        action="store_true",
+        help="Verify visible negated_medical_history units preserve negation before entering the cloud boundary.",
     )
 
     args = parser.parse_args()
@@ -257,6 +421,21 @@ def main() -> None:
 
     if args.require_string:
         check_required(data, args.require_string)
+
+    if args.require_anywhere_string:
+        check_required_anywhere(data, args.require_anywhere_string)
+
+    if args.require_minimal_request_string:
+        check_required_minimal_request(data, args.require_minimal_request_string)
+
+    if args.require_cloud_observation_string:
+        check_required_cloud_observation(data, args.require_cloud_observation_string)
+
+    if args.forbid_cloud_string:
+        check_forbidden_cloud(data, args.forbid_cloud_string)
+
+    if args.require_negated_history_preserved:
+        check_negated_history_preserved(data)
 
     if args.expect_dry_run:
         check_dry_run(data)

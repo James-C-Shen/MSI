@@ -374,7 +374,7 @@ def _obfuscate_content(unit: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     raw = _get_raw(unit)
     normalized = _normalize_text(raw)
     strategy = "default_obfuscation"
-    content = f"[obfuscated {category}]"
+    content = f"{category} with details hidden"
     privacy_effect = "mask_value"
     utility_effect = "medium"
     preserves_exact_value = False

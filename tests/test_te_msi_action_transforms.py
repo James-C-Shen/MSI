@@ -109,6 +109,25 @@ class ActionTransformTests(unittest.TestCase):
         self.assertEqual(by_action[InformationAction.LOCAL].metadata["transform"]["transform_type"], "local")
         self.assertEqual(by_action[InformationAction.RETAIN].metadata["transform"]["transform_type"], "retain")
 
+    def test_negated_history_obfuscate_candidate_preserves_phrase(self) -> None:
+        unit = {
+            "id": "I4",
+            "raw_content": "no history of pneumonia",
+            "semantic_category": "negated_medical_history",
+            "privacy_risk": 0.60,
+            "task_dependency": 0.50,
+            "negated": True,
+        }
+
+        candidates = ActionCandidateGenerator().generate_for_unit(unit, {"task_type": "medical_diagnosis"})
+        by_action = {candidate.action: candidate for candidate in candidates}
+        obfuscate = by_action[InformationAction.OBFUSCATE]
+
+        self.assertEqual(obfuscate.transformed_content, "no history of pneumonia")
+        self.assertTrue(obfuscate.visible_to_cloud)
+        self.assertTrue(obfuscate.metadata["transform"]["preserves_negation"])
+        self.assertEqual(obfuscate.metadata["transform"]["strategy"], "preserve_negated_phrase_for_safety")
+
     def test_selected_candidate_metadata_is_copied_to_allocation(self) -> None:
         unit = {
             "id": "I2",
