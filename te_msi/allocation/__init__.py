@@ -4,6 +4,16 @@ from te_msi.allocation.actions import InformationAction
 from te_msi.allocation.candidate_generator import ActionCandidateGenerator
 from te_msi.allocation.cloud_observation import CloudObservationBuilder
 from te_msi.allocation.exposure_estimator import BaseExposureEstimator, PlaceholderExposureEstimator
+from te_msi.allocation.policy_library import (
+    AbstractClinicalPolicy,
+    AllRetainPolicy,
+    BaseRulePolicy,
+    BootstrapPolicyWrapper,
+    PrivacyFirstPolicy,
+    UtilityFirstPolicy,
+    build_policy_from_rule,
+    get_default_policies,
+)
 from te_msi.allocation.schemas import (
     ActionCandidate,
     AllocatedInformationUnit,
@@ -14,6 +24,7 @@ from te_msi.allocation.schemas import (
     UtilityEstimate,
 )
 from te_msi.allocation.searcher import BaseConstrainedActionSearcher, BootstrapConstrainedActionSearcher
+from te_msi.allocation.simple_exposure import compute_simple_exposure
 from te_msi.allocation.transforms import (
     TransformResult,
     abstract_information_unit,
@@ -27,9 +38,13 @@ __all__ = [
     "ActionCandidateGenerator",
     "AllocatedInformationUnit",
     "AllocationPolicy",
+    "AbstractClinicalPolicy",
+    "AllRetainPolicy",
     "BaseConstrainedActionSearcher",
     "BaseExposureEstimator",
+    "BaseRulePolicy",
     "BaseUtilityEstimator",
+    "BootstrapPolicyWrapper",
     "BootstrapConstrainedActionSearcher",
     "CloudObservation",
     "CloudObservationBuilder",
@@ -37,10 +52,15 @@ __all__ = [
     "InformationAction",
     "PlaceholderExposureEstimator",
     "PlaceholderUtilityEstimator",
+    "PrivacyFirstPolicy",
     "TEMSIPipelineResult",
     "TransformResult",
+    "UtilityFirstPolicy",
     "UtilityEstimate",
     "abstract_information_unit",
+    "build_policy_from_rule",
+    "compute_simple_exposure",
+    "get_default_policies",
     "obfuscate_information_unit",
     "transform_information_unit",
 ]
