@@ -47,8 +47,10 @@ class ActionTransformTests(unittest.TestCase):
         self.assertTrue("no" in abstract.content.lower() or "without" in abstract.content.lower())
         self.assertNotEqual(abstract.content, "pneumonia")
         self.assertEqual(obfuscate.content, "no history of pneumonia")
+        self.assertEqual(obfuscate.metadata["strategy"], "preserve_negated_phrase_for_safety")
         self.assertTrue(obfuscate.metadata["preserves_negation"])
         self.assertTrue(obfuscate.metadata["preserves_exact_value"])
+        self.assertEqual(obfuscate.metadata["privacy_effect"], "preserve_safety_critical_negation")
 
     def test_symptom_abstract_and_obfuscate(self) -> None:
         cough = {"raw_content": "cough", "semantic_category": "symptom"}
@@ -123,6 +125,23 @@ class ActionTransformTests(unittest.TestCase):
         self.assertEqual(allocated.transformed_content, "older adult")
         self.assertEqual(allocated.metadata["transform"]["strategy"], "age_bucket")
 
+    def test_searcher_fallback_still_uses_transform_metadata(self) -> None:
+        unit = {
+            "id": "I3",
+            "raw_content": "no history of pneumonia",
+            "semantic_category": "negated_medical_history",
+            "privacy_risk": 0.60,
+            "task_dependency": 0.50,
+        }
+
+        allocated = BootstrapConstrainedActionSearcher()._allocate_unit(unit, {})
+
+        self.assertEqual(allocated.action, InformationAction.OBFUSCATE)
+        self.assertEqual(allocated.transformed_content, "no history of pneumonia")
+        self.assertTrue(allocated.visible_to_cloud)
+        self.assertEqual(allocated.metadata["transform"]["transform_type"], "obfuscate")
+        self.assertTrue(allocated.metadata["transform"]["preserves_negation"])
+
     def test_dry_run_pipeline_preserves_existing_medical_visibility(self) -> None:
         parsed = {
             "task": {
@@ -162,6 +181,8 @@ class ActionTransformTests(unittest.TestCase):
         self.assertTrue(allocated["I4"]["metadata"]["transform"]["preserves_negation"])
         self.assertEqual(result["cloud_response"], "[DRY_RUN] Cloud inference skipped.")
         self.assertEqual(result["final_response"], "[DRY_RUN] Local refinement skipped.")
+        self.assertTrue(result["metadata"]["threat_model"]["local_trusted"])
+        self.assertTrue(result["metadata"]["threat_model"]["final_response_may_use_local_private_info"])
 
 
 if __name__ == "__main__":

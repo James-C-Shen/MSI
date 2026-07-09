@@ -8,6 +8,7 @@ from te_msi.allocation.actions import InformationAction
 from te_msi.allocation.cloud_observation import CloudObservationBuilder
 from te_msi.allocation.exposure_estimator import BaseExposureEstimator
 from te_msi.allocation.schemas import ActionCandidate, AllocatedInformationUnit, AllocationPolicy
+from te_msi.allocation.transforms import transform_information_unit
 from te_msi.allocation.utility_estimator import BaseUtilityEstimator
 
 
@@ -80,9 +81,17 @@ class BootstrapConstrainedActionSearcher(BaseConstrainedActionSearcher):
         else:
             action = InformationAction.LOCAL
         candidate = self._candidate_for_action(candidates.get(unit_id, []), action)
+        if candidate is None:
+            transform = transform_information_unit(unit, action.value)
+            transformed_content = transform.content
+            visible_to_cloud = transform.visible_to_cloud
+            transform_metadata = transform.metadata
+        else:
+            transformed_content = candidate.transformed_content
+            visible_to_cloud = candidate.visible_to_cloud
+            transform_metadata = candidate.metadata.get("transform", {})
         metadata = {"source_unit": dict(unit)}
-        if candidate and "transform" in candidate.metadata:
-            metadata["transform"] = candidate.metadata["transform"]
+        metadata["transform"] = transform_metadata
         return AllocatedInformationUnit(
             unit_id=unit_id,
             raw_content=str(unit.get("raw_content", unit.get("text", ""))),
@@ -90,8 +99,8 @@ class BootstrapConstrainedActionSearcher(BaseConstrainedActionSearcher):
             privacy_risk=float(unit.get("privacy_risk", 0.0) or 0.0),
             task_dependency=dependency,
             action=action,
-            transformed_content=candidate.transformed_content if candidate else None,
-            visible_to_cloud=candidate.visible_to_cloud if candidate else action != InformationAction.LOCAL,
+            transformed_content=transformed_content,
+            visible_to_cloud=visible_to_cloud,
             span=unit.get("span"),
             metadata=metadata,
         )

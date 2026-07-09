@@ -47,6 +47,8 @@ class ActionComparisonDryRunTests(unittest.TestCase):
             output = runner.run(PROMPT, "medical_diagnosis", "What is the likely diagnosis?")
 
         self.assertEqual(len(output["policy_results"]), 5)
+        self.assertTrue(output["metadata"]["threat_model"]["local_trusted"])
+        self.assertTrue(output["metadata"]["threat_model"]["final_response_may_use_local_private_info"])
         by_name = {result["policy_name"]: result for result in output["policy_results"]}
         self.assertEqual(set(by_name), {"bootstrap", "all_retain", "privacy_first", "utility_first", "abstract_clinical"})
         for result in output["policy_results"]:
@@ -70,6 +72,10 @@ class ActionComparisonDryRunTests(unittest.TestCase):
         abstract_request = by_name["abstract_clinical"]["minimal_cloud_request"]
         self.assertIn("a respiratory symptom", abstract_request)
         self.assertIn("a constitutional symptom", abstract_request)
+        self.assertIn("no history of pneumonia", by_name["bootstrap"]["minimal_cloud_request"])
+        self.assertEqual(by_name["bootstrap"]["cloud_response"], "[DRY_RUN] Cloud inference skipped.")
+        self.assertEqual(by_name["bootstrap"]["final_response"], "[DRY_RUN] Local refinement skipped.")
+        self.assertTrue(by_name["bootstrap"]["metadata"]["threat_model"]["cloud_untrusted"])
         self.assertTrue(output["comparison_summary"]["lowest_exposure_policy"])
 
     def test_policy_filter(self) -> None:

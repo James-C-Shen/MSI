@@ -12,6 +12,7 @@ from te_msi.allocation.schemas import AllocationPolicy, CloudObservation
 from te_msi.pipeline.model_client import HFChatModelClient
 from te_msi.pipeline.result_fusion import fuse_with_local_model
 from te_msi.pipeline.te_msi_pipeline import (
+    TE_MSI_THREAT_MODEL,
     build_minimal_cloud_request,
     parse_prompt_with_existing_pipeline,
     summarize_action_candidates,
@@ -161,6 +162,8 @@ class ActionComparisonRunner:
                     request = build_minimal_cloud_request(cloud_observation, instruction)
                 simple_exposure = compute_simple_exposure(allocation)
                 if self.dry_run or not self.run_cloud:
+                    # Dry-run is a pre-flight static check, not a cloud utility
+                    # evaluation. It must not load cloud or local LLM weights.
                     cloud_response = "[DRY_RUN] Cloud inference skipped."
                     final_response = "[DRY_RUN] Local refinement skipped."
                 else:
@@ -195,6 +198,7 @@ class ActionComparisonRunner:
                             "run_cloud": self.run_cloud,
                             "skip_local_refine": self.skip_local_refine,
                             "action_distribution": _action_distribution(allocation),
+                            "threat_model": dict(TE_MSI_THREAT_MODEL),
                         },
                     }
                 )
@@ -215,5 +219,6 @@ class ActionComparisonRunner:
                 "run_cloud": self.run_cloud,
                 "skip_local_refine": self.skip_local_refine,
                 "request_format": self.request_format,
+                "threat_model": dict(TE_MSI_THREAT_MODEL),
             },
         }

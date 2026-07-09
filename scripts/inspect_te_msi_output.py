@@ -86,20 +86,47 @@ def print_summary(data: dict[str, Any]) -> None:
     print()
 
 
-def check_sensitive(data: dict[str, Any], forbidden: list[str]) -> None:
+def check_sensitive(
+    data: dict[str, Any],
+    forbidden: list[str],
+    check_final_response_privacy: bool = False,
+) -> None:
     cloud_req = data.get("minimal_cloud_request", "")
     print("--- Sensitive string check ---")
+    print(
+        "Checking cloud privacy boundary only. final_response is local-trusted "
+        "and is not checked unless --check-final-response-privacy is set."
+    )
     for s in forbidden:
         if s in cloud_req:
             _fail(f"Forbidden string found in minimal_cloud_request: {s!r}")
-        _ok(f"Forbidden string absent: {s!r}")
+        _ok(f"Forbidden string absent from minimal_cloud_request: {s!r}")
 
-    # Also check visible_information_units for person_name with raw content
+    # Also check visible_information_units, which are part of the cloud boundary.
     visible = data.get("cloud_observation", {}).get("visible_information_units", [])
     for vu in visible:
         if vu.get("semantic_category") == "person_name":
             _fail(f"person_name found in visible_information_units: {vu}")
-    _ok("No person_name in visible_information_units")
+        visible_blob = json.dumps(vu, ensure_ascii=False)
+        for s in forbidden:
+            if s in visible_blob:
+                _fail(f"Forbidden string found in cloud_observation.visible_information_units: {s!r}")
+    _ok("Forbidden strings absent from cloud_observation.visible_information_units")
+
+    # Real cloud responses are also on the cloud side. Dry-run placeholders are static.
+    if not data.get("metadata", {}).get("dry_run", False):
+        cloud_response = str(data.get("cloud_response", ""))
+        for s in forbidden:
+            if s in cloud_response:
+                _fail(f"Forbidden string found in cloud_response: {s!r}")
+        _ok("Forbidden strings absent from cloud_response")
+
+    if check_final_response_privacy:
+        final_response = str(data.get("final_response", ""))
+        for s in forbidden:
+            if s in final_response:
+                _fail(f"Forbidden string found in final_response: {s!r}")
+        _ok("Forbidden strings absent from final_response")
     print()
 
 
@@ -196,7 +223,15 @@ def main() -> None:
         action="append",
         default=[],
         metavar="STR",
-        help="String that must NOT appear in minimal_cloud_request (repeatable)",
+        help=(
+            "String that must NOT appear across the cloud privacy boundary "
+            "(minimal_cloud_request, visible cloud observation, and non-dry-run cloud_response)."
+        ),
+    )
+    parser.add_argument(
+        "--check-final-response-privacy",
+        action="store_true",
+        help="Also check final_response for forbidden strings. Disabled by default because final_response is local-trusted.",
     )
     parser.add_argument(
         "--require-string",
@@ -214,7 +249,11 @@ def main() -> None:
     errors: list[str] = []
 
     if args.forbid_sensitive_string:
-        check_sensitive(data, args.forbid_sensitive_string)
+        check_sensitive(
+            data,
+            args.forbid_sensitive_string,
+            check_final_response_privacy=args.check_final_response_privacy,
+        )
 
     if args.require_string:
         check_required(data, args.require_string)

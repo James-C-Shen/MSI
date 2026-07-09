@@ -152,6 +152,7 @@ class CloudOnlyRealInferenceSmokeTest(unittest.TestCase):
         cr = self.data["cloud_response"]
         self.assertIsInstance(cr, str)
         self.assertTrue(len(cr) > 0, "cloud_response must be non-empty")
+        self.assertNotIn("John Smith", cr, "cloud_response must not include local-only PII")
         self.assertNotEqual(
             cr,
             "[DRY_RUN] Cloud inference skipped.",
@@ -174,6 +175,12 @@ class CloudOnlyRealInferenceSmokeTest(unittest.TestCase):
             self.data["cloud_response"],
             "With skip_local_refine, final_response must equal cloud_response",
         )
+
+    def test_metadata_contains_threat_model(self) -> None:
+        threat_model = self.data["metadata"]["threat_model"]
+        self.assertTrue(threat_model["local_trusted"])
+        self.assertTrue(threat_model["cloud_untrusted"])
+        self.assertTrue(threat_model["final_response_may_use_local_private_info"])
 
     def test_visible_units_exclude_person_name(self) -> None:
         visible = self.data["cloud_observation"]["visible_information_units"]
@@ -232,6 +239,7 @@ class FullCloudLocalRefineSmokeTest(unittest.TestCase):
         cr = self.data["cloud_response"]
         self.assertIsInstance(cr, str)
         self.assertTrue(len(cr) > 0, "cloud_response must be non-empty")
+        self.assertNotIn("John Smith", cr, "cloud_response must not include local-only PII")
         self.assertNotEqual(
             cr,
             "[DRY_RUN] Cloud inference skipped.",
@@ -259,6 +267,12 @@ class FullCloudLocalRefineSmokeTest(unittest.TestCase):
             self.data["metadata"].get("skip_local_refine", True),
             "metadata.skip_local_refine must be False",
         )
+
+    def test_threat_model_allows_local_final_response_private_info(self) -> None:
+        threat_model = self.data["metadata"]["threat_model"]
+        self.assertTrue(threat_model["local_trusted"])
+        self.assertTrue(threat_model["cloud_untrusted"])
+        self.assertTrue(threat_model["final_response_may_use_local_private_info"])
 
     def test_original_prompt_not_in_cloud_request(self) -> None:
         """The full original prompt must NOT be embedded in the cloud request."""

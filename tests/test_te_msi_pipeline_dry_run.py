@@ -108,8 +108,10 @@ class DryRunPipelineCLITests(unittest.TestCase):
 
         # Dry-run markers
         self.assertTrue(output["metadata"]["dry_run"])
-        self.assertIn("DRY_RUN", output["cloud_response"])
-        self.assertIn("DRY_RUN", output["final_response"])
+        self.assertEqual(output["cloud_response"], "[DRY_RUN] Cloud inference skipped.")
+        self.assertEqual(output["final_response"], "[DRY_RUN] Local refinement skipped.")
+        self.assertTrue(output["metadata"]["threat_model"]["local_trusted"])
+        self.assertTrue(output["metadata"]["threat_model"]["final_response_may_use_local_private_info"])
 
         # Information units parsed
         ius = output["information_units"]

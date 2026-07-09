@@ -251,6 +251,37 @@ class MinimalCloudRequestInspectionTests(unittest.TestCase):
             "metadata.dry_run must be True",
         )
 
+    def test_metadata_contains_threat_model(self) -> None:
+        threat_model = self.result_dict["metadata"].get("threat_model", {})
+        self.assertTrue(threat_model.get("local_trusted"))
+        self.assertTrue(threat_model.get("cloud_untrusted"))
+        self.assertEqual(
+            threat_model.get("privacy_boundary"),
+            "cloud_observation_and_minimal_cloud_request",
+        )
+        self.assertTrue(threat_model.get("final_response_may_use_local_private_info"))
+        self.assertTrue(threat_model.get("cloud_response_should_not_use_local_only_info"))
+
+    def test_allocated_units_have_transform_metadata(self) -> None:
+        for au in self.result_dict["allocation_policy"]["allocated_units"]:
+            self.assertIn("transform", au.get("metadata", {}), au)
+            self.assertIn("transform_type", au["metadata"]["transform"], au)
+
+    def test_negated_history_preserved_before_cloud(self) -> None:
+        visible = self.result_dict["cloud_observation"]["visible_information_units"]
+        negated_visible = [
+            unit for unit in visible
+            if unit.get("semantic_category") == "negated_medical_history"
+        ]
+        self.assertEqual(len(negated_visible), 1)
+        self.assertEqual(negated_visible[0]["content"], "no history of pneumonia")
+        for au in self.result_dict["allocation_policy"]["allocated_units"]:
+            if au.get("semantic_category") == "negated_medical_history":
+                self.assertEqual(au["transformed_content"], "no history of pneumonia")
+                self.assertTrue(au["metadata"]["transform"]["preserves_negation"])
+                return
+        self.fail("No negated_medical_history unit found")
+
 
 # ---------------------------------------------------------------------------
 # 2. CLI dry-run inspection (subprocess)

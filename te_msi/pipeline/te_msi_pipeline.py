@@ -15,6 +15,15 @@ from te_msi.pipeline.model_client import HFChatModelClient
 from te_msi.pipeline.result_fusion import fuse_with_local_model
 
 
+TE_MSI_THREAT_MODEL = {
+    "local_trusted": True,
+    "cloud_untrusted": True,
+    "privacy_boundary": "cloud_observation_and_minimal_cloud_request",
+    "final_response_may_use_local_private_info": True,
+    "cloud_response_should_not_use_local_only_info": True,
+}
+
+
 def parse_prompt_with_existing_pipeline(
     prompt: str,
     task_type: str,
@@ -148,6 +157,9 @@ class TEMSIPipeline:
         minimal_cloud_request = build_minimal_cloud_request(cloud_observation, instruction)
 
         if self.dry_run:
+            # Dry-run is a pre-flight static check: it exercises parsing,
+            # allocation, transforms, cloud observation, and request building
+            # without loading cloud/local LLM weights or evaluating utility.
             cloud_response = "[DRY_RUN] Cloud inference skipped."
             final_response = "[DRY_RUN] Local refinement skipped."
         else:
@@ -195,5 +207,6 @@ class TEMSIPipeline:
                 "local_model_path": self.local_model_path,
                 "dry_run": self.dry_run,
                 "skip_local_refine": self.skip_local_refine,
+                "threat_model": dict(TE_MSI_THREAT_MODEL),
             },
         )
