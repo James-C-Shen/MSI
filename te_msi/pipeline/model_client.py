@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import gc
-import copy
+from typing import Any
 
 
 class HFChatModelClient:
@@ -25,13 +25,18 @@ class HFChatModelClient:
         self.model = None
         self.tokenizer = None
 
-    def _torch_dtype(self):
+    def _resolve_dtype(self) -> Any:
         import torch
 
-        if self.torch_dtype == "bf16":
+        normalized = str(self.torch_dtype).lower()
+        if normalized in {"bf16", "bfloat16"}:
             return torch.bfloat16
-        if self.torch_dtype == "fp16":
+        if normalized in {"fp16", "float16"}:
             return torch.float16
+        if normalized in {"fp32", "float32"}:
+            return torch.float32
+        if normalized == "auto":
+            return "auto"
         return torch.float32
 
     def _load(self) -> None:
@@ -42,14 +47,76 @@ class HFChatModelClient:
         self.tokenizer = AutoTokenizer.from_pretrained(self.model_path, trust_remote_code=self.trust_remote_code)
         kwargs = {
             "trust_remote_code": self.trust_remote_code,
-            "torch_dtype": self._torch_dtype(),
         }
+        dtype_value = self._resolve_dtype()
         if self.device_map:
             kwargs["device_map"] = self.device_map
-        self.model = AutoModelForCausalLM.from_pretrained(self.model_path, **kwargs)
+        try:
+            self.model = AutoModelForCausalLM.from_pretrained(self.model_path, dtype=dtype_value, **kwargs)
+        except TypeError:
+            self.model = AutoModelForCausalLM.from_pretrained(self.model_path, torch_dtype=dtype_value, **kwargs)
         if not self.device_map and self.device.startswith("cuda"):
             self.model = self.model.cuda()
+        self._sanitize_model_generation_config()
         self.model.eval()
+
+    def _sanitize_model_generation_config(self) -> None:
+        generation_config = getattr(self.model, "generation_config", None)
+        if generation_config is None:
+            return
+        for name in ("max_length", "temperature", "top_p", "top_k"):
+            if hasattr(generation_config, name):
+                setattr(generation_config, name, None)
+
+    def _get_model_input_device(self):
+        import torch
+
+        if self.model is not None:
+            try:
+                embeddings = self.model.get_input_embeddings()
+                if embeddings is not None and getattr(embeddings, "weight", None) is not None:
+                    return embeddings.weight.device
+            except Exception:
+                pass
+            try:
+                return next(self.model.parameters()).device
+            except Exception:
+                pass
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    def _tokenize_messages(self, messages: list[dict[str, str]]) -> dict[str, Any]:
+        assert self.tokenizer is not None
+        if getattr(self.tokenizer, "chat_template", None):
+            try:
+                input_ids = self.tokenizer.apply_chat_template(
+                    messages,
+                    add_generation_prompt=True,
+                    return_tensors="pt",
+                )
+                return {"input_ids": input_ids}
+            except TypeError:
+                text = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+                return dict(self.tokenizer(text, return_tensors="pt"))
+        system = messages[0]["content"] if messages and messages[0]["role"] == "system" else None
+        user = messages[-1]["content"] if messages else ""
+        prefix = f"{system}\n\n" if system else ""
+        return dict(self.tokenizer(f"{prefix}{user}", return_tensors="pt"))
+
+    def _build_generation_kwargs(self) -> dict[str, Any]:
+        assert self.tokenizer is not None
+        gen_kwargs: dict[str, Any] = {
+            "max_new_tokens": self.max_new_tokens,
+            "do_sample": False,
+        }
+        eos_token_id = getattr(self.tokenizer, "eos_token_id", None)
+        pad_token_id = getattr(self.tokenizer, "pad_token_id", None)
+        if eos_token_id is not None:
+            gen_kwargs["eos_token_id"] = eos_token_id
+        if pad_token_id is not None:
+            gen_kwargs["pad_token_id"] = pad_token_id
+        elif eos_token_id is not None:
+            gen_kwargs["pad_token_id"] = eos_token_id
+        return gen_kwargs
 
     def generate(self, prompt: str, system_prompt: str | None = None) -> str:
         import torch
@@ -57,31 +124,17 @@ class HFChatModelClient:
         self._load()
         assert self.model is not None
         assert self.tokenizer is not None
+        self._sanitize_model_generation_config()
         messages = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
-        if getattr(self.tokenizer, "chat_template", None):
-            text = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        else:
-            prefix = f"{system_prompt}\n\n" if system_prompt else ""
-            text = f"{prefix}{prompt}"
-        inputs = self.tokenizer(text, return_tensors="pt")
-        if self.device.startswith("cuda") and not self.device_map:
-            inputs = {key: value.cuda() for key, value in inputs.items()}
+        inputs = self._tokenize_messages(messages)
+        input_device = self._get_model_input_device()
+        inputs = {key: value.to(input_device) if hasattr(value, "to") else value for key, value in inputs.items()}
+        gen_kwargs = self._build_generation_kwargs()
         with torch.no_grad():
-            gen_config = copy.deepcopy(self.model.generation_config)
-            gen_config.max_new_tokens = self.max_new_tokens
-            gen_config.do_sample = False
-            gen_config.pad_token_id = self.tokenizer.eos_token_id
-            gen_config.eos_token_id = self.tokenizer.eos_token_id
-            for name in ("max_length", "temperature", "top_p"):
-                if hasattr(gen_config, name):
-                    setattr(gen_config, name, None)
-            outputs = self.model.generate(
-                **inputs,
-                generation_config=gen_config,
-            )
+            outputs = self.model.generate(**inputs, **gen_kwargs)
         generated = outputs[0][inputs["input_ids"].shape[1]:]
         return self.tokenizer.decode(generated, skip_special_tokens=True).strip()
 
