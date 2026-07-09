@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+from collections.abc import Mapping
 from typing import Any
 
 
@@ -93,7 +94,7 @@ class HFChatModelClient:
                     add_generation_prompt=True,
                     return_tensors="pt",
                 )
-                if isinstance(input_ids, dict):
+                if isinstance(input_ids, Mapping) or hasattr(input_ids, "items"):
                     return dict(input_ids)
                 return {"input_ids": input_ids}
             except TypeError:

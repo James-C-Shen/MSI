@@ -1,6 +1,7 @@
 import unittest
 
 import torch
+from transformers.tokenization_utils_base import BatchEncoding
 
 from te_msi.pipeline.model_client import HFChatModelClient
 
@@ -31,10 +32,12 @@ class _FakeTokenizer:
 class _FakeBatchTemplateTokenizer(_FakeTokenizer):
     def apply_chat_template(self, messages, add_generation_prompt=True, return_tensors=None, tokenize=False):
         del messages, add_generation_prompt, return_tensors, tokenize
-        return {
-            "input_ids": torch.tensor([[10, 11, 12]], dtype=torch.long),
-            "attention_mask": torch.tensor([[1, 1, 1]], dtype=torch.long),
-        }
+        return BatchEncoding(
+            {
+                "input_ids": torch.tensor([[10, 11, 12]], dtype=torch.long),
+                "attention_mask": torch.tensor([[1, 1, 1]], dtype=torch.long),
+            }
+        )
 
 
 class _FakeEmbeddings:
