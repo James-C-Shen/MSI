@@ -14,6 +14,12 @@ from te_msi.allocation.schemas import (
     UtilityEstimate,
 )
 from te_msi.allocation.searcher import BaseConstrainedActionSearcher, BootstrapConstrainedActionSearcher
+from te_msi.allocation.transforms import (
+    TransformResult,
+    abstract_information_unit,
+    obfuscate_information_unit,
+    transform_information_unit,
+)
 from te_msi.allocation.utility_estimator import BaseUtilityEstimator, PlaceholderUtilityEstimator
 
 __all__ = [
@@ -32,5 +38,9 @@ __all__ = [
     "PlaceholderExposureEstimator",
     "PlaceholderUtilityEstimator",
     "TEMSIPipelineResult",
+    "TransformResult",
     "UtilityEstimate",
+    "abstract_information_unit",
+    "obfuscate_information_unit",
+    "transform_information_unit",
 ]

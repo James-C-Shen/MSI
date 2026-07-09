@@ -80,6 +80,9 @@ class BootstrapConstrainedActionSearcher(BaseConstrainedActionSearcher):
         else:
             action = InformationAction.LOCAL
         candidate = self._candidate_for_action(candidates.get(unit_id, []), action)
+        metadata = {"source_unit": dict(unit)}
+        if candidate and "transform" in candidate.metadata:
+            metadata["transform"] = candidate.metadata["transform"]
         return AllocatedInformationUnit(
             unit_id=unit_id,
             raw_content=str(unit.get("raw_content", unit.get("text", ""))),
@@ -90,7 +93,7 @@ class BootstrapConstrainedActionSearcher(BaseConstrainedActionSearcher):
             transformed_content=candidate.transformed_content if candidate else None,
             visible_to_cloud=candidate.visible_to_cloud if candidate else action != InformationAction.LOCAL,
             span=unit.get("span"),
-            metadata={"source_unit": dict(unit)},
+            metadata=metadata,
         )
 
     @staticmethod
