@@ -28,6 +28,15 @@ class _FakeTokenizer:
         return "decoded response"
 
 
+class _FakeBatchTemplateTokenizer(_FakeTokenizer):
+    def apply_chat_template(self, messages, add_generation_prompt=True, return_tensors=None, tokenize=False):
+        del messages, add_generation_prompt, return_tensors, tokenize
+        return {
+            "input_ids": torch.tensor([[10, 11, 12]], dtype=torch.long),
+            "attention_mask": torch.tensor([[1, 1, 1]], dtype=torch.long),
+        }
+
+
 class _FakeEmbeddings:
     def __init__(self, device: torch.device) -> None:
         self.weight = torch.empty(1, device=device)
@@ -103,6 +112,17 @@ class HFChatModelClientGenerationKwargsTest(unittest.TestCase):
         client.generate("hello")
 
         self.assertEqual(client.model.generate_input_device, device)
+
+    def test_generate_accepts_chat_template_batch_encoding_outputs(self):
+        client = HFChatModelClient("fake", max_new_tokens=8)
+        client.model = _FakeModel(torch.device("cpu"))
+        client.tokenizer = _FakeBatchTemplateTokenizer()
+
+        result = client.generate("hello")
+
+        self.assertEqual(result, "decoded response")
+        self.assertIn("attention_mask", client.model.generate_kwargs)
+        self.assertEqual(client.model.generate_kwargs["input_ids"].shape, torch.Size([1, 3]))
 
 
 if __name__ == "__main__":

@@ -93,6 +93,8 @@ class HFChatModelClient:
                     add_generation_prompt=True,
                     return_tensors="pt",
                 )
+                if isinstance(input_ids, dict):
+                    return dict(input_ids)
                 return {"input_ids": input_ids}
             except TypeError:
                 text = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
