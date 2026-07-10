@@ -1,0 +1,106 @@
+"""Serializable Fast-TIE result schemas."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass
+class UnitExposureFeatures:
+    unit_id: str
+    semantic_category: str
+    action: str
+    privacy_risk: float
+    task_dependency: float
+    raw_content: str | None
+    transformed_content: str | None
+    visible_to_cloud: bool
+    direct_visibility: float
+    recoverability: float
+    semantic_preservation: float
+    indirect_inference: float
+    learnable_exposure: float
+    sensitive_exposure: float
+    avoidable_exposure: float
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "unit_id": self.unit_id,
+            "semantic_category": self.semantic_category,
+            "action": self.action,
+            "privacy_risk": float(self.privacy_risk),
+            "task_dependency": float(self.task_dependency),
+            "raw_content": self.raw_content,
+            "transformed_content": self.transformed_content,
+            "visible_to_cloud": bool(self.visible_to_cloud),
+            "direct_visibility": float(self.direct_visibility),
+            "recoverability": float(self.recoverability),
+            "semantic_preservation": float(self.semantic_preservation),
+            "indirect_inference": float(self.indirect_inference),
+            "learnable_exposure": float(self.learnable_exposure),
+            "sensitive_exposure": float(self.sensitive_exposure),
+            "avoidable_exposure": float(self.avoidable_exposure),
+            "metadata": dict(self.metadata),
+        }
+
+
+@dataclass
+class JointExposureRecord:
+    template_name: str
+    matched_categories: list[str]
+    category_scores: dict[str, float]
+    coverage: float
+    template_weight: float
+    joint_score: float
+    activated: bool
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "template_name": self.template_name,
+            "matched_categories": list(self.matched_categories),
+            "category_scores": {key: float(value) for key, value in self.category_scores.items()},
+            "coverage": float(self.coverage),
+            "template_weight": float(self.template_weight),
+            "joint_score": float(self.joint_score),
+            "activated": bool(self.activated),
+            "metadata": dict(self.metadata),
+        }
+
+
+@dataclass
+class ExposureResult:
+    estimator: str
+    estimator_type: str
+    total_exposure: float
+    raw_score: float
+    sensitivity_weighted_exposure: float
+    avoidable_exposure: float
+    joint_exposure: float
+    metadata_exposure: float
+    unit_exposures: list[UnitExposureFeatures]
+    joint_exposures: list[JointExposureRecord]
+    metadata_exposure_details: dict[str, Any]
+    weights: dict[str, float]
+    warnings: list[str]
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "estimator": self.estimator,
+            "estimator_type": self.estimator_type,
+            "total_exposure": float(self.total_exposure),
+            "raw_score": float(self.raw_score),
+            "sensitivity_weighted_exposure": float(self.sensitivity_weighted_exposure),
+            "avoidable_exposure": float(self.avoidable_exposure),
+            "joint_exposure": float(self.joint_exposure),
+            "metadata_exposure": float(self.metadata_exposure),
+            "unit_exposures": [unit.to_dict() for unit in self.unit_exposures],
+            "joint_exposures": [record.to_dict() for record in self.joint_exposures],
+            "metadata_exposure_details": dict(self.metadata_exposure_details),
+            "weights": {key: float(value) for key, value in self.weights.items()},
+            "warnings": list(self.warnings),
+            "metadata": dict(self.metadata),
+        }

@@ -96,6 +96,7 @@ class ActionComparisonDryRunTests(unittest.TestCase):
             "cloud_observation",
             "minimal_cloud_request",
             "simple_exposure",
+            "fast_tie",
             "cloud_response",
             "final_response",
             "metadata",

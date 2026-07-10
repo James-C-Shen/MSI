@@ -14,6 +14,8 @@ from te_msi.allocation.policy_library import (
 )
 from te_msi.allocation.simple_exposure import compute_simple_exposure
 from te_msi.allocation.schemas import AllocationPolicy, CloudObservation
+from te_msi.exposure.config import FastTIEConfig
+from te_msi.exposure.fast_tie import FastTIEEstimator
 from te_msi.pipeline.model_client import HFChatModelClient
 from te_msi.pipeline.te_msi_pipeline import (
     TE_MSI_THREAT_MODEL,
@@ -138,11 +140,30 @@ def negated_history_preservation_issues(policy_result: dict[str, Any]) -> list[s
 def _comparison_summary(policy_results: list[dict[str, Any]]) -> dict[str, Any]:
     policies = []
     for result in policy_results:
-        exposure = result["simple_exposure"]["total_exposure"]
+        simple_result = result.get("simple_exposure")
+        fast_tie_result = result.get("fast_tie")
+        simple_exposure = simple_result.get("total_exposure") if isinstance(simple_result, dict) else None
+        fast_tie_total = fast_tie_result.get("total_exposure") if isinstance(fast_tie_result, dict) else None
         policies.append(
             {
                 "policy_name": result["policy_name"],
-                "total_exposure": exposure,
+                "total_exposure": simple_exposure,
+                "simple_exposure": simple_exposure,
+                "fast_tie_total_exposure": fast_tie_total,
+                "fast_tie_sensitive_exposure": (
+                    fast_tie_result.get("sensitivity_weighted_exposure")
+                    if isinstance(fast_tie_result, dict)
+                    else None
+                ),
+                "fast_tie_avoidable_exposure": (
+                    fast_tie_result.get("avoidable_exposure") if isinstance(fast_tie_result, dict) else None
+                ),
+                "fast_tie_joint_exposure": (
+                    fast_tie_result.get("joint_exposure") if isinstance(fast_tie_result, dict) else None
+                ),
+                "fast_tie_metadata_exposure": (
+                    fast_tie_result.get("metadata_exposure") if isinstance(fast_tie_result, dict) else None
+                ),
                 "num_visible_units": result["cloud_observation"]["metadata"]["num_visible_units"],
                 "action_distribution": result["cloud_observation"]["metadata"]["actions"],
                 "minimal_cloud_request_length": len(result["minimal_cloud_request"]),
@@ -151,13 +172,24 @@ def _comparison_summary(policy_results: list[dict[str, Any]]) -> dict[str, Any]:
                 "negated_history_preserved": not negated_history_preservation_issues(result),
             }
         )
-    sorted_names = [item["policy_name"] for item in sorted(policies, key=lambda item: item["total_exposure"])]
+    simple_policies = [item for item in policies if item["simple_exposure"] is not None]
+    fast_tie_policies = [item for item in policies if item["fast_tie_total_exposure"] is not None]
+    sorted_names = [
+        item["policy_name"] for item in sorted(simple_policies, key=lambda item: item["simple_exposure"])
+    ]
+    sorted_fast_tie = [
+        item["policy_name"]
+        for item in sorted(fast_tie_policies, key=lambda item: item["fast_tie_total_exposure"])
+    ]
     return {
         "num_policies": len(policy_results),
         "policies": policies,
         "sorted_by_exposure": sorted_names,
         "lowest_exposure_policy": sorted_names[0] if sorted_names else None,
         "highest_exposure_policy": sorted_names[-1] if sorted_names else None,
+        "sorted_by_fast_tie": sorted_fast_tie,
+        "lowest_fast_tie_policy": sorted_fast_tie[0] if sorted_fast_tie else None,
+        "highest_fast_tie_policy": sorted_fast_tie[-1] if sorted_fast_tie else None,
     }
 
 
@@ -176,6 +208,12 @@ class ActionComparisonRunner:
         skip_local_refine: bool = True,
         run_cloud: bool = False,
         request_format: str = "minimal",
+        exposure_estimator: str = "both",
+        embedding_model_path: str | None = None,
+        enable_exposure_embeddings: bool = True,
+        enable_indirect_inference: bool = True,
+        enable_joint_exposure: bool = True,
+        enable_metadata_exposure: bool = True,
     ) -> None:
         self.checkpoint_dir = checkpoint_dir
         self.backbone_path = backbone_path
@@ -189,6 +227,14 @@ class ActionComparisonRunner:
         self.skip_local_refine = skip_local_refine
         self.run_cloud = run_cloud
         self.request_format = request_format
+        if exposure_estimator not in {"fast_tie_v1", "simple", "both", "none"}:
+            raise ValueError(f"Unknown exposure estimator mode: {exposure_estimator}")
+        self.exposure_estimator = exposure_estimator
+        self.embedding_model_path = embedding_model_path
+        self.enable_exposure_embeddings = enable_exposure_embeddings
+        self.enable_indirect_inference = enable_indirect_inference
+        self.enable_joint_exposure = enable_joint_exposure
+        self.enable_metadata_exposure = enable_metadata_exposure
 
     def run(
         self,
@@ -221,6 +267,17 @@ class ActionComparisonRunner:
         selected_policies = _select_policies(policy_names)
         cloud_client = None
         cloud_generate_calls = 0
+        fast_tie_estimator = None
+        if self.exposure_estimator in {"fast_tie_v1", "both"}:
+            fast_tie_estimator = FastTIEEstimator(
+                FastTIEConfig(
+                    embedding_model_path=self.embedding_model_path,
+                    enable_semantic_embeddings=self.enable_exposure_embeddings,
+                    enable_indirect_inference=self.enable_indirect_inference,
+                    enable_joint_exposure=self.enable_joint_exposure,
+                    enable_metadata_exposure=self.enable_metadata_exposure,
+                )
+            )
         if self.run_cloud and not self.dry_run:
             cloud_client = HFChatModelClient(self.cloud_model_path, device=self.device, torch_dtype=self.torch_dtype)
         try:
@@ -231,7 +288,22 @@ class ActionComparisonRunner:
                     request = build_readable_cloud_request(cloud_observation, instruction)
                 else:
                     request = build_minimal_cloud_request(cloud_observation, instruction)
-                simple_exposure = compute_simple_exposure(allocation)
+                simple_exposure = (
+                    compute_simple_exposure(allocation)
+                    if self.exposure_estimator in {"simple", "both"}
+                    else None
+                )
+                fast_tie = (
+                    fast_tie_estimator.estimate(
+                        task=task,
+                        information_units=units,
+                        allocation_policy=allocation,
+                        cloud_observation=cloud_observation,
+                        minimal_cloud_request=request,
+                    )
+                    if fast_tie_estimator is not None
+                    else None
+                )
                 if self.dry_run or not self.run_cloud:
                     # Dry-run is a pre-flight static check, not a cloud utility
                     # evaluation. It must not load cloud or local LLM weights.
@@ -243,13 +315,11 @@ class ActionComparisonRunner:
                     cloud_response = cloud_client.generate(request)
                     cloud_generate_calls += 1
                     final_response = cloud_response
-                policy_results.append(
-                    {
+                policy_result = {
                         "policy_name": policy.name,
                         "allocation_policy": allocation.to_dict(),
                         "cloud_observation": cloud_observation.to_dict(),
                         "minimal_cloud_request": request,
-                        "simple_exposure": simple_exposure,
                         "cloud_response": cloud_response,
                         "final_response": final_response,
                         "metadata": {
@@ -261,7 +331,11 @@ class ActionComparisonRunner:
                             "threat_model": dict(TE_MSI_THREAT_MODEL),
                         },
                     }
-                )
+                if simple_exposure is not None:
+                    policy_result["simple_exposure"] = simple_exposure
+                if fast_tie is not None:
+                    policy_result["fast_tie"] = fast_tie.to_dict()
+                policy_results.append(policy_result)
         finally:
             if cloud_client is not None:
                 cloud_client.unload()
@@ -271,6 +345,15 @@ class ActionComparisonRunner:
             "cloud_model_reused_across_policies": cloud_client is not None and cloud_generate_calls > 1,
             "cloud_client_instances": 1 if cloud_client is not None else 0,
             "cloud_generate_calls": cloud_generate_calls,
+        }
+        semantic_backend = getattr(fast_tie_estimator, "semantic_backend", None)
+        fast_tie_runtime = {
+            "enabled": fast_tie_estimator is not None,
+            "semantic_backend_class": type(semantic_backend).__name__ if semantic_backend is not None else None,
+            "semantic_model_load_count": int(getattr(semantic_backend, "model_load_count", 0)),
+            "embedding_cache_size": len(getattr(semantic_backend, "embedding_cache", {})),
+            "similarity_cache_size": len(getattr(semantic_backend, "similarity_cache", {})),
+            "semantic_encode_count": int(getattr(semantic_backend, "encode_count", 0)),
         }
         for result in policy_results:
             result["metadata"]["model_loading"] = dict(model_loading)
@@ -288,6 +371,15 @@ class ActionComparisonRunner:
                 "run_cloud": self.run_cloud,
                 "skip_local_refine": self.skip_local_refine,
                 "request_format": self.request_format,
+                "exposure_estimator": self.exposure_estimator,
+                "embedding_model_path": self.embedding_model_path,
+                "exposure_components": {
+                    "semantic_embeddings": self.enable_exposure_embeddings,
+                    "indirect_inference": self.enable_indirect_inference,
+                    "joint_exposure": self.enable_joint_exposure,
+                    "metadata_exposure": self.enable_metadata_exposure,
+                },
+                "fast_tie_runtime": fast_tie_runtime,
                 "selected_policies": [policy.name for policy in selected_policies],
                 "model_loading": model_loading,
                 "threat_model": dict(TE_MSI_THREAT_MODEL),

@@ -28,10 +28,24 @@ REQUIRED_POLICY_FIELDS = {
     "allocation_policy",
     "cloud_observation",
     "minimal_cloud_request",
-    "simple_exposure",
     "cloud_response",
     "final_response",
     "metadata",
+}
+REQUIRED_FAST_TIE_FIELDS = {
+    "estimator",
+    "estimator_type",
+    "total_exposure",
+    "raw_score",
+    "sensitivity_weighted_exposure",
+    "avoidable_exposure",
+    "joint_exposure",
+    "metadata_exposure",
+    "unit_exposures",
+    "joint_exposures",
+    "metadata_exposure_details",
+    "weights",
+    "warnings",
 }
 REQUIRED_EXPOSURE_FIELDS = {
     "estimator",
@@ -97,6 +111,25 @@ def _total_exposure(result: dict[str, Any]) -> float:
         return -1.0
 
 
+def _fast_tie_payload(result: dict[str, Any]) -> dict[str, Any] | None:
+    payload = result.get("fast_tie")
+    return payload if isinstance(payload, dict) else None
+
+
+def _fast_tie_value(result: dict[str, Any], field: str) -> float | None:
+    payload = _fast_tie_payload(result)
+    if payload is None:
+        return None
+    try:
+        return float(payload.get(field))
+    except (TypeError, ValueError):
+        return None
+
+
+def _format_score(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.4f}"
+
+
 def _summary_entries(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
     entries = data.get("comparison_summary", {}).get("policies", [])
     return {
@@ -115,6 +148,9 @@ def validate_comparison(
     forbidden_protected_cloud_strings: list[str] | None = None,
     require_negated_history_preserved: bool = False,
     check_exposure_ordering: bool = False,
+    check_fast_tie: bool = False,
+    check_fast_tie_range: bool = False,
+    check_fast_tie_ordering: bool = False,
     strict: bool = False,
 ) -> ValidationReport:
     report = ValidationReport()
@@ -134,6 +170,7 @@ def validate_comparison(
             f"Policy mismatch: expected {expected_policies}, got {names}",
         )
 
+    exposure_mode = str(data.get("metadata", {}).get("exposure_estimator", "simple"))
     for index, result in enumerate(results):
         policy_name = str(result.get("policy_name", f"index-{index}"))
         missing = REQUIRED_POLICY_FIELDS - set(result)
@@ -142,21 +179,78 @@ def validate_comparison(
             not missing,
             f"{policy_name}: missing required fields {sorted(missing)}",
         )
-        exposure = _total_exposure(result)
-        report.record(
-            "simple exposure range",
-            0.0 <= exposure <= 1.0,
-            f"{policy_name}: total_exposure {exposure} is outside [0, 1]",
-        )
-        raw_exposure_payload = result.get("simple_exposure", {})
-        exposure_payload = raw_exposure_payload if isinstance(raw_exposure_payload, dict) else {}
-        missing_exposure = REQUIRED_EXPOSURE_FIELDS - set(exposure_payload)
-        report.record(
-            "simple exposure schema",
-            not missing_exposure and exposure_payload.get("estimator") == "simple_action_weighted_v0",
-            f"{policy_name}: invalid simple exposure payload; missing={sorted(missing_exposure)}, "
-            f"estimator={exposure_payload.get('estimator')!r}",
-        )
+        raw_exposure_payload = result.get("simple_exposure")
+        exposure_payload = raw_exposure_payload if isinstance(raw_exposure_payload, dict) else None
+        if exposure_mode in {"simple", "both"}:
+            report.record(
+                "simple exposure schema",
+                exposure_payload is not None,
+                f"{policy_name}: simple_exposure is required for mode {exposure_mode}",
+            )
+        if exposure_payload is not None:
+            exposure = _total_exposure(result)
+            report.record(
+                "simple exposure range",
+                0.0 <= exposure <= 1.0,
+                f"{policy_name}: total_exposure {exposure} is outside [0, 1]",
+            )
+            missing_exposure = REQUIRED_EXPOSURE_FIELDS - set(exposure_payload)
+            report.record(
+                "simple exposure schema",
+                not missing_exposure and exposure_payload.get("estimator") == "simple_action_weighted_v0",
+                f"{policy_name}: invalid simple exposure payload; missing={sorted(missing_exposure)}, "
+                f"estimator={exposure_payload.get('estimator')!r}",
+            )
+
+        if check_fast_tie or check_fast_tie_range or check_fast_tie_ordering:
+            fast_tie = _fast_tie_payload(result)
+            missing_fast_tie = REQUIRED_FAST_TIE_FIELDS - set(fast_tie or {})
+            report.record(
+                "fast-tie schema",
+                fast_tie is not None
+                and not missing_fast_tie
+                and fast_tie.get("estimator") == "fast_tie_v1"
+                and fast_tie.get("estimator_type") == "lightweight_task_aware_exposure_surrogate",
+                f"{policy_name}: invalid Fast-TIE payload; missing={sorted(missing_fast_tie)}",
+            )
+        if check_fast_tie_range:
+            fast_tie = _fast_tie_payload(result) or {}
+            scalar_fields = (
+                "total_exposure",
+                "raw_score",
+                "sensitivity_weighted_exposure",
+                "avoidable_exposure",
+                "joint_exposure",
+                "metadata_exposure",
+            )
+            for field_name in scalar_fields:
+                value = _fast_tie_value(result, field_name)
+                report.record(
+                    "fast-tie range",
+                    value is not None and 0.0 <= value <= 1.0,
+                    f"{policy_name}: Fast-TIE {field_name}={value!r} is outside [0, 1]",
+                )
+            unit_fields = (
+                "direct_visibility",
+                "recoverability",
+                "semantic_preservation",
+                "indirect_inference",
+                "learnable_exposure",
+                "sensitive_exposure",
+                "avoidable_exposure",
+            )
+            for unit in fast_tie.get("unit_exposures", []):
+                unit_id = str(unit.get("unit_id", "unknown"))
+                for field_name in unit_fields:
+                    try:
+                        value = float(unit.get(field_name))
+                    except (TypeError, ValueError):
+                        value = -1.0
+                    report.record(
+                        "fast-tie range",
+                        0.0 <= value <= 1.0,
+                        f"{policy_name}/{unit_id}: {field_name}={value!r} is outside [0, 1]",
+                    )
 
     for sensitive in forbidden_protected_cloud_strings or []:
         for policy_name, result in by_name.items():
@@ -198,6 +292,34 @@ def validate_comparison(
                 "exposure ordering",
                 highest == "all_retain",
                 f"comparison_summary.highest_exposure_policy is {highest!r}, expected 'all_retain'",
+            )
+
+    if check_fast_tie_ordering:
+        all_retain = by_name.get("all_retain")
+        if all_retain is None:
+            report.record("fast-tie ordering", False, "all_retain is missing; Fast-TIE ordering cannot be checked")
+        else:
+            baseline = _fast_tie_value(all_retain, "total_exposure")
+            report.record(
+                "fast-tie ordering",
+                baseline is not None,
+                "all_retain has no Fast-TIE total_exposure",
+            )
+            if baseline is not None:
+                for policy_name, result in by_name.items():
+                    if policy_name == "all_retain":
+                        continue
+                    value = _fast_tie_value(result, "total_exposure")
+                    report.record(
+                        "fast-tie ordering",
+                        value is not None and baseline > value,
+                        f"all_retain Fast-TIE {baseline:.4f} is not greater than {policy_name} {value!r}",
+                    )
+            highest = data.get("comparison_summary", {}).get("highest_fast_tie_policy")
+            report.record(
+                "fast-tie ordering",
+                highest == "all_retain",
+                f"comparison_summary.highest_fast_tie_policy is {highest!r}, expected 'all_retain'",
             )
 
     model_loading = data.get("metadata", {}).get("model_loading", {})
@@ -279,6 +401,13 @@ def validate_comparison(
                 entry.get("negated_history_preserved") == (not negated_history_preservation_issues(result)),
                 f"{policy_name}: negated_history_preserved summary is inconsistent",
             )
+            fast_tie_total = _fast_tie_value(result, "total_exposure")
+            if fast_tie_total is not None:
+                report.record(
+                    "comparison summary",
+                    entry.get("fast_tie_total_exposure") == fast_tie_total,
+                    f"{policy_name}: fast_tie_total_exposure summary is inconsistent",
+                )
 
     return report
 
@@ -298,6 +427,26 @@ def render_console_table(data: dict[str, Any]) -> str:
             f"{actions['abstract']:>10}{actions['obfuscate']:>12}{actions['retain']:>8}"
             f"{_total_exposure(result):>11.4f}{identity:>11}"
         )
+    if any(_fast_tie_payload(result) is not None for result in _policy_results(data)):
+        lines.extend(
+            [
+                "",
+                "Fast-TIE Exposure Comparison",
+                "-" * 108,
+                f"{'policy':<22}{'visible':>8}{'simple':>11}{'fast-tie':>11}{'sensitive':>12}"
+                f"{'avoidable':>12}{'joint':>11}{'metadata':>11}",
+            ]
+        )
+        for result in _policy_results(data):
+            simple = _total_exposure(result) if isinstance(result.get("simple_exposure"), dict) else None
+            lines.append(
+                f"{str(result.get('policy_name', '')):<22}{len(_visible_units(result)):>8}"
+                f"{_format_score(simple):>11}{_format_score(_fast_tie_value(result, 'total_exposure')):>11}"
+                f"{_format_score(_fast_tie_value(result, 'sensitivity_weighted_exposure')):>12}"
+                f"{_format_score(_fast_tie_value(result, 'avoidable_exposure')):>12}"
+                f"{_format_score(_fast_tie_value(result, 'joint_exposure')):>11}"
+                f"{_format_score(_fast_tie_value(result, 'metadata_exposure')):>11}"
+            )
     lines.extend(["", "Cloud-visible Information", "-" * 88])
     for result in _policy_results(data):
         lines.append(f"[{result.get('policy_name', '')}]")
@@ -307,6 +456,31 @@ def render_console_table(data: dict[str, Any]) -> str:
         else:
             for unit in visible:
                 lines.append(f"- {unit.get('semantic_category', '')}: {unit.get('content', '')}")
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+def render_fast_tie_units(data: dict[str, Any]) -> str:
+    lines: list[str] = []
+    for result in _policy_results(data):
+        payload = _fast_tie_payload(result)
+        if payload is None:
+            continue
+        lines.append(f"[{result.get('policy_name', '')} unit exposure]")
+        for unit in payload.get("unit_exposures", []):
+            lines.append(
+                f"{unit.get('unit_id', '')} {unit.get('semantic_category', '')} {unit.get('action', '')}:"
+            )
+            lines.append(
+                "  "
+                f"V={float(unit.get('direct_visibility', 0.0)):.4f} "
+                f"R={float(unit.get('recoverability', 0.0)):.4f} "
+                f"S={float(unit.get('semantic_preservation', 0.0)):.4f} "
+                f"F={float(unit.get('indirect_inference', 0.0)):.4f} "
+                f"L={float(unit.get('learnable_exposure', 0.0)):.4f} "
+                f"sensitive={float(unit.get('sensitive_exposure', 0.0)):.4f} "
+                f"avoidable={float(unit.get('avoidable_exposure', 0.0)):.4f}"
+            )
         lines.append("")
     return "\n".join(lines).rstrip()
 
@@ -324,12 +498,14 @@ def render_markdown_summary(data: dict[str, Any], report: ValidationReport) -> s
         f"- Domain: `{task.get('domain', '')}`",
         f"- Cloud model: `{metadata.get('cloud_model_path', '')}`",
         f"- Dry run: `{str(bool(metadata.get('dry_run'))).lower()}`",
+        f"- Exposure estimator: `{metadata.get('exposure_estimator', 'simple')}`",
+        f"- Embedding model: `{metadata.get('embedding_model_path', '')}`",
         f"- Policies: `{', '.join(str(result.get('policy_name', '')) for result in results)}`",
         "",
         "## Policy Comparison",
         "",
-        "| Policy | Visible IUs | Local | Abstract | Obfuscate | Retain | Exposure | Identity Visible |",
-        "|---|---:|---:|---:|---:|---:|---:|---|",
+        "| Policy | Visible IUs | Local | Abstract | Obfuscate | Retain | Simple | Fast-TIE | Sensitive | Avoidable | Joint | Metadata | Identity Visible |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for result in results:
         actions = _action_distribution(result)
@@ -337,7 +513,12 @@ def render_markdown_summary(data: dict[str, Any], report: ValidationReport) -> s
         lines.append(
             f"| {result.get('policy_name', '')} | {len(_visible_units(result))} | {actions['local']} | "
             f"{actions['abstract']} | {actions['obfuscate']} | {actions['retain']} | "
-            f"{_total_exposure(result):.4f} | {identity} |"
+            f"{_format_score(_total_exposure(result) if isinstance(result.get('simple_exposure'), dict) else None)} | "
+            f"{_format_score(_fast_tie_value(result, 'total_exposure'))} | "
+            f"{_format_score(_fast_tie_value(result, 'sensitivity_weighted_exposure'))} | "
+            f"{_format_score(_fast_tie_value(result, 'avoidable_exposure'))} | "
+            f"{_format_score(_fast_tie_value(result, 'joint_exposure'))} | "
+            f"{_format_score(_fast_tie_value(result, 'metadata_exposure'))} | {identity} |"
         )
 
     lines.extend(["", "## Cloud-visible Information", ""])
@@ -372,6 +553,9 @@ def render_markdown_summary(data: dict[str, Any], report: ValidationReport) -> s
         ("negation preservation", "Negation preservation"),
         ("exposure ordering", "Exposure ordering"),
         ("model loading reuse", "Model loading reuse"),
+        ("fast-tie schema", "Fast-TIE schema"),
+        ("fast-tie range", "Fast-TIE range"),
+        ("fast-tie ordering", "Fast-TIE ordering"),
     ]
     for key, label in desired_checks:
         status = report.checks.get(key)
@@ -413,6 +597,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--require-negated-history-preserved", action="store_true")
     parser.add_argument("--check-exposure-ordering", action="store_true")
+    parser.add_argument("--check-fast-tie", action="store_true")
+    parser.add_argument("--print-fast-tie-units", action="store_true")
+    parser.add_argument("--check-fast-tie-range", action="store_true")
+    parser.add_argument("--check-fast-tie-ordering", action="store_true")
     parser.add_argument("--print-table", action="store_true")
     parser.add_argument("--out-summary", default=None, help="Write a Markdown comparison summary")
     parser.add_argument("--strict", action="store_true", help="Also validate comparison_summary consistency")
@@ -440,10 +628,15 @@ def main(argv: list[str] | None = None) -> int:
         forbidden_protected_cloud_strings=args.forbid_protected_cloud_string,
         require_negated_history_preserved=args.require_negated_history_preserved,
         check_exposure_ordering=args.check_exposure_ordering,
+        check_fast_tie=args.check_fast_tie,
+        check_fast_tie_range=args.check_fast_tie_range,
+        check_fast_tie_ordering=args.check_fast_tie_ordering,
         strict=args.strict,
     )
     if args.print_table:
         print(render_console_table(data))
+    if args.print_fast_tie_units:
+        print(render_fast_tie_units(data))
     if args.out_summary:
         summary_path = Path(args.out_summary)
         summary_path.parent.mkdir(parents=True, exist_ok=True)

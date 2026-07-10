@@ -46,6 +46,19 @@ def main() -> None:
     parser.add_argument("--skip-local-refine", action="store_true")
     parser.add_argument("--run-local-refine", action="store_true")
     parser.add_argument("--request-format", choices=["minimal", "readable"], default="minimal")
+    parser.add_argument(
+        "--exposure-estimator",
+        choices=["fast_tie_v1", "simple", "both", "none"],
+        default="both",
+    )
+    parser.add_argument(
+        "--embedding-model-path",
+        default="/home/shenchenxi/models/all-MiniLM-L6-v2",
+    )
+    parser.add_argument("--disable-exposure-embeddings", action="store_true")
+    parser.add_argument("--disable-indirect-inference", action="store_true")
+    parser.add_argument("--disable-joint-exposure", action="store_true")
+    parser.add_argument("--disable-metadata-exposure", action="store_true")
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
 
@@ -66,6 +79,12 @@ def main() -> None:
         skip_local_refine=skip_local_refine,
         run_cloud=args.run_cloud,
         request_format=args.request_format,
+        exposure_estimator=args.exposure_estimator,
+        embedding_model_path=args.embedding_model_path,
+        enable_exposure_embeddings=not args.disable_exposure_embeddings,
+        enable_indirect_inference=not args.disable_indirect_inference,
+        enable_joint_exposure=not args.disable_joint_exposure,
+        enable_metadata_exposure=not args.disable_metadata_exposure,
     )
     result = runner.run(
         prompt=args.prompt,
