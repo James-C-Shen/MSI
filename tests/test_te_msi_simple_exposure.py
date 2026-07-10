@@ -34,10 +34,26 @@ def _allocated(
 
 
 class SimpleExposureTests(unittest.TestCase):
+    def test_result_contains_comparison_metric_schema(self) -> None:
+        result = compute_simple_exposure(_policy("retain", [_allocated("I1", InformationAction.RETAIN)]))
+        self.assertTrue(
+            {
+                "estimator",
+                "total_exposure",
+                "direct_sensitive_exposure",
+                "avoidable_exposure",
+                "raw_score",
+                "risk_mass",
+                "unit_exposures",
+            }.issubset(result)
+        )
+        self.assertEqual(result["estimator"], "simple_action_weighted_v0")
+
     def test_local_exposure_is_zero(self) -> None:
         result = compute_simple_exposure(_policy("local_only", [_allocated("I1", InformationAction.LOCAL)]))
         self.assertEqual(result["total_exposure"], 0.0)
         self.assertEqual(result["direct_sensitive_exposure"], 0.0)
+        self.assertEqual(result["unit_exposures"][0]["effective_action_weight"], 0.0)
 
     def test_all_retain_exposure_higher_than_privacy_first(self) -> None:
         all_retain = compute_simple_exposure(
@@ -65,6 +81,25 @@ class SimpleExposureTests(unittest.TestCase):
         unit = result["unit_exposures"][0]
         self.assertEqual(unit["effective_action_weight"], 1.0)
         self.assertEqual(unit["weight_adjustment_reason"], "transformed_content_matches_raw_content")
+
+    def test_obfuscation_weight_is_lower_than_retain_when_content_changes(self) -> None:
+        result = compute_simple_exposure(
+            _policy(
+                "age",
+                [
+                    _allocated(
+                        "I1",
+                        InformationAction.OBFUSCATE,
+                        raw="65-year-old",
+                        transformed="older adult",
+                    ),
+                    _allocated("I2", InformationAction.RETAIN, raw="cough", transformed="cough"),
+                ],
+            )
+        )
+        by_id = {unit["unit_id"]: unit for unit in result["unit_exposures"]}
+        self.assertLess(by_id["I1"]["effective_action_weight"], by_id["I2"]["effective_action_weight"])
+        self.assertEqual(by_id["I2"]["effective_action_weight"], 1.0)
 
     def test_total_exposure_in_unit_interval(self) -> None:
         result = compute_simple_exposure(

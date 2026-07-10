@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -35,7 +36,11 @@ def main() -> None:
     parser.add_argument("--domain", default="auto")
     parser.add_argument("--debug-domain", action="store_true")
     parser.add_argument("--debug-calibration", action="store_true")
-    parser.add_argument("--policies", default=None)
+    parser.add_argument(
+        "--policies",
+        default=None,
+        help="Comma-separated policies; defaults to TEMSI_COMPARISON_POLICIES or all policies",
+    )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--run-cloud", action="store_true")
     parser.add_argument("--skip-local-refine", action="store_true")
@@ -44,7 +49,10 @@ def main() -> None:
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
 
-    skip_local_refine = args.skip_local_refine or not args.run_local_refine
+    if args.run_local_refine:
+        parser.error("Action comparison is cloud-only; local refinement is not supported.")
+    skip_local_refine = True
+    policy_names = _parse_policy_names(args.policies or os.environ.get("TEMSI_COMPARISON_POLICIES"))
     runner = ActionComparisonRunner(
         checkpoint_dir=args.checkpoint_dir,
         backbone_path=args.backbone_path,
@@ -64,11 +72,13 @@ def main() -> None:
         task_type=args.task_type,
         instruction=args.instruction,
         domain=args.domain,
-        policy_names=_parse_policy_names(args.policies),
+        policy_names=policy_names,
     )
     rendered = json.dumps(result, ensure_ascii=False, indent=2)
     if args.out:
-        Path(args.out).write_text(rendered + "\n", encoding="utf-8")
+        output_path = Path(args.out)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(rendered + "\n", encoding="utf-8")
     print(rendered)
 
 
