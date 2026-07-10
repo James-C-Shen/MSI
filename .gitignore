@@ -27,3 +27,8 @@ install.cmd
 venv/
 env/
 
+# Local API credentials
+.env
+.env.*
+!.env.example
+

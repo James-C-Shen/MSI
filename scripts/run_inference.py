@@ -312,6 +312,8 @@ def run_dependency_inference(
     parser_type: str = "rule",
     device: str = "auto",
     no_cuda_fallback: bool = False,
+    model_manager: DependencyModelManager | None = None,
+    iu_parser_obj: RuleInformationParser | None = None,
 ) -> dict:
     """Run the existing parse + dependency inference pipeline programmatically."""
     device_str = device
@@ -366,10 +368,11 @@ def run_dependency_inference(
         },
     )
 
-    if parser_type == "rule":
-        iu_parser_obj = RuleInformationParser()
-    else:
-        iu_parser_obj = RuleInformationParser()
+    if iu_parser_obj is None:
+        if parser_type == "rule":
+            iu_parser_obj = RuleInformationParser()
+        else:
+            iu_parser_obj = RuleInformationParser()
 
     information_units = iu_parser_obj.parse(prompt, task)
     normalize_information_units(information_units, task_type=task.task_type, domain=effective_domain, prompt=prompt)
@@ -378,7 +381,8 @@ def run_dependency_inference(
         set_privacy_risk(iu, risk)
     print(f"Parsed {len(information_units)} Information Units", file=sys.stderr)
 
-    model_manager = DependencyModelManager(backbone_path, device=device_str)
+    if model_manager is None:
+        model_manager = DependencyModelManager(backbone_path, device=device_str)
     scores, attn_weights = model_manager.predict(domain_config, task, information_units)
 
     output = {

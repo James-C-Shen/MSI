@@ -17,6 +17,7 @@ class DependencyModelManager:
         self.backbone_path = backbone_path
         self.device = device
         self._models: dict[str, DependencyModel] = {}
+        self.model_load_count = 0
 
     def load_model(self, domain_config: DomainModelConfig) -> DependencyModel:
         """Load or return the cached model for a domain config."""
@@ -37,6 +38,7 @@ class DependencyModelManager:
         model.to(self.device)
         model.eval()
         self._models[checkpoint_path] = model
+        self.model_load_count += 1
         return model
 
     @torch.no_grad()

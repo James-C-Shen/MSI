@@ -1,0 +1,20 @@
+{
+  "estimator": "fast_tie_v1",
+  "estimator_type": "lightweight_task_aware_exposure_surrogate",
+  "config_version": "fast_tie_v1_default_2026_07",
+  "alpha": {
+    "visibility": 0.35,
+    "recoverability": 0.25,
+    "semantic": 0.25,
+    "inference": 0.15
+  },
+  "lambda": {
+    "sensitive": 0.5,
+    "avoidable": 0.25,
+    "joint": 0.2,
+    "metadata": 0.05
+  },
+  "kappa": 2.0,
+  "semantic_embedding_weight": 0.7,
+  "semantic_strategy_weight": 0.3
+}

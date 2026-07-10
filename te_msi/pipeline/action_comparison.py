@@ -16,6 +16,11 @@ from te_msi.allocation.simple_exposure import compute_simple_exposure
 from te_msi.allocation.schemas import AllocationPolicy, CloudObservation
 from te_msi.exposure.config import FastTIEConfig
 from te_msi.exposure.fast_tie import FastTIEEstimator
+from te_msi.exposure.versioning import (
+    fast_tie_config_from_dict,
+    frozen_fast_tie_metadata,
+    load_fast_tie_config,
+)
 from te_msi.pipeline.model_client import HFChatModelClient
 from te_msi.pipeline.te_msi_pipeline import (
     TE_MSI_THREAT_MODEL,
@@ -65,9 +70,9 @@ def _select_policies(policy_names: list[str] | None) -> list[BaseRulePolicy]:
     policies = get_default_policies()
     if not policy_names:
         return policies
-    wanted = set(policy_names)
-    selected = [policy for policy in policies if policy.name in wanted]
-    missing = wanted - {policy.name for policy in selected}
+    by_name = {policy.name: policy for policy in policies}
+    selected = [by_name[name] for name in policy_names if name in by_name]
+    missing = set(policy_names) - set(by_name)
     if missing:
         raise ValueError(f"Unknown policy names: {', '.join(sorted(missing))}")
     return selected
@@ -214,6 +219,7 @@ class ActionComparisonRunner:
         enable_indirect_inference: bool = True,
         enable_joint_exposure: bool = True,
         enable_metadata_exposure: bool = True,
+        fast_tie_config_path: str | None = None,
     ) -> None:
         self.checkpoint_dir = checkpoint_dir
         self.backbone_path = backbone_path
@@ -235,6 +241,8 @@ class ActionComparisonRunner:
         self.enable_indirect_inference = enable_indirect_inference
         self.enable_joint_exposure = enable_joint_exposure
         self.enable_metadata_exposure = enable_metadata_exposure
+        self.fast_tie_config_data = load_fast_tie_config(fast_tie_config_path)
+        self.fast_tie_config_metadata = frozen_fast_tie_metadata(self.fast_tie_config_data)
 
     def run(
         self,
@@ -243,13 +251,18 @@ class ActionComparisonRunner:
         instruction: str,
         domain: str = "auto",
         policy_names: list[str] | None = None,
+        parsed_input: dict[str, Any] | None = None,
+        shared_cloud_client: HFChatModelClient | None = None,
+        shared_fast_tie_estimator: FastTIEEstimator | None = None,
+        model_manager: Any | None = None,
+        iu_parser_obj: Any | None = None,
     ) -> dict[str, Any]:
         if self.run_cloud and not self.dry_run and not self.skip_local_refine:
             raise ValueError(
                 "Action comparison is cloud-only and does not run local refinement; "
                 "set skip_local_refine=True."
             )
-        parsed = parse_prompt_with_existing_pipeline(
+        parsed = parsed_input or parse_prompt_with_existing_pipeline(
             prompt=prompt,
             task_type=task_type,
             instruction=instruction,
@@ -259,6 +272,8 @@ class ActionComparisonRunner:
             domain=domain,
             debug_domain=self.debug_domain,
             debug_calibration=self.debug_calibration,
+            model_manager=model_manager,
+            iu_parser_obj=iu_parser_obj,
         )
         task = parsed["task"]
         units = parsed["information_units"]
@@ -267,19 +282,20 @@ class ActionComparisonRunner:
         selected_policies = _select_policies(policy_names)
         cloud_client = None
         cloud_generate_calls = 0
-        fast_tie_estimator = None
+        fast_tie_estimator = shared_fast_tie_estimator
         if self.exposure_estimator in {"fast_tie_v1", "both"}:
-            fast_tie_estimator = FastTIEEstimator(
-                FastTIEConfig(
-                    embedding_model_path=self.embedding_model_path,
-                    enable_semantic_embeddings=self.enable_exposure_embeddings,
-                    enable_indirect_inference=self.enable_indirect_inference,
-                    enable_joint_exposure=self.enable_joint_exposure,
-                    enable_metadata_exposure=self.enable_metadata_exposure,
-                )
-            )
+            if fast_tie_estimator is None:
+                config = fast_tie_config_from_dict(self.fast_tie_config_data)
+                config.embedding_model_path = self.embedding_model_path
+                config.enable_semantic_embeddings = self.enable_exposure_embeddings
+                config.enable_indirect_inference = self.enable_indirect_inference
+                config.enable_joint_exposure = self.enable_joint_exposure
+                config.enable_metadata_exposure = self.enable_metadata_exposure
+                fast_tie_estimator = FastTIEEstimator(config)
         if self.run_cloud and not self.dry_run:
-            cloud_client = HFChatModelClient(self.cloud_model_path, device=self.device, torch_dtype=self.torch_dtype)
+            cloud_client = shared_cloud_client or HFChatModelClient(
+                self.cloud_model_path, device=self.device, torch_dtype=self.torch_dtype
+            )
         try:
             for policy in selected_policies:
                 allocation = build_policy_from_rule(policy, task, units, candidates)
@@ -334,16 +350,18 @@ class ActionComparisonRunner:
                 if simple_exposure is not None:
                     policy_result["simple_exposure"] = simple_exposure
                 if fast_tie is not None:
-                    policy_result["fast_tie"] = fast_tie.to_dict()
+                    fast_tie_dict = fast_tie.to_dict()
+                    fast_tie_dict.setdefault("metadata", {}).update(self.fast_tie_config_metadata)
+                    policy_result["fast_tie"] = fast_tie_dict
                 policy_results.append(policy_result)
         finally:
-            if cloud_client is not None:
+            if cloud_client is not None and shared_cloud_client is None:
                 cloud_client.unload()
         model_loading = {
             "cloud_model_loaded": cloud_generate_calls > 0,
             "local_model_loaded": False,
             "cloud_model_reused_across_policies": cloud_client is not None and cloud_generate_calls > 1,
-            "cloud_client_instances": 1 if cloud_client is not None else 0,
+                "cloud_client_instances": 1 if cloud_client is not None else 0,
             "cloud_generate_calls": cloud_generate_calls,
         }
         semantic_backend = getattr(fast_tie_estimator, "semantic_backend", None)
@@ -380,6 +398,7 @@ class ActionComparisonRunner:
                     "metadata_exposure": self.enable_metadata_exposure,
                 },
                 "fast_tie_runtime": fast_tie_runtime,
+                **self.fast_tie_config_metadata,
                 "selected_policies": [policy.name for policy in selected_policies],
                 "model_loading": model_loading,
                 "threat_model": dict(TE_MSI_THREAT_MODEL),

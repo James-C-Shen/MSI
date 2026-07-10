@@ -34,6 +34,8 @@ def parse_prompt_with_existing_pipeline(
     domain: str = "auto",
     debug_domain: bool = False,
     debug_calibration: bool = False,
+    model_manager: Any | None = None,
+    iu_parser_obj: Any | None = None,
 ) -> dict[str, Any]:
     """Reuse the existing run_inference parser, router, dependency, and calibration flow."""
     return run_dependency_inference(
@@ -46,6 +48,8 @@ def parse_prompt_with_existing_pipeline(
         domain=domain,
         debug_domain=debug_domain,
         debug_calibration=debug_calibration,
+        model_manager=model_manager,
+        iu_parser_obj=iu_parser_obj,
     )
 
 

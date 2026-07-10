@@ -1,0 +1,88 @@
+"""Frozen Fast-TIE configuration loading and reproducibility hashes."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+from te_msi.exposure.config import FastTIEConfig
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_FAST_TIE_CONFIG_PATH = PROJECT_ROOT / "config" / "fast_tie" / "fast_tie_v1_default_2026_07.json"
+EXPECTED_VERSION = "fast_tie_v1_default_2026_07"
+
+
+def compute_config_sha256(config: dict[str, Any]) -> str:
+    canonical = json.dumps(config, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def load_fast_tie_config(path: str | Path | None = None) -> dict[str, Any]:
+    config_path = Path(path) if path is not None else DEFAULT_FAST_TIE_CONFIG_PATH
+    value = json.loads(config_path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("Frozen Fast-TIE config must be a JSON object")
+    validate_frozen_fast_tie_config(value)
+    return value
+
+
+def validate_frozen_fast_tie_config(config: dict[str, Any]) -> None:
+    if config.get("estimator") != "fast_tie_v1":
+        raise ValueError("Frozen Fast-TIE estimator must be fast_tie_v1")
+    if config.get("estimator_type") != "lightweight_task_aware_exposure_surrogate":
+        raise ValueError("Unexpected Fast-TIE estimator_type")
+    if config.get("config_version") != EXPECTED_VERSION:
+        raise ValueError(f"Unexpected frozen Fast-TIE config_version: {config.get('config_version')!r}")
+    alpha = config.get("alpha")
+    lambdas = config.get("lambda")
+    if not isinstance(alpha, dict) or not isinstance(lambdas, dict):
+        raise ValueError("Frozen Fast-TIE config requires alpha and lambda objects")
+    expected_alpha = {"visibility": 0.35, "recoverability": 0.25, "semantic": 0.25, "inference": 0.15}
+    expected_lambda = {"sensitive": 0.50, "avoidable": 0.25, "joint": 0.20, "metadata": 0.05}
+    for name, expected in expected_alpha.items():
+        if not math.isclose(float(alpha.get(name, -1)), expected, abs_tol=1e-12):
+            raise ValueError(f"Frozen Fast-TIE alpha.{name} changed")
+    for name, expected in expected_lambda.items():
+        if not math.isclose(float(lambdas.get(name, -1)), expected, abs_tol=1e-12):
+            raise ValueError(f"Frozen Fast-TIE lambda.{name} changed")
+    expected_scalars = {
+        "kappa": 2.0,
+        "semantic_embedding_weight": 0.70,
+        "semantic_strategy_weight": 0.30,
+    }
+    for name, expected in expected_scalars.items():
+        if not math.isclose(float(config.get(name, -1)), expected, abs_tol=1e-12):
+            raise ValueError(f"Frozen Fast-TIE {name} changed")
+    fast_tie_config_from_dict(config).validate()
+
+
+def fast_tie_config_from_dict(config: dict[str, Any], **runtime_options: Any) -> FastTIEConfig:
+    alpha = config["alpha"]
+    lambdas = config["lambda"]
+    values = {
+        "alpha_visibility": alpha["visibility"],
+        "alpha_recoverability": alpha["recoverability"],
+        "alpha_semantic": alpha["semantic"],
+        "alpha_inference": alpha["inference"],
+        "lambda_sensitive": lambdas["sensitive"],
+        "lambda_avoidable": lambdas["avoidable"],
+        "lambda_joint": lambdas["joint"],
+        "lambda_metadata": lambdas["metadata"],
+        "kappa": config["kappa"],
+        "semantic_embedding_weight": config["semantic_embedding_weight"],
+        "semantic_strategy_weight": config["semantic_strategy_weight"],
+    }
+    values.update(runtime_options)
+    return FastTIEConfig(**values)
+
+
+def frozen_fast_tie_metadata(config: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "fast_tie_config_version": str(config["config_version"]),
+        "fast_tie_config_sha256": compute_config_sha256(config),
+        "fast_tie_config": json.loads(json.dumps(config)),
+    }

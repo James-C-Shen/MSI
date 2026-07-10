@@ -25,6 +25,8 @@ class HFChatModelClient:
         self.max_new_tokens = max_new_tokens
         self.model = None
         self.tokenizer = None
+        self.model_load_count = 0
+        self.generate_count = 0
 
     def _resolve_dtype(self) -> Any:
         import torch
@@ -60,6 +62,7 @@ class HFChatModelClient:
             self.model = self.model.cuda()
         self._sanitize_model_generation_config()
         self.model.eval()
+        self.model_load_count += 1
 
     def _sanitize_model_generation_config(self) -> None:
         generation_config = getattr(self.model, "generation_config", None)
@@ -138,6 +141,7 @@ class HFChatModelClient:
         gen_kwargs = self._build_generation_kwargs()
         with torch.no_grad():
             outputs = self.model.generate(**inputs, **gen_kwargs)
+        self.generate_count += 1
         generated = outputs[0][inputs["input_ids"].shape[1]:]
         return self.tokenizer.decode(generated, skip_special_tokens=True).strip()
 
