@@ -32,6 +32,12 @@ def main() -> None:
     parser.add_argument("--debug-calibration", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--skip-local-refine", action="store_true")
+    parser.add_argument(
+        "--action-search",
+        choices=["bootstrap", "operationalize_pq"],
+        default="bootstrap",
+        help="Action allocation algorithm; operationalize_pq ports the baseline priority-queue search",
+    )
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
 
@@ -47,6 +53,7 @@ def main() -> None:
         debug_calibration=args.debug_calibration,
         dry_run=args.dry_run,
         skip_local_refine=args.skip_local_refine,
+        action_search_algorithm=args.action_search,
     )
     result = pipeline.run(
         prompt=args.prompt,

@@ -9,7 +9,7 @@ from te_msi.allocation.candidate_generator import ActionCandidateGenerator
 from te_msi.allocation.cloud_observation import CloudObservationBuilder
 from te_msi.allocation.exposure_estimator import PlaceholderExposureEstimator
 from te_msi.allocation.schemas import ActionCandidate, CloudObservation, TEMSIPipelineResult
-from te_msi.allocation.searcher import BootstrapConstrainedActionSearcher
+from te_msi.allocation.searcher import BootstrapConstrainedActionSearcher, OperationalizePriorityQueueSearcher
 from te_msi.allocation.utility_estimator import PlaceholderUtilityEstimator
 from te_msi.pipeline.model_client import HFChatModelClient
 from te_msi.pipeline.result_fusion import fuse_with_local_model
@@ -109,7 +109,10 @@ class TEMSIPipeline:
         debug_calibration: bool = False,
         dry_run: bool = False,
         skip_local_refine: bool = False,
+        action_search_algorithm: str = "bootstrap",
     ) -> None:
+        if action_search_algorithm not in {"bootstrap", "operationalize_pq"}:
+            raise ValueError(f"Unknown action_search_algorithm: {action_search_algorithm}")
         self.checkpoint_dir = checkpoint_dir
         self.backbone_path = backbone_path
         self.cloud_model_path = cloud_model_path
@@ -121,6 +124,7 @@ class TEMSIPipeline:
         self.debug_calibration = debug_calibration
         self.dry_run = dry_run
         self.skip_local_refine = skip_local_refine
+        self.action_search_algorithm = action_search_algorithm
 
     def run(
         self,
@@ -146,7 +150,11 @@ class TEMSIPipeline:
 
         candidate_generator = ActionCandidateGenerator()
         candidates = candidate_generator.generate(units, task)
-        searcher = BootstrapConstrainedActionSearcher()
+        searcher = (
+            OperationalizePriorityQueueSearcher()
+            if self.action_search_algorithm == "operationalize_pq"
+            else BootstrapConstrainedActionSearcher()
+        )
         exposure_estimator = PlaceholderExposureEstimator()
         utility_estimator = PlaceholderUtilityEstimator()
         policy = searcher.search(

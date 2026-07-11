@@ -23,7 +23,11 @@ from te_msi.allocation.schemas import (
     TEMSIPipelineResult,
     UtilityEstimate,
 )
-from te_msi.allocation.searcher import BaseConstrainedActionSearcher, BootstrapConstrainedActionSearcher
+from te_msi.allocation.searcher import (
+    BaseConstrainedActionSearcher,
+    BootstrapConstrainedActionSearcher,
+    OperationalizePriorityQueueSearcher,
+)
 from te_msi.allocation.simple_exposure import compute_simple_exposure
 from te_msi.allocation.transforms import (
     TransformResult,
@@ -46,6 +50,7 @@ __all__ = [
     "BaseUtilityEstimator",
     "BootstrapPolicyWrapper",
     "BootstrapConstrainedActionSearcher",
+    "OperationalizePriorityQueueSearcher",
     "CloudObservation",
     "CloudObservationBuilder",
     "ExposureEstimate",
