@@ -9,6 +9,21 @@ from te_msi.schemas import InformationUnit
 class InformationUnitMergerValidator:
     """Align, deduplicate, and validate IU candidates from all parser stages."""
 
+    broad_categories = {
+        "prompt_content",
+        "content",
+        "background",
+        "prompt_context",
+        "legal_rule",
+        "legal_reasoning",
+        "fact_pattern",
+        "party_argument",
+        "court_conclusion",
+        "task_goal",
+        "constraint",
+        "preference",
+    }
+
     def merge(
         self,
         prompt: str,
@@ -114,11 +129,18 @@ class InformationUnitMergerValidator:
             existing_text = existing.raw_content.lower()
             if text == existing_text:
                 return True
-            if text in existing_text or existing_text in text:
+            same_category = unit.semantic_category == existing.semantic_category
+            if same_category and (text in existing_text or existing_text in text):
                 return True
             if self._overlaps(unit, existing):
-                return True
+                if self._is_broad(unit) != self._is_broad(existing):
+                    continue
+                if same_category or (unit.start, unit.end) == (existing.start, existing.end):
+                    return True
         return False
+
+    def _is_broad(self, unit: InformationUnit) -> bool:
+        return str(unit.semantic_category).lower() in self.broad_categories
 
     def _overlaps(self, left: InformationUnit, right: InformationUnit) -> bool:
         if left.start is None or left.end is None or right.start is None or right.end is None:

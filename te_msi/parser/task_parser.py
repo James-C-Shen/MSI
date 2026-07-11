@@ -31,7 +31,7 @@ class RuleBasedTaskParser:
             return "medical"
         if task_type in {"financial_advice"}:
             return "finance"
-        if task_type in {"legal_consultation"}:
+        if task_type in {"legal_consultation", "legal_holding_selection"}:
             return "legal"
         if task_type in {"travel_planning"}:
             return "travel"
@@ -43,7 +43,26 @@ class RuleBasedTaskParser:
 
     def _infer_task_type(self, prompt: str, instruction: str) -> str:
         text = f"{prompt} {instruction}".lower()
+        if "<holding>" in text:
+            return "legal_holding_selection"
         if any(token in text for token in ("likely diagnosis", "what is the diagnosis", "symptoms of", "symptom of")):
+            return "medical_diagnosis"
+        medical_cues = sum(
+            token in text
+            for token in (
+                "patient",
+                "year-old",
+                "presents with",
+                "medical history",
+                "physical examination",
+                "laboratory",
+                "diagnosed with",
+                "physician",
+                "treatment",
+                "symptom",
+            )
+        )
+        if medical_cues >= 2:
             return "medical_diagnosis"
         if any(
             token in text

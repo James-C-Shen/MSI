@@ -115,6 +115,22 @@ class InformationUnitPipelineTests(unittest.TestCase):
         self.assertIsNone(pipeline.gliner_extractor)
         self.assertEqual([(unit.uid, unit.raw_content, unit.semantic_category) for unit in units], [("I1", "51-year-old", "age")])
 
+    def test_legal_structure_and_nested_entity_are_both_preserved(self):
+        prompt = (
+            "The Michigan courts recognize wrongful discharge. "
+            "See Example v. Acme Corporation, 123 U.S. 456 (<HOLDING>)."
+        )
+        pipeline = InformationUnitPipeline(gliner_extractor=None, semantic_parser=None)
+
+        task, units = pipeline.parse_with_task(prompt, Task("demo", "general_qa", "answer the user request"))
+
+        categories = {unit.semantic_category for unit in units}
+        self.assertEqual(task.task_type, "legal_holding_selection")
+        self.assertIn("holding_slot", categories)
+        self.assertIn("case_citation", categories)
+        self.assertIn("organization", categories)
+        self.assertIn("Acme Corporation", [unit.raw_content for unit in units])
+
 
 if __name__ == "__main__":
     unittest.main()

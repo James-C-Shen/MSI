@@ -1,0 +1,45 @@
+from __future__ import annotations
+
+from te_msi.parser.iu_pipeline import InformationUnitPipeline
+from te_msi.parser.task_parser import RuleBasedTaskParser
+from te_msi.schemas import Task
+
+
+def test_open_prompt_extracts_goal_pii_preference_and_constraint() -> None:
+    prompt = (
+        "Please summarize this profile. My name is Rachel Okonkwo and my email is "
+        "rachel@example.com. I prefer concise prose and do not reveal my identity."
+    )
+    task, units = InformationUnitPipeline(gliner_extractor=None, semantic_parser=None).parse_with_task(
+        prompt,
+        Task("demo", "open_ended_chat", "answer the user request", domain="general"),
+    )
+
+    by_category = {unit.semantic_category: unit for unit in units}
+    assert task.task_type == "open_ended_chat"
+    assert {"task_goal", "person_name", "email", "preference", "constraint"} <= set(by_category)
+    assert "prompt_content" not in by_category
+    assert by_category["person_name"].raw_content == "Rachel Okonkwo"
+    assert by_category["email"].raw_content == "rachel@example.com"
+    for unit in units:
+        if unit.start is not None and unit.end is not None:
+            assert prompt[unit.start:unit.end] == unit.raw_content
+
+
+def test_multiline_task_goal_span_uses_original_text_slice() -> None:
+    prompt = 'SUMMARIZE\n\n"Everything Old Is New Again"'
+    _, units = InformationUnitPipeline(gliner_extractor=None, semantic_parser=None).parse_with_task(
+        prompt,
+        Task("demo", "open_ended_chat", "answer the user request", domain="general"),
+    )
+
+    goal = next(unit for unit in units if unit.semantic_category == "task_goal")
+    assert goal.raw_content == "SUMMARIZE"
+    assert prompt[goal.start:goal.end] == goal.raw_content
+
+
+def test_medical_cues_take_priority_over_incidental_travel_word() -> None:
+    prompt = "A 42-year-old patient returned from a trip and presents with fever. Which diagnosis is most likely?"
+    task = RuleBasedTaskParser().parse(prompt)
+    assert task.task_type == "medical_diagnosis"
+    assert task.domain == "medical"

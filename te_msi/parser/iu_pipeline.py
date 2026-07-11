@@ -60,9 +60,14 @@ class InformationUnitPipeline:
     def parse_with_task(self, prompt: str, task: Task) -> tuple[Task, list[InformationUnit]]:
         template_result = self.medical_template_parser.parse(prompt, task)
         if template_result is not None:
-            return template_result
+            template_task, template_units = template_result
+            regex_units = self.regex_extractor.parse(prompt, template_task)
+            return template_task, self.merger.merge(prompt, template_units + regex_units, [], [])
         if self.legal_domain_detector.is_legal_text(prompt):
-            return self.generic_legal_parser.parse(prompt, task)
+            legal_task, legal_units = self.generic_legal_parser.parse(prompt, task)
+            regex_units = self.regex_extractor.parse(prompt, legal_task)
+            gliner_units = self.gliner_extractor.parse(prompt, legal_task) if self.gliner_extractor is not None else []
+            return legal_task, self.merger.merge(prompt, legal_units + regex_units, gliner_units, [])
 
         local_task = self._infer_local_task(prompt, task)
         regex_units = self.regex_extractor.parse(prompt, local_task)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from te_msi.parser.rule_parser import RuleInformationParser
@@ -17,8 +18,119 @@ class RegexInformationExtractor:
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
         units = self.rule_parser.parse(prompt, task)
+        generic_units = self._generic_units(prompt)
+        if generic_units:
+            units = [unit for unit in units if unit.semantic_category != "prompt_content"]
+            units.extend(generic_units)
         for unit in units:
-            unit.metadata["source"] = "regex"
+            unit.metadata.setdefault("source", "regex")
             unit.sensitivity = 0.0
             unit.task_dependency = 0.0
         return units
+
+    def _generic_units(self, prompt: str) -> list[InformationUnit]:
+        matches: list[tuple[int, int, str, str]] = []
+        patterns = [
+            ("email", re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)),
+            ("url", re.compile(r"\bhttps?://[^\s<>\"]+", re.IGNORECASE)),
+            ("phone", re.compile(r"(?<!\w)(?:\+?\d[\d() .-]{7,}\d)(?!\w)")),
+            ("date", re.compile(r"\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b")),
+            (
+                "person_name",
+                re.compile(
+                    r"\b(?:my name is|my name's|I am|I'm|this is)\s+"
+                    r"((?!looking\b|planning\b|trying\b|going\b|writing\b|asking\b)"
+                    r"[A-Z][\w'’-]+(?:\s+[A-Z][\w'’-]+){1,3})",
+                    re.IGNORECASE,
+                ),
+            ),
+            (
+                "organization",
+                re.compile(
+                    r"\b(?:[A-Z][\w'’.-]*\s+){0,5}[A-Z][\w'’.-]*\s+"
+                    r"(?:Inc\.?|Corp\.?|Corporation|Company|Co\.?|LLC|Ltd\.?|University|College|"
+                    r"Hospital|Clinic|Bank|Court|Courts|Department|Agency|Association|Institute|System|Sys\.?)\b"
+                ),
+            ),
+            (
+                "location",
+                re.compile(
+                    r"\b(?:in|from|to|at|near|within)\s+"
+                    r"([A-Z][\w'’.-]+(?:\s+[A-Z][\w'’.-]+){0,3})"
+                    r"(?=\s*(?:[,.;!?)]|\b(?:for|on|with|where|who|which|that|and)\b|$))"
+                ),
+            ),
+        ]
+        for category, pattern in patterns:
+            for match in pattern.finditer(prompt):
+                group = 1 if match.lastindex else 0
+                start, end = match.start(group), match.end(group)
+                matches.append((start, end, category, prompt[start:end]))
+
+        task_goal = self._task_goal(prompt)
+        if task_goal is not None:
+            matches.append((*task_goal, "task_goal", prompt[task_goal[0]:task_goal[1]]))
+        matches.extend(self._clause_units(prompt))
+
+        seen: set[tuple[int, int, str]] = set()
+        units: list[InformationUnit] = []
+        for start, end, category, text in sorted(matches, key=lambda item: (item[0], item[1], item[2])):
+            key = (start, end, category)
+            if key in seen or not text.strip():
+                continue
+            seen.add(key)
+            units.append(
+                InformationUnit(
+                    uid=f"G{len(units) + 1}",
+                    text=text,
+                    category=category,
+                    role="task_goal" if category == "task_goal" else None,
+                    start=start,
+                    end=end,
+                    metadata={"source": "generic_regex"},
+                )
+            )
+        return units
+
+    @staticmethod
+    def _task_goal(prompt: str) -> tuple[int, int] | None:
+        leading = re.match(
+            r"\s*(?:please\s+)?(?:summarize|rewrite|polish|translate|explain|analy[sz]e|compare|"
+            r"classify|extract|generate|create|write|list|identify|select|infer|recommend|answer)\b",
+            prompt,
+            re.IGNORECASE,
+        )
+        if leading:
+            start = leading.start()
+            while start < leading.end() and prompt[start].isspace():
+                start += 1
+            return start, leading.end()
+        questions = list(re.finditer(r"(?:^|(?<=[.!?]\s)|(?<=\n))[^\n?]{2,300}\?", prompt, re.MULTILINE))
+        if questions:
+            match = questions[-1]
+            start, end = match.span()
+            while start < end and prompt[start].isspace():
+                start += 1
+            return start, end
+        return None
+
+    @staticmethod
+    def _clause_units(prompt: str) -> list[tuple[int, int, str, str]]:
+        results: list[tuple[int, int, str, str]] = []
+        clause_pattern = re.compile(r"[^\n.!?;]{1,240}(?:[.!?;]|$)")
+        for match in clause_pattern.finditer(prompt):
+            text = match.group(0)
+            lowered = text.lower()
+            category = None
+            if re.search(r"\b(?:prefer|preference|would like|interested in|favorite|favourite)\b", lowered):
+                category = "preference"
+            elif re.search(r"\b(?:must|must not|do not|don't|without|only|avoid|at least|at most|required?)\b", lowered):
+                category = "constraint"
+            if category is None:
+                continue
+            left_trim = len(text) - len(text.lstrip())
+            right = len(text.rstrip())
+            start = match.start() + left_trim
+            end = match.start() + right
+            results.append((start, end, category, prompt[start:end]))
+        return results
