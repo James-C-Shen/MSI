@@ -33,7 +33,17 @@ class RegexInformationExtractor:
         patterns = [
             ("email", re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)),
             ("url", re.compile(r"\bhttps?://[^\s<>\"]+", re.IGNORECASE)),
-            ("phone", re.compile(r"(?<!\w)(?:\+?\d[\d() .-]{7,}\d)(?!\w)")),
+            (
+                "phone",
+                re.compile(
+                    r"\b(?:phone|mobile|telephone|call|contact|reach(?:\s+me)?)"
+                    r"(?:\s+(?:number|is|me|at))?\s*[:=-]?\s*"
+                    r"(\+?\d[\d() .-]{7,}\d)",
+                    re.IGNORECASE,
+                ),
+            ),
+            ("phone", re.compile(r"(?<!\w)(\+\d[\d() .-]{7,}\d)(?!\w)")),
+            ("phone", re.compile(r"(?<!\d)(\(?\d{3}\)?[- .]\d{3}[- .]\d{4})(?!\d)")),
             ("date", re.compile(r"\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b")),
             (
                 "person_name",

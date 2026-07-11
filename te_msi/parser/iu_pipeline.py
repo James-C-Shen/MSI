@@ -62,10 +62,12 @@ class InformationUnitPipeline:
         if template_result is not None:
             template_task, template_units = template_result
             regex_units = self.regex_extractor.parse(prompt, template_task)
+            regex_units = [unit for unit in regex_units if unit.semantic_category != "prompt_content"]
             return template_task, self.merger.merge(prompt, template_units + regex_units, [], [])
         if self.legal_domain_detector.is_legal_text(prompt):
             legal_task, legal_units = self.generic_legal_parser.parse(prompt, task)
             regex_units = self.regex_extractor.parse(prompt, legal_task)
+            regex_units = [unit for unit in regex_units if unit.semantic_category != "prompt_content"]
             gliner_units = self.gliner_extractor.parse(prompt, legal_task) if self.gliner_extractor is not None else []
             return legal_task, self.merger.merge(prompt, legal_units + regex_units, gliner_units, [])
 

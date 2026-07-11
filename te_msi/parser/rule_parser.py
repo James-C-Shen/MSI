@@ -475,10 +475,18 @@ class RuleInformationParser:
         return False
 
     def _extract_travel_task_goal(self, prompt: str) -> tuple[str | None, int, int]:
+        def exact_slice(start: int, end: int) -> tuple[str, int, int]:
+            while start < end and prompt[start].isspace():
+                start += 1
+            while end > start and prompt[end - 1].isspace():
+                end -= 1
+            return prompt[start:end], start, end
+
         stripped = prompt.strip()
         # Strategy A: short question
         if len(stripped) < 120 and stripped.endswith("?"):
-            return stripped, 0, len(stripped)
+            start = prompt.find(stripped)
+            return exact_slice(start, start + len(stripped))
 
         intent_triggers = (
             r"(?:(?:I(?:'m| am)\s+)?(?:looking\s+(?:for|to)|trying\s+to|hoping\s+to|planning\s+(?:a|to)|organising|arranging)\s+(?:book|find|plan|a\s+|some\s+|from|to|trip|visit|holiday|vacation|travel|getaway|journey))",
@@ -494,9 +502,9 @@ class RuleInformationParser:
             if m:
                 start = m.start()
                 rest = prompt[start:]
-                words = rest.split()
-                cap = min(len(words), 10)
-                text = " ".join(words[:cap])
+                words = list(re.finditer(r"\S+", rest))
+                candidate_end = words[min(len(words), 10) - 1].end() if words else len(rest)
+                text = rest[:candidate_end]
                 for boundary_re in (r"\s+from\s+", r"\s+to\s+", r"\s+in\s+",
                                    r"\s+at\s+", r"\s+on\s+", r"\s+with\s+",
                                    r"\s+for\s+", r"\s+near\s+", r"\s+around\s+"):
@@ -506,14 +514,17 @@ class RuleInformationParser:
                         bw = bm.group().strip().lower()
                         if before.endswith("looking") and bw in ("for", "to"):
                             continue
-                        text = text[:bm.start()].strip()
+                        text = text[:bm.start()]
                         break
-                return text, start, start + len(text)
+                return exact_slice(start, start + len(text))
 
         # Strategy C: split at first period
         fp = prompt.find(".")
         if fp > 0 and fp < len(prompt) * 0.7:
-            rest = prompt[fp + 1:].strip()
+            rest_start = fp + 1
+            while rest_start < len(prompt) and prompt[rest_start].isspace():
+                rest_start += 1
+            rest = prompt[rest_start:]
             if len(rest) > 10:
                 for trigger in intent_triggers:
                     m2 = re.search(trigger, rest, re.IGNORECASE)
@@ -527,9 +538,10 @@ class RuleInformationParser:
                         if boundaries:
                             sa = min(boundaries)
                             if sa > 3:
-                                return r2[:sa].strip(), fp + 1 + m2.start(), fp + 1 + m2.start() + sa
-                        t2 = r2[:80].strip()
-                        return t2, fp + 1 + m2.start(), fp + 1 + m2.start() + len(t2)
+                                start = rest_start + m2.start()
+                                return exact_slice(start, start + sa)
+                        start = rest_start + m2.start()
+                        return exact_slice(start, min(len(prompt), start + 80))
 
         # Strategy D: boundary split
         boundaries = []
@@ -540,10 +552,10 @@ class RuleInformationParser:
         if boundaries:
             sa = min(boundaries)
             if sa > 3:
-                return prompt[:sa].strip(), 0, sa
+                return exact_slice(0, sa)
         m = re.match(r"^([^.]+\b)", prompt)
         if m:
-            return m.group(1).strip(), 0, m.end(1)
+            return exact_slice(m.start(1), m.end(1))
         return None, 0, 0
 
     def _dedupe_travel(self, matches: list[tuple[int, int, str, str]]) -> list[tuple[int, int, str, str]]:

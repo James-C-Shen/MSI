@@ -43,3 +43,12 @@ def test_medical_cues_take_priority_over_incidental_travel_word() -> None:
     task = RuleBasedTaskParser().parse(prompt)
     assert task.task_type == "medical_diagnosis"
     assert task.domain == "medical"
+
+
+def test_legal_reporter_citations_are_not_phone_numbers() -> None:
+    prompt = "See Example v. Acme Corp., 412 Mich. 692, 316 N.W.2d 710, 712 (1982) (<HOLDING>)."
+    _, units = InformationUnitPipeline(gliner_extractor=None, semantic_parser=None).parse_with_task(
+        prompt,
+        Task("demo", "legal_holding_selection", "Select the holding", domain="legal"),
+    )
+    assert "phone" not in {unit.semantic_category for unit in units}
