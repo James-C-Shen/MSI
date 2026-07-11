@@ -117,12 +117,20 @@ def main() -> None:
     parser.add_argument("--embedding-model-path", default=None)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--torch-dtype", default="bf16")
+    parser.add_argument(
+        "--max-new-tokens",
+        type=int,
+        default=512,
+        help="Maximum tokens generated per cloud response (use 128-256 for benchmark smoke tests)",
+    )
     parser.add_argument("--policies", nargs="+", default=DEFAULT_POLICIES)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--run-cloud", action="store_true", help="Run the real cloud model; default is dry-run")
     parser.add_argument("--disable-semantic-embeddings", action="store_true")
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
+    if args.max_new_tokens < 1:
+        raise ValueError("--max-new-tokens must be positive")
 
     rows = _read_jsonl(Path(args.input))
     if args.limit is not None:
@@ -149,7 +157,12 @@ def main() -> None:
         enable_exposure_embeddings=not args.disable_semantic_embeddings,
     )
     shared_cloud_client = (
-        HFChatModelClient(args.cloud_model_path, device=args.device, torch_dtype=args.torch_dtype)
+        HFChatModelClient(
+            args.cloud_model_path,
+            device=args.device,
+            torch_dtype=args.torch_dtype,
+            max_new_tokens=args.max_new_tokens,
+        )
         if args.run_cloud
         else None
     )
