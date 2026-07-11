@@ -121,16 +121,17 @@ class RegexInformationExtractor:
         for match in clause_pattern.finditer(prompt):
             text = match.group(0)
             lowered = text.lower()
-            category = None
+            categories: list[str] = []
             if re.search(r"\b(?:prefer|preference|would like|interested in|favorite|favourite)\b", lowered):
-                category = "preference"
-            elif re.search(r"\b(?:must|must not|do not|don't|without|only|avoid|at least|at most|required?)\b", lowered):
-                category = "constraint"
-            if category is None:
+                categories.append("preference")
+            if re.search(r"\b(?:must|must not|do not|don't|without|only|avoid|at least|at most|required?)\b", lowered):
+                categories.append("constraint")
+            if not categories:
                 continue
             left_trim = len(text) - len(text.lstrip())
             right = len(text.rstrip())
             start = match.start() + left_trim
             end = match.start() + right
-            results.append((start, end, category, prompt[start:end]))
+            for category in categories:
+                results.append((start, end, category, prompt[start:end]))
         return results

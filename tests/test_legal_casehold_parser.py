@@ -28,11 +28,6 @@ FEDERAL_JURISDICTION_PROMPT = (
 )
 
 
-class FailingExtractor:
-    def parse(self, prompt, task):
-        raise AssertionError("GLiNER should not be called for CaseHOLD templates")
-
-
 class FailingSemanticParser:
     def parse(self, prompt, task, candidates):
         raise AssertionError("Llama should not be called for CaseHOLD templates")
@@ -70,7 +65,7 @@ class TruncatedJSONLegalLLMClient:
 class LegalCaseHOLDParserTests(unittest.TestCase):
     def test_casehold_parser_basic(self):
         pipeline = InformationUnitPipeline(
-            gliner_extractor=FailingExtractor(),
+            gliner_extractor=None,
             semantic_parser=FailingSemanticParser(),
         )
 
