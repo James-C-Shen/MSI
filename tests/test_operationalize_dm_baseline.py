@@ -38,7 +38,7 @@ def test_normalizer_creates_context_and_mapped_units() -> None:
     assert categories.count("person_name") == 1
     assert categories.count("affiliation") == 1
     assert categories.count("location") == 1
-    person = result["information_units"][1]
+    person = next(unit for unit in result["information_units"] if unit["semantic_category"] == "person_name")
     assert person["metadata"]["baseline_abstract"] == "an individual"
     assert person["metadata"]["baseline_redact"] == "[PERSON1]"
     assert person["privacy_risk"] > 0.0
