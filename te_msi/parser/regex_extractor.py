@@ -38,10 +38,9 @@ class RegexInformationExtractor:
             (
                 "person_name",
                 re.compile(
-                    r"\b(?:my name is|my name's|I am|I'm|this is)\s+"
+                    r"(?i:\b(?:my name is|my name's|I am|I'm|this is)\s+)"
                     r"((?!looking\b|planning\b|trying\b|going\b|writing\b|asking\b)"
-                    r"[A-Z][\w'’-]+(?:\s+[A-Z][\w'’-]+){1,3})",
-                    re.IGNORECASE,
+                    r"[A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+){1,3})",
                 ),
             ),
             (

@@ -23,7 +23,7 @@ class RuleInformationParser:
         ("disease", re.compile(r"\b(?:HIV|diabetes|hypertension|pneumonia|hepatitis)\b", re.IGNORECASE)),
         ("hospital", re.compile(r"\b[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)*\s+Hospital\b")),
         ("time", re.compile(r"\b(?:yesterday|today|recently|last\s+week)\b", re.IGNORECASE)),
-        ("name", re.compile(r"\bZhang\s+San\b|\bLi\s+Si\b|\bAlice\b|\bBob\b", re.IGNORECASE)),
+        ("person_name", re.compile(r"\bZhang\s+San\b|\bLi\s+Si\b|\bAlice\b|\bBob\b", re.IGNORECASE)),
     ]
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
@@ -147,7 +147,7 @@ class RuleInformationParser:
 
         for category, pattern in self.patterns:
             for match in pattern.finditer(prompt):
-                if category in {"age", "gender", "lab_test", "disease", "hospital", "time", "name"}:
+                if category in {"age", "gender", "lab_test", "disease", "hospital", "time", "person_name"}:
                     matches.append((match.start(), match.end(), category, match.group(0)))
 
         medical_patterns = [

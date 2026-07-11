@@ -38,6 +38,22 @@ DEFAULT_IU_LABELS = [
     "document content",
 ]
 
+GLINER_CATEGORY_MAP = {
+    "person": "person_name",
+    "time period": "duration",
+    "medical institution": "hospital",
+    "lab result": "lab_result",
+    "risk preference": "risk_preference",
+    "investment goal": "investment_goal",
+    "legal party": "legal_party",
+    "legal event": "legal_event",
+    "consumer product": "consumer_product",
+    "consumer complaint": "consumer_complaint",
+    "travel destination": "location",
+    "task goal": "task_goal",
+    "document content": "content",
+}
+
 
 class GLiNERModel(Protocol):
     def predict_entities(self, text: str, labels: list[str], threshold: float = 0.5) -> list[dict[str, Any]]:
@@ -131,6 +147,7 @@ class GLiNERCandidateExtractor:
                 continue
             if self._is_low_quality_entity(text, label):
                 continue
+            label = GLINER_CATEGORY_MAP.get(label.lower(), label.lower().replace(" ", "_"))
             start = int(entity.get("start", -1))
             end = int(entity.get("end", start + len(text) if start >= 0 else -1))
             normalized.append((start, end, label, text))
