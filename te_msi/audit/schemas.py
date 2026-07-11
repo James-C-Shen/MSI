@@ -46,6 +46,8 @@ class RecoveryAttackResult:
     candidate_scores: list[CandidateScore] = field(default_factory=list)
     cache_hit: bool = False
     leakage_guard_passed: bool = False
+    measurement_source: str = "unsupported"
+    target_leakage_detected: bool = False
     warnings: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -73,6 +75,8 @@ class InferenceAttackResult:
     cache_hit_prior: bool = False
     cache_hit_posterior: bool = False
     leakage_guard_passed: bool = False
+    measurement_source: str = "unsupported"
+    target_leakage_detected: bool = False
     warnings: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -140,6 +144,11 @@ class AuditTIEResult:
     attack_coverage: float
     recovery_attack_coverage: float
     inference_attack_coverage: float
+    candidate_attack_coverage: float = 0.0
+    recovery_candidate_coverage: float = 0.0
+    inference_candidate_coverage: float = 0.0
+    recovery_deterministic_rate: float = 0.0
+    inference_deterministic_rate: float = 0.0
     attacker: dict[str, Any] = field(default_factory=dict)
     unit_exposures: list[AuditUnitExposure] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)

@@ -34,12 +34,14 @@ def run_inference_attack(
                                      posterior_target_probability=None, prior_rank=None, posterior_rank=None,
                                      prior_top1=None, posterior_top1=None, normalized_inference_gain=None,
                                      rank_improvement=None, leakage_guard_passed=True,
+                                     measurement_source="unsupported",
                                      warnings=["task_goal_inference_not_supported"], metadata={"source": "unsupported"})
     if scorer is None or cache is None or not candidates:
         return InferenceAttackResult(**base, supported=False, attacked=False, prior_target_probability=None,
                                      posterior_target_probability=None, prior_rank=None, posterior_rank=None,
                                      prior_top1=None, posterior_top1=None, normalized_inference_gain=None,
                                      rank_improvement=None, leakage_guard_passed=True,
+                                     measurement_source="unsupported",
                                      warnings=["unsupported_inference_attack"], metadata={"source": "unsupported"})
     prior_prompt, prior_payload = build_prior_prompt(row, unit)
     posterior_prompt, posterior_payload = build_posterior_prompt(row, unit, posterior_source)
@@ -78,6 +80,8 @@ def run_inference_attack(
             cache_hit_prior=cache_prior,
             cache_hit_posterior=False,
             leakage_guard_passed=True,
+            measurement_source="deterministic",
+            target_leakage_detected=True,
             warnings=["deterministic_target_leakage"],
             metadata={
                 "source": "deterministic_target_leakage",
@@ -113,6 +117,7 @@ def run_inference_attack(
         cache_hit_prior=cache_prior,
         cache_hit_posterior=cache_posterior,
         leakage_guard_passed=prior_guard.passed and posterior_guard.passed,
+        measurement_source="candidate_logprob",
         metadata={
             "source": "attack_measurement",
             "posterior_source": posterior_source,

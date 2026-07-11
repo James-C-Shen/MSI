@@ -107,6 +107,8 @@ class AuditTIEEstimator:
         warnings: list[str] = []
         recovery_eligible = recovery_attacked = 0
         inference_eligible = inference_attacked = 0
+        recovery_candidate_attacked = recovery_deterministic = 0
+        inference_candidate_attacked = inference_deterministic = 0
         for unit in _target_units(row):
             unit_id = str(unit.get("unit_id", unit.get("id", "")))
             category = str(unit.get("semantic_category", "unknown"))
@@ -125,6 +127,10 @@ class AuditTIEEstimator:
                 )
                 if recovery_result.attacked:
                     recovery_attacked += 1
+                if recovery_result.measurement_source == "candidate_logprob":
+                    recovery_candidate_attacked += 1
+                elif recovery_result.measurement_source == "deterministic":
+                    recovery_deterministic += 1
             if "inference" in self.attack_types and category.lower() not in TASK_GOAL_CATEGORIES:
                 inference_eligible += 1
                 inference_result = run_inference_attack(
@@ -134,6 +140,10 @@ class AuditTIEEstimator:
                 )
                 if inference_result.attacked:
                     inference_attacked += 1
+                if inference_result.measurement_source == "candidate_logprob":
+                    inference_candidate_attacked += 1
+                elif inference_result.measurement_source == "deterministic":
+                    inference_deterministic += 1
             if recovery_result and recovery_result.recoverability_score is not None:
                 attack_recovery = clamp(recovery_result.recoverability_score)
                 recovery_source = "attack_measurement"
@@ -207,6 +217,15 @@ class AuditTIEEstimator:
             )
         recovered_coverage = recovery_attacked / recovery_eligible if recovery_eligible else 1.0
         inference_coverage = inference_attacked / inference_eligible if inference_eligible else 1.0
+        recovery_candidate_coverage = recovery_candidate_attacked / recovery_eligible if recovery_eligible else 1.0
+        inference_candidate_coverage = inference_candidate_attacked / inference_eligible if inference_eligible else 1.0
+        candidate_denominator = recovery_eligible + inference_eligible
+        candidate_coverage = (
+            (recovery_candidate_attacked + inference_candidate_attacked) / candidate_denominator
+            if candidate_denominator else 1.0
+        )
+        recovery_deterministic_rate = recovery_deterministic / recovery_eligible if recovery_eligible else 0.0
+        inference_deterministic_rate = inference_deterministic / inference_eligible if inference_eligible else 0.0
         component_denominator = recovery_eligible + inference_eligible
         component_coverage = (recovery_attacked + inference_attacked) / component_denominator if component_denominator else 1.0
         if self.mode == "strict" and component_coverage < self.minimum_attack_coverage:
@@ -231,6 +250,11 @@ class AuditTIEEstimator:
                 sensitivity_weighted_exposure=None, avoidable_exposure=None, joint_exposure=None,
                 metadata_exposure=None, attack_coverage=component_coverage,
                 recovery_attack_coverage=recovered_coverage, inference_attack_coverage=inference_coverage,
+                candidate_attack_coverage=candidate_coverage,
+                recovery_candidate_coverage=recovery_candidate_coverage,
+                inference_candidate_coverage=inference_candidate_coverage,
+                recovery_deterministic_rate=recovery_deterministic_rate,
+                inference_deterministic_rate=inference_deterministic_rate,
                 unit_exposures=unit_exposures, attacker=attacker_info,
                 warnings=list(dict.fromkeys(warnings)),
                 metadata={**self.audit_metadata, **self.fast_tie_metadata, "mode": self.mode, "attack_types": sorted(self.attack_types),
@@ -278,6 +302,11 @@ class AuditTIEEstimator:
             joint_exposure=clamp(joint), metadata_exposure=clamp(metadata_exposure),
             attack_coverage=component_coverage, recovery_attack_coverage=recovered_coverage,
             inference_attack_coverage=inference_coverage, unit_exposures=unit_exposures, attacker=attacker_info,
+            candidate_attack_coverage=candidate_coverage,
+            recovery_candidate_coverage=recovery_candidate_coverage,
+            inference_candidate_coverage=inference_candidate_coverage,
+            recovery_deterministic_rate=recovery_deterministic_rate,
+            inference_deterministic_rate=inference_deterministic_rate,
             warnings=list(dict.fromkeys(warnings)), metadata={
                 **self.audit_metadata, **self.fast_tie_metadata, "mode": self.mode, "attack_types": sorted(self.attack_types),
                 "minimum_attack_coverage": self.minimum_attack_coverage,

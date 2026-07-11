@@ -50,6 +50,8 @@ class RecoveryAttackTests(unittest.TestCase):
         self.assertTrue(result.attacked)
         self.assertEqual(result.recoverability_score, 1.0)
         self.assertTrue(result.leakage_guard_passed)
+        self.assertEqual(result.measurement_source, "deterministic")
+        self.assertTrue(result.target_leakage_detected)
         self.assertEqual(result.metadata["source"], "deterministic_target_leakage")
 
 

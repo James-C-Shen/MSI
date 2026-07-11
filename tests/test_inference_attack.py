@@ -56,6 +56,8 @@ class InferenceAttackTests(unittest.TestCase):
         self.assertTrue(result.attacked)
         self.assertEqual(result.posterior_target_probability, 1.0)
         self.assertEqual(result.normalized_inference_gain, 1.0)
+        self.assertEqual(result.measurement_source, "deterministic")
+        self.assertTrue(result.target_leakage_detected)
         self.assertEqual(result.metadata["source"], "deterministic_target_leakage")
         self.assertEqual(result.posterior_candidate_scores, [])
 

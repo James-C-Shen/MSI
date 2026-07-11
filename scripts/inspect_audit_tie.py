@@ -29,6 +29,7 @@ def main() -> None:
     parser.add_argument("--expected-policies", nargs="+", default=["bootstrap", "all_retain", "privacy_first", "utility_first", "abstract_clinical"])
     parser.add_argument("--require-attacker", action="store_true")
     parser.add_argument("--require-attack-coverage", type=float, default=None)
+    parser.add_argument("--require-candidate-attack-coverage", type=float, default=None)
     parser.add_argument("--check-range", action="store_true")
     parser.add_argument("--check-no-target-leakage", action="store_true")
     parser.add_argument("--check-fast-audit-correlation", action="store_true")
@@ -59,7 +60,7 @@ def main() -> None:
         if "utility" not in row:
             errors.append(f"utility_missing_or_overwritten:{sample_id}:{policy}")
         if args.check_range:
-            for key in ("total_exposure", "raw_score", "sensitivity_weighted_exposure", "avoidable_exposure", "joint_exposure", "metadata_exposure", "attack_coverage", "recovery_attack_coverage", "inference_attack_coverage"):
+            for key in ("total_exposure", "raw_score", "sensitivity_weighted_exposure", "avoidable_exposure", "joint_exposure", "metadata_exposure", "attack_coverage", "recovery_attack_coverage", "inference_attack_coverage", "candidate_attack_coverage", "recovery_candidate_coverage", "inference_candidate_coverage", "recovery_deterministic_rate", "inference_deterministic_rate"):
                 if not _valid(audit.get(key)):
                     errors.append(f"invalid_audit_range:{sample_id}:{policy}:{key}")
             for unit in audit.get("unit_exposures", []):
@@ -75,6 +76,9 @@ def main() -> None:
         coverage = audit.get("attack_coverage")
         if args.require_attack_coverage is not None and coverage is not None and coverage < args.require_attack_coverage:
             errors.append(f"low_attack_coverage:{sample_id}:{policy}:{coverage}")
+        candidate_coverage = audit.get("candidate_attack_coverage")
+        if args.require_candidate_attack_coverage is not None and candidate_coverage is not None and candidate_coverage < args.require_candidate_attack_coverage:
+            errors.append(f"low_candidate_attack_coverage:{sample_id}:{policy}:{candidate_coverage}")
         for unit in audit.get("unit_exposures", []):
             action = unit.get("action")
             recovery = unit.get("attack_recoverability")
@@ -90,6 +94,8 @@ def main() -> None:
                     attack_value = unit.get(key)
                     if attack_value and not attack_value.get("leakage_guard_passed", False):
                         errors.append(f"target_leakage_guard_failed:{sample_id}:{policy}:{unit.get('unit_id')}:{key}")
+                    if attack_value and attack_value.get("target_leakage_detected", False):
+                        warnings.append(f"deterministic_target_leakage:{sample_id}:{policy}:{unit.get('unit_id')}:{key}")
         if isinstance(row.get("fast_tie"), dict) and audit.get("total_exposure") is not None:
             fast_values.append(float(row["fast_tie"].get("total_exposure", 0.0)))
             audit_values.append(float(audit["total_exposure"]))

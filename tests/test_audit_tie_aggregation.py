@@ -40,6 +40,9 @@ class AuditAggregationTests(unittest.TestCase):
         self.assertEqual(row["fast_tie"]["total_exposure"], 0.4)
         self.assertIn("unit_exposures", result)
         self.assertTrue(0 <= result["total_exposure"] <= 1)
+        self.assertEqual(result["candidate_attack_coverage"], 1.0)
+        self.assertEqual(result["recovery_deterministic_rate"], 0.0)
+        self.assertEqual(result["inference_deterministic_rate"], 0.0)
 
 
 if __name__ == "__main__":

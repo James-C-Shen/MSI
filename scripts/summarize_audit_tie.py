@@ -59,6 +59,8 @@ def _unit_pairs(rows: list[dict]):
                 "audit_learnable_exposure": audit.get("learnable_exposure"),
                 "recovery_source": audit.get("recoverability_source"),
                 "inference_source": audit.get("inference_source"),
+                "recovery_measurement_source": (audit.get("recovery_attack") or {}).get("measurement_source"),
+                "inference_measurement_source": (audit.get("inference_attack") or {}).get("measurement_source"),
             })
     return pairs_r, pairs_f, pairs_l, unit_rows
 
@@ -94,6 +96,11 @@ def main() -> None:
             "mean_metadata": _mean([row.get("audit_tie", {}).get("metadata_exposure") for row in group]),
             "recovery_attack_coverage": _mean([row.get("audit_tie", {}).get("recovery_attack_coverage") for row in group]),
             "inference_attack_coverage": _mean([row.get("audit_tie", {}).get("inference_attack_coverage") for row in group]),
+            "candidate_attack_coverage": _mean([row.get("audit_tie", {}).get("candidate_attack_coverage") for row in group]),
+            "recovery_candidate_coverage": _mean([row.get("audit_tie", {}).get("recovery_candidate_coverage") for row in group]),
+            "inference_candidate_coverage": _mean([row.get("audit_tie", {}).get("inference_candidate_coverage") for row in group]),
+            "recovery_deterministic_rate": _mean([row.get("audit_tie", {}).get("recovery_deterministic_rate") for row in group]),
+            "inference_deterministic_rate": _mean([row.get("audit_tie", {}).get("inference_deterministic_rate") for row in group]),
             "mean_utility": _mean(utility_values),
             "identity_leakage_rate": _mean([float(bool(row.get("identity_visible_to_cloud"))) for row in group]),
         }
@@ -151,7 +158,12 @@ def main() -> None:
         coverage_rows.append({"sample_id": row.get("sample_id"), "policy_name": row.get("policy_name"),
                               "attack_coverage": audit.get("attack_coverage"),
                               "recovery_attack_coverage": audit.get("recovery_attack_coverage"),
-                              "inference_attack_coverage": audit.get("inference_attack_coverage")})
+                              "inference_attack_coverage": audit.get("inference_attack_coverage"),
+                              "candidate_attack_coverage": audit.get("candidate_attack_coverage"),
+                              "recovery_candidate_coverage": audit.get("recovery_candidate_coverage"),
+                              "inference_candidate_coverage": audit.get("inference_candidate_coverage"),
+                              "recovery_deterministic_rate": audit.get("recovery_deterministic_rate"),
+                              "inference_deterministic_rate": audit.get("inference_deterministic_rate")})
         if audit.get("attack_coverage") is not None and audit["attack_coverage"] < 0.70:
             anomalies.append({"type": "attack_coverage_low", "sample_id": row.get("sample_id"), "policy_name": row.get("policy_name"), "value": audit["attack_coverage"]})
         for unit in audit.get("unit_exposures", []):
@@ -206,15 +218,15 @@ def main() -> None:
     except ImportError:
         summary["plot_warning"] = "matplotlib unavailable"
         (output / "audit_tie_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    table = "\n".join(f"| {row['policy_name']} | {row['mean_fast_tie']} | {row['mean_audit_tie']} | {row['recovery_attack_coverage']} | {row['inference_attack_coverage']} |" for row in policy_rows)
+    table = "\n".join(f"| {row['policy_name']} | {row['mean_fast_tie']} | {row['mean_audit_tie']} | {row['recovery_attack_coverage']} | {row['inference_attack_coverage']} | {row['candidate_attack_coverage']} |" for row in policy_rows)
     report = f"""# Audit-TIE v0 Summary
 
 Audit-TIE v0 is attack-based exposure measurement using fixed Fast-TIE aggregation weights. It is not calibrated true leakage probability or a final privacy claim.
 
 ## Policy Results
 
-| Policy | Mean Fast-TIE | Mean Audit-TIE | Recovery Coverage | Inference Coverage |
-|---|---:|---:|---:|---:|
+| Policy | Mean Fast-TIE | Mean Audit-TIE | Recovery Coverage | Inference Coverage | Candidate Coverage |
+|---|---:|---:|---:|---:|---:|
 {table}
 
 ## Correlation
@@ -231,7 +243,7 @@ Audit-TIE v0 is attack-based exposure measurement using fixed Fast-TIE aggregati
 
 ## Attack Coverage
 
-Coverage is reported separately for recovery and inference. Hybrid Fast-TIE fallback does not count as attack coverage.
+Coverage is reported separately for recovery, inference, candidate log-prob attacks, and deterministic exposure. Hybrid Fast-TIE fallback does not count as candidate attack coverage.
 
 ## Recovery and Inference by Category
 

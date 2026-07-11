@@ -56,24 +56,28 @@ def run_recovery_attack(
                                     target_rank=1, top1_success=True, top5_success=True, reciprocal_rank=1.0,
                                     exact_match_success=True, token_f1=1.0, semantic_match=1.0,
                                     recoverability_score=1.0, leakage_guard_passed=True,
+                                    measurement_source="deterministic",
                                     metadata={"source": "deterministic_retain"})
     if action == "local":
         return RecoveryAttackResult(**base, supported=True, attacked=False, target_probability=0.0,
                                     target_rank=None, top1_success=False, top5_success=False, reciprocal_rank=0.0,
                                     exact_match_success=False, token_f1=0.0, semantic_match=0.0,
                                     recoverability_score=0.0, leakage_guard_passed=True,
+                                    measurement_source="deterministic",
                                     metadata={"source": "not_directly_observed"})
     if _is_exact(unit):
         return RecoveryAttackResult(**base, supported=True, attacked=False, target_probability=1.0,
                                     target_rank=1, top1_success=True, top5_success=True, reciprocal_rank=1.0,
                                     exact_match_success=True, token_f1=1.0, semantic_match=1.0,
                                     recoverability_score=1.0, leakage_guard_passed=True,
+                                    measurement_source="deterministic",
                                     metadata={"source": "deterministic_exact_preservation"})
     if action not in {"abstract", "obfuscate"} or scorer is None or cache is None or not candidates:
         return RecoveryAttackResult(**base, supported=False, attacked=False, target_probability=None,
                                     target_rank=None, top1_success=None, top5_success=None, reciprocal_rank=None,
                                     exact_match_success=None, token_f1=None, semantic_match=None,
                                     recoverability_score=None, leakage_guard_passed=True,
+                                    measurement_source="unsupported",
                                     warnings=["unsupported_recovery_attack"], metadata={"source": "unsupported"})
     prompt_text, payload = build_recovery_prompt(row, unit, instruction)
     # A transform or another visible unit can expose the target verbatim. That
@@ -98,6 +102,8 @@ def run_recovery_attack(
                 recoverability_score=1.0,
                 candidate_scores=[],
                 leakage_guard_passed=True,
+                measurement_source="deterministic",
+                target_leakage_detected=True,
                 warnings=["deterministic_target_leakage"],
                 metadata={
                     "source": "deterministic_target_leakage",
@@ -129,6 +135,7 @@ def run_recovery_attack(
         candidate_scores=scores,
         cache_hit=cache_hit,
         leakage_guard_passed=guard.passed,
+        measurement_source="candidate_logprob",
         warnings=[],
         metadata={"source": "attack_measurement", "cache_key": cache_key, "guard": guard.to_dict()},
     )
