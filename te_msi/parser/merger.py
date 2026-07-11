@@ -127,9 +127,9 @@ class InformationUnitMergerValidator:
         text = unit.raw_content.lower()
         for existing in merged:
             existing_text = existing.raw_content.lower()
-            if text == existing_text:
-                return True
             same_category = unit.semantic_category == existing.semantic_category
+            if text == existing_text and same_category:
+                return True
             has_spans = all(value is not None for value in (unit.start, unit.end, existing.start, existing.end))
             if same_category and (text in existing_text or existing_text in text) and (
                 not has_spans or self._overlaps(unit, existing)
@@ -138,7 +138,7 @@ class InformationUnitMergerValidator:
             if self._overlaps(unit, existing):
                 if self._is_broad(unit) != self._is_broad(existing):
                     continue
-                if same_category or (unit.start, unit.end) == (existing.start, existing.end):
+                if same_category:
                     return True
         return False
 
