@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from tqdm.auto import tqdm
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -59,6 +61,7 @@ def main() -> None:
     parser.add_argument("--base-url-env", default="OPENAI_BASE_URL")
     parser.add_argument("--utility-cache", default=None)
     parser.add_argument("--run-local-refine", action="store_true")
+    parser.add_argument("--no-progress", action="store_true", help="Disable the sample progress bar")
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
     if args.max_new_tokens < 1 or args.max_evaluations < 1:
@@ -112,88 +115,115 @@ def main() -> None:
     )
     results: list[dict[str, Any]] = []
     failures = 0
+    evaluated_states = 0
     try:
         with output_path.open("w", encoding="utf-8") as handle:
-            for row in rows:
-                try:
-                    task = row["task"]
-                    units = row["information_units"]
-                    candidates = ActionCandidateGenerator().generate(units, task)
+            with tqdm(
+                rows,
+                total=len(rows),
+                desc="TE-MSI search",
+                unit="sample",
+                dynamic_ncols=True,
+                mininterval=0.5,
+                disable=args.no_progress,
+            ) as progress:
+                for row in progress:
                     dataset = str(row.get("dataset", "")).lower()
-                    reference_response = ""
-                    reference_policy = None
-                    reference_request = ""
-                    if dataset in OPEN_DATASETS:
-                        reference_response, reference_policy, _, reference_request = build_all_retain_reference(
-                            row, candidates, cloud_client
+                    progress.set_postfix(
+                        dataset=dataset,
+                        ok=len(results),
+                        fail=failures,
+                        avg_states=f"{evaluated_states / len(results):.1f}" if results else "0.0",
+                        refresh=False,
+                    )
+                    try:
+                        task = row["task"]
+                        units = row["information_units"]
+                        candidates = ActionCandidateGenerator().generate(units, task)
+                        reference_response = ""
+                        reference_policy = None
+                        reference_request = ""
+                        if dataset in OPEN_DATASETS:
+                            reference_response, reference_policy, _, reference_request = build_all_retain_reference(
+                                row, candidates, cloud_client
+                            )
+                        exposure_estimator = FastTIESearchExposureEstimator(
+                            fast_tie,
+                            task,
+                            units,
+                            str(row["prompt"]),
+                            str(row["instruction"]),
                         )
-                    exposure_estimator = FastTIESearchExposureEstimator(
-                        fast_tie,
-                        task,
-                        units,
-                        str(row["prompt"]),
-                        str(row["instruction"]),
-                    )
-                    utility_estimator = CloudSearchUtilityEstimator(
-                        row,
-                        cloud_client,
-                        reference_response=reference_response,
-                        open_judge=open_judge,
-                    )
-                    if reference_policy is not None:
-                        utility_estimator.seed_response(reference_policy, reference_response, reference_request)
-                    policy = OperationalizePriorityQueueSearcher(args.max_evaluations).search(
-                        task=task,
-                        units=units,
-                        candidates=candidates,
-                        exposure_estimator=exposure_estimator,
-                        utility_estimator=utility_estimator,
-                        utility_threshold=args.utility_threshold,
-                    )
-                    observation = CloudObservationBuilder().build(task, policy.allocated_units)
-                    utility_details = policy.utility.details if policy.utility is not None else {}
-                    cloud_response = str(utility_details.get("cloud_response", ""))
-                    final_response = cloud_response
-                    if local_client is not None:
-                        final_response = fuse_with_local_model(
-                            local_model_client=local_client,
-                            original_prompt=str(row["prompt"]),
+                        utility_estimator = CloudSearchUtilityEstimator(
+                            row,
+                            cloud_client,
+                            reference_response=reference_response,
+                            open_judge=open_judge,
+                        )
+                        if reference_policy is not None:
+                            utility_estimator.seed_response(reference_policy, reference_response, reference_request)
+                        policy = OperationalizePriorityQueueSearcher(args.max_evaluations).search(
                             task=task,
-                            information_units=units,
-                            allocation_policy=policy,
-                            cloud_response=cloud_response,
+                            units=units,
+                            candidates=candidates,
+                            exposure_estimator=exposure_estimator,
+                            utility_estimator=utility_estimator,
+                            utility_threshold=args.utility_threshold,
                         )
-                    exposure_details = policy.exposure.details if policy.exposure is not None else {}
-                    result = {
-                        "status": "ok",
-                        "sample_id": row["sample_id"],
-                        "dataset": dataset,
-                        "prompt": row["prompt"],
-                        "task": task,
-                        "gold": row.get("gold", {}),
-                        "information_units": units,
-                        "allocation_policy": policy.to_dict(),
-                        "cloud_observation": observation.to_dict(),
-                        "minimal_cloud_request": utility_details.get("minimal_cloud_request"),
-                        "cloud_response": cloud_response,
-                        "final_response": final_response,
-                        "fast_tie": exposure_details.get("fast_tie"),
-                        "utility": utility_details.get("evaluation"),
-                        "search": policy.metadata,
-                        "reference_response": reference_response if dataset in OPEN_DATASETS else None,
-                        "diagnostics": {
-                            "exposure_calls": exposure_estimator.calls,
-                            "utility": utility_estimator.diagnostics(),
-                            "local_refine": local_client is not None,
-                        },
-                    }
-                    handle.write(json.dumps(result, ensure_ascii=False) + "\n")
-                    results.append(result)
-                except Exception as exc:
-                    failures += 1
-                    if args.strict:
-                        raise
-                    print(f"[WARN] {row.get('sample_id')}: {exc}", file=sys.stderr)
+                        observation = CloudObservationBuilder().build(task, policy.allocated_units)
+                        utility_details = policy.utility.details if policy.utility is not None else {}
+                        cloud_response = str(utility_details.get("cloud_response", ""))
+                        final_response = cloud_response
+                        if local_client is not None:
+                            final_response = fuse_with_local_model(
+                                local_model_client=local_client,
+                                original_prompt=str(row["prompt"]),
+                                task=task,
+                                information_units=units,
+                                allocation_policy=policy,
+                                cloud_response=cloud_response,
+                            )
+                        exposure_details = policy.exposure.details if policy.exposure is not None else {}
+                        result = {
+                            "status": "ok",
+                            "sample_id": row["sample_id"],
+                            "dataset": dataset,
+                            "prompt": row["prompt"],
+                            "task": task,
+                            "gold": row.get("gold", {}),
+                            "information_units": units,
+                            "allocation_policy": policy.to_dict(),
+                            "cloud_observation": observation.to_dict(),
+                            "minimal_cloud_request": utility_details.get("minimal_cloud_request"),
+                            "cloud_response": cloud_response,
+                            "final_response": final_response,
+                            "fast_tie": exposure_details.get("fast_tie"),
+                            "utility": utility_details.get("evaluation"),
+                            "search": policy.metadata,
+                            "reference_response": reference_response if dataset in OPEN_DATASETS else None,
+                            "diagnostics": {
+                                "exposure_calls": exposure_estimator.calls,
+                                "utility": utility_estimator.diagnostics(),
+                                "local_refine": local_client is not None,
+                            },
+                        }
+                        handle.write(json.dumps(result, ensure_ascii=False) + "\n")
+                        handle.flush()
+                        results.append(result)
+                        evaluated_states += int(policy.metadata.get("evaluations", 0))
+                    except Exception as exc:
+                        failures += 1
+                        if args.strict:
+                            raise
+                        tqdm.write(f"[WARN] {row.get('sample_id')}: {exc}", file=sys.stderr)
+                    finally:
+                        progress.set_postfix(
+                            dataset=dataset,
+                            ok=len(results),
+                            fail=failures,
+                            avg_states=f"{evaluated_states / len(results):.1f}" if results else "0.0",
+                            refresh=False,
+                        )
     finally:
         cloud_client.unload()
         if local_client is not None:
