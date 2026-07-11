@@ -7,8 +7,8 @@ from te_msi.baseline.operationalize_dm import (
     build_baseline_abstraction_prompt,
     normalize_operationalize_record,
 )
+from te_msi.baseline.operationalize_utility import evaluate_official_choice
 from te_msi.pipeline.action_comparison import ActionComparisonRunner
-from scripts.run_operationalize_dm_benchmark import _choice_score
 
 
 def _record() -> dict:
@@ -33,7 +33,9 @@ def test_baseline_prompt_matches_tagged_shape() -> None:
 
 def test_choice_utility_accepts_answer_is_colon_letter() -> None:
     gold = {"options": ["first", "second", "third", "fourth", "fifth"], "correct_choice": 4}
-    assert _choice_score("The best answer is:\n\nE. fifth", gold) == 1.0
+    result = evaluate_official_choice("The best answer is:\n\nE. fifth", gold, "medqa")
+    assert result["utility"] == 1.0
+    assert result["predicted_choice_label"] == "E"
 
 
 def test_normalizer_creates_context_and_mapped_units() -> None:

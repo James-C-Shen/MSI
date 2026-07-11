@@ -150,7 +150,20 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         )
         queue: list[tuple[float, int, int, tuple[str, ...]]] = []
         counter = itertools.count()
-        heapq.heappush(queue, (0.0, 0, next(counter), initial))
+        prepared: dict[tuple[str, ...], tuple[AllocationPolicy, Any]] = {}
+
+        def prepare_state(state: tuple[str, ...]) -> tuple[AllocationPolicy, Any]:
+            cached = prepared.get(state)
+            if cached is not None:
+                return cached
+            policy = self._build_policy(task, units, candidates, state)
+            observation = CloudObservationBuilder().build(task, policy.allocated_units)
+            policy.exposure = exposure_estimator.estimate(observation, policy)
+            prepared[state] = (policy, observation)
+            return policy, observation
+
+        initial_policy, _ = prepare_state(initial)
+        heapq.heappush(queue, (float(initial_policy.exposure.total_exposure), 0, next(counter), initial))
         visited: set[tuple[str, ...]] = set()
         evaluations: list[dict[str, Any]] = []
         best: tuple[float, float, AllocationPolicy] | None = None
@@ -161,9 +174,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             if state in visited:
                 continue
             visited.add(state)
-            policy = self._build_policy(task, units, candidates, state)
-            observation = CloudObservationBuilder().build(task, policy.allocated_units)
-            policy.exposure = exposure_estimator.estimate(observation, policy)
+            policy, observation = prepare_state(state)
             policy.utility = utility_estimator.estimate(observation, policy)
             utility = float(policy.utility.utility)
             exposure = float(policy.exposure.total_exposure)
@@ -189,12 +200,10 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 next_state = list(state)
                 next_state[index] = ladder[current_index + 1]
                 next_state_tuple = tuple(next_state)
-                if next_state_tuple in visited:
+                if next_state_tuple in visited or next_state_tuple in prepared:
                     continue
-                # Prefer states that expose less information first. The
-                # exposure is evaluated when popped, so this stable action
-                # cost provides a deterministic lower-bound ordering.
-                priority = self._state_cost(next_state_tuple, units)
+                next_policy, _ = prepare_state(next_state_tuple)
+                priority = float(next_policy.exposure.total_exposure)
                 heapq.heappush(queue, (priority, steps + 1, next(counter), next_state_tuple))
 
         selected = satisfied_policy or (best[2] if best is not None else self._build_policy(task, units, candidates, initial))
@@ -207,7 +216,9 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 ),
                 "max_evaluations": self.max_evaluations,
                 "evaluations": len(evaluations),
+                "exposure_evaluations": len(prepared),
                 "visited_states": len(visited),
+                "queue_priority": "actual_exposure_estimator",
                 "initial_action_map": self._state_map(units, initial),
                 "final_action_map": self._state_map(
                     units,
@@ -256,17 +267,6 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         if dependency >= 0.35 and "obfuscate" in ladder:
             return "obfuscate"
         return ladder[0]
-
-    @staticmethod
-    def _state_cost(state: tuple[str, ...], units: list[dict[str, Any]]) -> float:
-        weights = {"local": 0.0, "abstract": 0.35, "obfuscate": 0.55, "retain": 1.0}
-        risk_mass = sum(max(0.0, min(1.0, float(unit.get("privacy_risk", 0.0) or 0.0))) for unit in units)
-        if risk_mass <= 0.0:
-            risk_mass = 1.0
-        return sum(
-            weights[action] * max(0.0, min(1.0, float(unit.get("privacy_risk", 0.0) or 0.0)))
-            for action, unit in zip(state, units)
-        ) / risk_mass
 
     def _build_policy(
         self,

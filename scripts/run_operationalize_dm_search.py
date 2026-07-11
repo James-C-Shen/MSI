@@ -1,0 +1,229 @@
+#!/usr/bin/env python
+"""Run real Fast-TIE-prioritized action search on Operationalize datasets."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from te_msi.allocation.candidate_generator import ActionCandidateGenerator
+from te_msi.allocation.cloud_observation import CloudObservationBuilder
+from te_msi.allocation.searcher import OperationalizePriorityQueueSearcher
+from te_msi.baseline.operationalize_search import (
+    CloudSearchUtilityEstimator,
+    FastTIESearchExposureEstimator,
+    build_all_retain_reference,
+)
+from te_msi.baseline.operationalize_utility import OperationalizeOpenUtilityJudge
+from te_msi.exposure.fast_tie import FastTIEEstimator
+from te_msi.exposure.versioning import fast_tie_config_from_dict, load_fast_tie_config
+from te_msi.pipeline.model_client import HFChatModelClient
+from te_msi.pipeline.result_fusion import fuse_with_local_model
+from te_msi.utility.cache import JSONLCache
+
+
+OPEN_DATASETS = {"wildchat", "sharegpt"}
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", required=True)
+    parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--cloud-model-path", required=True)
+    parser.add_argument("--embedding-model-path", required=True)
+    parser.add_argument("--local-model-path", default="/home/shenchenxi/models/Qwen2.5-7B-Instruct")
+    parser.add_argument("--device", default="cuda")
+    parser.add_argument("--torch-dtype", default="bf16")
+    parser.add_argument("--max-new-tokens", type=int, default=64)
+    parser.add_argument("--max-evaluations", type=int, default=8)
+    parser.add_argument("--utility-threshold", type=float, default=0.8)
+    parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--open-utility-model", default=os.getenv("OPENAI_UTILITY_JUDGE_MODEL", "gpt-4o"))
+    parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
+    parser.add_argument("--base-url-env", default="OPENAI_BASE_URL")
+    parser.add_argument("--utility-cache", default=None)
+    parser.add_argument("--run-local-refine", action="store_true")
+    parser.add_argument("--strict", action="store_true")
+    args = parser.parse_args()
+    if args.max_new_tokens < 1 or args.max_evaluations < 1:
+        raise ValueError("Generation and search limits must be positive")
+    if not 0.0 <= args.utility_threshold <= 1.0:
+        raise ValueError("--utility-threshold must be in [0, 1]")
+
+    rows = _read_jsonl(Path(args.input))
+    if args.limit is not None:
+        rows = rows[: args.limit]
+    if not rows:
+        raise ValueError("No search rows found")
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / "search_results.jsonl"
+    cache_path = Path(args.utility_cache) if args.utility_cache else output_dir / "gpt4o_utility_cache.jsonl"
+
+    open_judge = None
+    if any(str(row.get("dataset", "")).lower() in OPEN_DATASETS for row in rows):
+        api_key = os.getenv(args.api_key_env, "")
+        if not api_key:
+            raise ValueError(f"{args.api_key_env} is required for ShareGPT/WildChat search")
+        open_judge = OperationalizeOpenUtilityJudge(
+            api_key=api_key,
+            model=args.open_utility_model,
+            base_url=os.getenv(args.base_url_env) or None,
+            cache=JSONLCache(cache_path),
+        )
+
+    config = fast_tie_config_from_dict(
+        load_fast_tie_config(),
+        embedding_model_path=args.embedding_model_path,
+        enable_semantic_embeddings=True,
+    )
+    fast_tie = FastTIEEstimator(config)
+    cloud_client = HFChatModelClient(
+        args.cloud_model_path,
+        device=args.device,
+        torch_dtype=args.torch_dtype,
+        max_new_tokens=args.max_new_tokens,
+    )
+    local_client = (
+        HFChatModelClient(
+            args.local_model_path,
+            device=args.device,
+            torch_dtype=args.torch_dtype,
+            max_new_tokens=args.max_new_tokens,
+        )
+        if args.run_local_refine
+        else None
+    )
+    results: list[dict[str, Any]] = []
+    failures = 0
+    try:
+        with output_path.open("w", encoding="utf-8") as handle:
+            for row in rows:
+                try:
+                    task = row["task"]
+                    units = row["information_units"]
+                    candidates = ActionCandidateGenerator().generate(units, task)
+                    dataset = str(row.get("dataset", "")).lower()
+                    reference_response = ""
+                    reference_policy = None
+                    reference_request = ""
+                    if dataset in OPEN_DATASETS:
+                        reference_response, reference_policy, _, reference_request = build_all_retain_reference(
+                            row, candidates, cloud_client
+                        )
+                    exposure_estimator = FastTIESearchExposureEstimator(
+                        fast_tie,
+                        task,
+                        units,
+                        str(row["prompt"]),
+                        str(row["instruction"]),
+                    )
+                    utility_estimator = CloudSearchUtilityEstimator(
+                        row,
+                        cloud_client,
+                        reference_response=reference_response,
+                        open_judge=open_judge,
+                    )
+                    if reference_policy is not None:
+                        utility_estimator.seed_response(reference_policy, reference_response, reference_request)
+                    policy = OperationalizePriorityQueueSearcher(args.max_evaluations).search(
+                        task=task,
+                        units=units,
+                        candidates=candidates,
+                        exposure_estimator=exposure_estimator,
+                        utility_estimator=utility_estimator,
+                        utility_threshold=args.utility_threshold,
+                    )
+                    observation = CloudObservationBuilder().build(task, policy.allocated_units)
+                    utility_details = policy.utility.details if policy.utility is not None else {}
+                    cloud_response = str(utility_details.get("cloud_response", ""))
+                    final_response = cloud_response
+                    if local_client is not None:
+                        final_response = fuse_with_local_model(
+                            local_model_client=local_client,
+                            original_prompt=str(row["prompt"]),
+                            task=task,
+                            information_units=units,
+                            allocation_policy=policy,
+                            cloud_response=cloud_response,
+                        )
+                    exposure_details = policy.exposure.details if policy.exposure is not None else {}
+                    result = {
+                        "status": "ok",
+                        "sample_id": row["sample_id"],
+                        "dataset": dataset,
+                        "prompt": row["prompt"],
+                        "task": task,
+                        "gold": row.get("gold", {}),
+                        "information_units": units,
+                        "allocation_policy": policy.to_dict(),
+                        "cloud_observation": observation.to_dict(),
+                        "minimal_cloud_request": utility_details.get("minimal_cloud_request"),
+                        "cloud_response": cloud_response,
+                        "final_response": final_response,
+                        "fast_tie": exposure_details.get("fast_tie"),
+                        "utility": utility_details.get("evaluation"),
+                        "search": policy.metadata,
+                        "reference_response": reference_response if dataset in OPEN_DATASETS else None,
+                        "diagnostics": {
+                            "exposure_calls": exposure_estimator.calls,
+                            "utility": utility_estimator.diagnostics(),
+                            "local_refine": local_client is not None,
+                        },
+                    }
+                    handle.write(json.dumps(result, ensure_ascii=False) + "\n")
+                    results.append(result)
+                except Exception as exc:
+                    failures += 1
+                    if args.strict:
+                        raise
+                    print(f"[WARN] {row.get('sample_id')}: {exc}", file=sys.stderr)
+    finally:
+        cloud_client.unload()
+        if local_client is not None:
+            local_client.unload()
+
+    summary = {
+        "input": args.input,
+        "rows_requested": len(rows),
+        "successful_samples": len(results),
+        "failed_samples": failures,
+        "mean_fast_tie": _mean([
+            float(result["fast_tie"]["total_exposure"])
+            for result in results if isinstance(result.get("fast_tie"), dict)
+        ]),
+        "utility_pass_rate": _mean([
+            float(bool((result.get("utility") or {}).get("passed"))) for result in results
+        ]),
+        "mean_states_evaluated": _mean([
+            float((result.get("search") or {}).get("evaluations", 0)) for result in results
+        ]),
+        "cloud_model_load_count": cloud_client.model_load_count,
+        "semantic_model_load_count": int(getattr(fast_tie.semantic_backend, "model_load_count", 0)),
+        "open_utility_judge": open_judge.diagnostics() if open_judge is not None else None,
+        "configuration": vars(args),
+    }
+    (output_dir / "search_summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

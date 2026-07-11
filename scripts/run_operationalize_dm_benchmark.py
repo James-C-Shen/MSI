@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
+import os
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -15,12 +15,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from te_msi.exposure.config import FastTIEConfig
 from te_msi.exposure.fast_tie import FastTIEEstimator
 from te_msi.exposure.versioning import fast_tie_config_from_dict, load_fast_tie_config
+from te_msi.baseline.operationalize_utility import OperationalizeOpenUtilityJudge, evaluate_dataset_utility
 from te_msi.pipeline.action_comparison import ActionComparisonRunner, identity_visible_to_cloud
 from te_msi.pipeline.model_client import HFChatModelClient
-from te_msi.utility.reference_similarity import ReferenceSimilarityEvaluator
+from te_msi.utility.cache import JSONLCache
 
 
 DEFAULT_POLICIES = [
@@ -38,74 +38,32 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def _normalise(value: Any) -> str:
-    return " ".join(str(value or "").lower().split())
-
-
-def _normalise_choice_text(value: Any) -> str:
-    import re
-
-    return " ".join(re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).split())
-
-
-def _choice_score(response: str, gold: dict[str, Any]) -> float:
-    choices = [str(value) for value in gold.get("options", [])]
-    correct = gold.get("correct_choice")
-    try:
-        correct_index = int(correct)
-    except (TypeError, ValueError):
-        return 0.0
-    if not 0 <= correct_index < len(choices):
-        return 0.0
-    text = str(response or "")
-    letter = chr(65 + correct_index)
-    explicit = None
-    import re
-
-    match = re.search(r"\b(?:answer|choice|option)\s*(?:is\s*)?[:\-]?\s*\(?([A-E])\)?\b", text, re.I)
-    if match:
-        explicit = match.group(1).upper()
-    elif re.fullmatch(r"\s*[A-E][.)]?\s*", text, re.I):
-        explicit = text.strip()[0].upper()
-    if explicit is not None:
-        return 1.0 if explicit == letter else 0.0
-    normalized_response = _normalise_choice_text(text)
-    normalized_answer = _normalise_choice_text(choices[correct_index])
-    return 1.0 if normalized_answer and normalized_answer in normalized_response else 0.0
-
-
 def _utility(
     row: dict[str, Any],
     policy_name: str,
     response: str,
-    similarity: ReferenceSimilarityEvaluator | None,
+    reference_response: str,
+    open_judge: OperationalizeOpenUtilityJudge | None,
 ) -> dict[str, Any]:
-    dataset = str(row.get("dataset", ""))
-    gold = row.get("gold") or {}
-    if dataset in {"casehold", "medqa"}:
-        task_score = _choice_score(response, gold)
-        reference_similarity = None
-        estimator = "operationalize_choice_exact_match_v1"
-    else:
-        reference = str(gold.get("reference_response", "") or "")
-        reference_similarity = (
-            similarity.similarity(response, reference)
-            if similarity is not None and reference
-            else None
-        )
-        task_score = float(reference_similarity or 0.0)
-        estimator = "operationalize_reference_similarity_v1"
+    evaluation = evaluate_dataset_utility(
+        row,
+        response,
+        reference_response=reference_response,
+        open_judge=open_judge,
+    )
+    task_score = float(evaluation["utility"])
     return {
-        "estimator": estimator,
+        "estimator": evaluation["estimator"],
         "task_score": float(task_score),
-        "reference_semantic_similarity": reference_similarity,
-        "gpt_judge_score": None,
+        "reference_semantic_similarity": None,
+        "gpt_judge_score": task_score if str(row.get("dataset", "")).lower() in {"wildchat", "sharegpt"} else None,
         "local_utility_score": float(task_score),
         "formal_utility_score": None,
         "utility_field": "local_utility_score",
         "policy_name": policy_name,
-        "reference_policy": "baseline_final_result" if dataset not in {"casehold", "medqa"} else "gold_choice",
-        "gpt_judge_deferred": True,
+        "reference_policy": "all_retain" if reference_response else "gold_choice",
+        "gpt_judge_deferred": False,
+        "evaluation": evaluation,
     }
 
 
@@ -133,6 +91,10 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--run-cloud", action="store_true", help="Run the real cloud model; default is dry-run")
     parser.add_argument("--disable-semantic-embeddings", action="store_true")
+    parser.add_argument("--open-utility-model", default=os.getenv("OPENAI_UTILITY_JUDGE_MODEL", "gpt-4o"))
+    parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
+    parser.add_argument("--base-url-env", default="OPENAI_BASE_URL")
+    parser.add_argument("--utility-cache", default=None)
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
     if args.max_new_tokens < 1:
@@ -143,9 +105,24 @@ def main() -> None:
         rows = rows[: args.limit]
     if not rows:
         raise ValueError("No benchmark rows found")
+    has_open_rows = any(str(row.get("dataset", "")).lower() in {"wildchat", "sharegpt"} for row in rows)
+    if args.run_cloud and has_open_rows and "all_retain" not in args.policies:
+        raise ValueError("Open-ended utility evaluation requires the all_retain reference policy")
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / "policy_results.jsonl"
+    open_judge = None
+    if args.run_cloud and has_open_rows:
+        api_key = os.getenv(args.api_key_env, "")
+        if not api_key:
+            raise ValueError(f"{args.api_key_env} is required for ShareGPT/WildChat utility evaluation")
+        cache_path = Path(args.utility_cache) if args.utility_cache else output_dir / "gpt4o_utility_cache.jsonl"
+        open_judge = OperationalizeOpenUtilityJudge(
+            api_key=api_key,
+            model=args.open_utility_model,
+            base_url=os.getenv(args.base_url_env) or None,
+            cache=JSONLCache(cache_path),
+        )
 
     runner = ActionComparisonRunner(
         checkpoint_dir=args.checkpoint_dir,
@@ -181,10 +158,6 @@ def main() -> None:
             enable_semantic_embeddings=not args.disable_semantic_embeddings,
         )
         shared_fast_tie = FastTIEEstimator(config)
-    similarity = ReferenceSimilarityEvaluator(
-        getattr(shared_fast_tie, "semantic_backend", None) if shared_fast_tie is not None else None
-    )
-
     counts = defaultdict(int)
     utility_values: dict[str, list[float]] = defaultdict(list)
     exposure_values: dict[str, list[float]] = defaultdict(list)
@@ -208,9 +181,26 @@ def main() -> None:
                         shared_cloud_client=shared_cloud_client,
                         shared_fast_tie_estimator=shared_fast_tie,
                     )
+                    by_name = {str(item["policy_name"]): item for item in result["policy_results"]}
+                    reference_response = str(by_name.get("all_retain", {}).get("cloud_response", ""))
                     for policy_result in result["policy_results"]:
                         policy_name = str(policy_result["policy_name"])
-                        utility = _utility(row, policy_name, policy_result["cloud_response"], similarity)
+                        if args.run_cloud:
+                            utility = _utility(
+                                row,
+                                policy_name,
+                                policy_result["cloud_response"],
+                                reference_response,
+                                open_judge,
+                            )
+                        else:
+                            utility = {
+                                "estimator": "dry_run_skipped",
+                                "task_score": 0.0,
+                                "local_utility_score": 0.0,
+                                "formal_utility_score": None,
+                                "gpt_judge_deferred": True,
+                            }
                         exposure = policy_result.get("fast_tie") or {}
                         output_row = {
                             "status": "ok",
@@ -230,7 +220,7 @@ def main() -> None:
                             "identity_visible_to_cloud": identity_visible_to_cloud(policy_result),
                             "metadata": {
                                 "dry_run": not args.run_cloud,
-                                "gpt_judge_deferred": True,
+                                "gpt_judge_deferred": not args.run_cloud,
                                 "baseline": "Operationalize-Data-Minimization",
                             },
                         }
@@ -258,7 +248,7 @@ def main() -> None:
         "policies": list(args.policies),
         "datasets": sorted({str(row.get("dataset")) for row in rows}),
         "dry_run": not args.run_cloud,
-        "gpt_judge_deferred": True,
+        "gpt_judge_deferred": not args.run_cloud,
         "policy_summary": [
             {
                 "policy_name": policy,
@@ -268,7 +258,13 @@ def main() -> None:
             }
             for policy in args.policies
         ],
-        "semantic_similarity": similarity.diagnostics(),
+        "open_utility_judge": open_judge.diagnostics() if open_judge is not None else None,
+        "semantic_backend": {
+            "backend_class": type(getattr(shared_fast_tie, "semantic_backend", None)).__name__
+            if shared_fast_tie is not None and getattr(shared_fast_tie, "semantic_backend", None) is not None
+            else None,
+            "model_load_count": int(getattr(getattr(shared_fast_tie, "semantic_backend", None), "model_load_count", 0)),
+        },
     }
     (output_dir / "benchmark_summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

@@ -3,7 +3,7 @@ from __future__ import annotations
 from te_msi.allocation.actions import InformationAction
 from te_msi.allocation.candidate_generator import ActionCandidateGenerator
 from te_msi.allocation.exposure_estimator import PlaceholderExposureEstimator
-from te_msi.allocation.schemas import UtilityEstimate
+from te_msi.allocation.schemas import ExposureEstimate, UtilityEstimate
 from te_msi.allocation.searcher import OperationalizePriorityQueueSearcher
 
 
@@ -19,6 +19,28 @@ class RetainRequiredUtility:
             utility=1.0 if retained else 0.0,
             details={"requires_baseline_entity_retain": True},
         )
+
+
+class StateExposureEstimator:
+    """Give the I2-relaxed state lower measured exposure than I1-relaxed."""
+
+    def estimate(self, cloud_observation, policy) -> ExposureEstimate:
+        del cloud_observation
+        actions = {unit.unit_id: unit.action.value for unit in policy.allocated_units}
+        if actions == {"I1": "abstract", "I2": "obfuscate"}:
+            exposure = 0.8
+        elif actions == {"I1": "obfuscate", "I2": "abstract"}:
+            exposure = 0.2
+        else:
+            exposure = 0.1
+        return ExposureEstimate(total_exposure=exposure, details={"actions": actions})
+
+
+class AnyAbstractUtility:
+    def estimate(self, cloud_observation, policy) -> UtilityEstimate:
+        del cloud_observation
+        passed = any(unit.action == InformationAction.ABSTRACT for unit in policy.allocated_units)
+        return UtilityEstimate(utility=1.0 if passed else 0.0, details={})
 
 
 def test_operationalize_search_relaxes_redact_to_abstract_to_retain() -> None:
@@ -86,3 +108,32 @@ def test_operationalize_search_respects_evaluation_limit() -> None:
     )
     assert policy.metadata["evaluations"] == 1
     assert policy.metadata["visited_states"] == 1
+
+
+def test_operationalize_search_queue_uses_measured_exposure() -> None:
+    task = {"task_type": "open_ended_chat", "instruction": "answer"}
+    units = [
+        {
+            "id": unit_id,
+            "raw_content": name,
+            "semantic_category": "person_name",
+            "privacy_risk": 0.9,
+            "task_dependency": 0.1,
+            "metadata": {"baseline_entity": True},
+        }
+        for unit_id, name in (("I1", "Alice"), ("I2", "Bob"))
+    ]
+    candidates = ActionCandidateGenerator().generate(units, task)
+    policy = OperationalizePriorityQueueSearcher(max_evaluations=3).search(
+        task=task,
+        units=units,
+        candidates=candidates,
+        exposure_estimator=StateExposureEstimator(),
+        utility_estimator=AnyAbstractUtility(),
+        utility_threshold=0.8,
+    )
+
+    assert policy.metadata["queue_priority"] == "actual_exposure_estimator"
+    assert policy.metadata["evaluations"] == 2
+    assert policy.metadata["final_action_map"] == {"I1": "obfuscate", "I2": "abstract"}
+    assert policy.metadata["search_trace"][1]["exposure"] == 0.2
