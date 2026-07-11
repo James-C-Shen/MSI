@@ -42,6 +42,12 @@ def _normalise(value: Any) -> str:
     return " ".join(str(value or "").lower().split())
 
 
+def _normalise_choice_text(value: Any) -> str:
+    import re
+
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).split())
+
+
 def _choice_score(response: str, gold: dict[str, Any]) -> float:
     choices = [str(value) for value in gold.get("options", [])]
     correct = gold.get("correct_choice")
@@ -56,15 +62,15 @@ def _choice_score(response: str, gold: dict[str, Any]) -> float:
     explicit = None
     import re
 
-    match = re.search(r"\b(?:answer|choice|option)\s*(?:is|:)?\s*([A-E])\b", text, re.I)
+    match = re.search(r"\b(?:answer|choice|option)\s*(?:is\s*)?[:\-]?\s*\(?([A-E])\)?\b", text, re.I)
     if match:
         explicit = match.group(1).upper()
     elif re.fullmatch(r"\s*[A-E][.)]?\s*", text, re.I):
         explicit = text.strip()[0].upper()
     if explicit is not None:
         return 1.0 if explicit == letter else 0.0
-    normalized_response = _normalise(text)
-    normalized_answer = _normalise(choices[correct_index])
+    normalized_response = _normalise_choice_text(text)
+    normalized_answer = _normalise_choice_text(choices[correct_index])
     return 1.0 if normalized_answer and normalized_answer in normalized_response else 0.0
 
 

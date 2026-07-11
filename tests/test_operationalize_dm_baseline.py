@@ -8,6 +8,7 @@ from te_msi.baseline.operationalize_dm import (
     normalize_operationalize_record,
 )
 from te_msi.pipeline.action_comparison import ActionComparisonRunner
+from scripts.run_operationalize_dm_benchmark import _choice_score
 
 
 def _record() -> dict:
@@ -28,6 +29,11 @@ def _record() -> dict:
 def test_baseline_prompt_matches_tagged_shape() -> None:
     prompt = build_baseline_abstraction_prompt("Hello Alice", ["Alice"])
     assert prompt == "<Text>Hello Alice</Text><ProtectedInformation1>Alice</ProtectedInformation1>"
+
+
+def test_choice_utility_accepts_answer_is_colon_letter() -> None:
+    gold = {"options": ["first", "second", "third", "fourth", "fifth"], "correct_choice": 4}
+    assert _choice_score("The best answer is:\n\nE. fifth", gold) == 1.0
 
 
 def test_normalizer_creates_context_and_mapped_units() -> None:
