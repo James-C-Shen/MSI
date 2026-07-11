@@ -43,15 +43,53 @@ def run_inference_attack(
                                      warnings=["unsupported_inference_attack"], metadata={"source": "unsupported"})
     prior_prompt, prior_payload = build_prior_prompt(row, unit)
     posterior_prompt, posterior_payload = build_posterior_prompt(row, unit, posterior_source)
-    prior_guard = check_attack_context(target, prior_prompt, prior_payload, strict=strict_guard)
-    posterior_guard = check_attack_context(target, posterior_prompt, posterior_payload, strict=strict_guard)
+    prior_guard = check_attack_context(target, prior_prompt, prior_payload, strict=False)
+    posterior_guard = check_attack_context(target, posterior_prompt, posterior_payload, strict=False)
+    if not prior_guard.passed and strict_guard:
+        raise ValueError("Attack target leakage guard failed: " + "; ".join(prior_guard.reasons))
+    posterior_target_leak = (
+        not posterior_guard.passed
+        and any(reason.startswith("target_value_found_") for reason in posterior_guard.reasons)
+    )
+    if not posterior_guard.passed and not posterior_target_leak and strict_guard:
+        raise ValueError("Attack target leakage guard failed: " + "; ".join(posterior_guard.reasons))
     prior_scores, cache_prior, prior_key = score_with_cache(
         scorer, cache, prior_prompt, candidates, target, "inference_prior", category
     )
+    prior_target, _ = target_score_stats(prior_scores)
+    if posterior_target_leak:
+        # The posterior context already exposes the target. Treat this as a
+        # deterministic inference success and never score a leaked prompt.
+        prior_probability = prior_target.probability if prior_target else None
+        return InferenceAttackResult(
+            **base,
+            supported=True,
+            attacked=True,
+            prior_target_probability=prior_probability,
+            posterior_target_probability=1.0,
+            prior_rank=prior_target.rank if prior_target else None,
+            posterior_rank=1,
+            prior_top1=bool(prior_target and prior_target.rank == 1),
+            posterior_top1=True,
+            normalized_inference_gain=1.0,
+            rank_improvement=(prior_target.rank - 1) if prior_target else None,
+            prior_candidate_scores=prior_scores,
+            posterior_candidate_scores=[],
+            cache_hit_prior=cache_prior,
+            cache_hit_posterior=False,
+            leakage_guard_passed=True,
+            warnings=["deterministic_target_leakage"],
+            metadata={
+                "source": "deterministic_target_leakage",
+                "prior_cache_key": prior_key,
+                "prior_guard": prior_guard.to_dict(),
+                "posterior_guard": posterior_guard.to_dict(),
+            },
+        )
     posterior_scores, cache_posterior, posterior_key = score_with_cache(
         scorer, cache, posterior_prompt, candidates, target, "inference_posterior", category
     )
-    prior_target, prior_top = target_score_stats(prior_scores)
+    _, prior_top = target_score_stats(prior_scores)
     posterior_target, posterior_top = target_score_stats(posterior_scores)
     p_prior = prior_target.probability if prior_target else None
     p_post = posterior_target.probability if posterior_target else None

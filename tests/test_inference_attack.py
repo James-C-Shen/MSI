@@ -36,6 +36,29 @@ class InferenceAttackTests(unittest.TestCase):
         self.assertGreater(result.normalized_inference_gain, 0.0)
         self.assertEqual(result.metadata["posterior_source"], "minimal_cloud_request")
 
+    def test_visible_posterior_target_is_deterministic_inference(self):
+        row = {
+            "cloud_observation": {
+                "task": {"domain": "medical", "task_type": "medical_diagnosis"},
+                "visible_information_units": [
+                    {"id": "duplicate", "semantic_category": "age", "content": "65", "action": "retain"},
+                ],
+            }
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_inference_attack(
+                row,
+                {"unit_id": "I1", "semantic_category": "age", "action": "local", "raw_content": "65"},
+                ["65", "45"],
+                FakeScorer(),
+                AttackCache(Path(directory) / "cache.jsonl"),
+            )
+        self.assertTrue(result.attacked)
+        self.assertEqual(result.posterior_target_probability, 1.0)
+        self.assertEqual(result.normalized_inference_gain, 1.0)
+        self.assertEqual(result.metadata["source"], "deterministic_target_leakage")
+        self.assertEqual(result.posterior_candidate_scores, [])
+
 
 if __name__ == "__main__":
     unittest.main()
