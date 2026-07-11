@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
 
 from te_msi.parser.ner_llm_parser import NERLLMInformationParser
 from te_msi.parser.task_parser import RuleBasedTaskParser
+from te_msi.schemas import Task
 
 
 REQUIRED_IU_FIELDS = {
@@ -100,6 +101,12 @@ def main() -> None:
     parser.add_argument("--input", required=True, help="Normalized Operationalize benchmark JSONL")
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument(
+        "--task-source",
+        choices=["auto", "dataset"],
+        default="auto",
+        help="Infer task from prompt or use the benchmark task/domain as an oracle hint",
+    )
     parser.add_argument("--no-progress", action="store_true")
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
@@ -133,11 +140,21 @@ def main() -> None:
                 try:
                     prompt = str(row["prompt"])
                     started = time.perf_counter()
-                    seed_task = task_parser.parse(prompt, task_id=str(row.get("sample_id", "audit")))
+                    expected_task = row.get("task") or {}
+                    if args.task_source == "dataset":
+                        seed_task = Task(
+                            task_id=str(row.get("sample_id", "audit")),
+                            task_type=str(expected_task.get("task_type", "general_qa")),
+                            instruction=str(expected_task.get("instruction", row.get("instruction", "answer the user request"))),
+                            domain=expected_task.get("domain"),
+                            utility_threshold=float(expected_task.get("utility_threshold", 0.8)),
+                            metadata={"audit_task_source": "dataset"},
+                        )
+                    else:
+                        seed_task = task_parser.parse(prompt, task_id=str(row.get("sample_id", "audit")))
                     parsed_task, parsed = iu_parser.parse_with_task(prompt, seed_task)
                     elapsed = time.perf_counter() - started
                     units = [unit.to_dict() for unit in parsed]
-                    expected_task = row.get("task") or {}
                     expected_type = str(expected_task.get("task_type", ""))
                     expected_domain = expected_task.get("domain")
                     entity = _entity_metrics(row.get("information_units") or [], units)
@@ -216,6 +233,7 @@ def main() -> None:
     summary = {
         "input": args.input,
         "parser_mode": "fast_deterministic_no_gliner_no_llm",
+        "task_source": args.task_source,
         "rows_requested": len(rows),
         "successful_samples": len(details),
         "failed_samples": failures,
