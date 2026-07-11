@@ -57,10 +57,11 @@ class CandidatePoolBuilder:
             for candidate in [gold.get("correct_answer"), *(gold.get("options") or [])]:
                 if candidate:
                     values.setdefault("diagnosis", []).append(str(candidate))
+        synthetic_names = list(SYNTHETIC_NAMES[: self.synthetic_name_count])
         categories: dict[str, list[str]] = {
             "age": AGE_POOL,
             "gender": list(GENDER_POOL),
-            "person_name": list(SYNTHETIC_NAMES[: self.synthetic_name_count]),
+            "person_name": synthetic_names,
         }
         for category, category_values in values.items():
             unique: dict[str, str] = {}
@@ -68,9 +69,18 @@ class CandidatePoolBuilder:
                 unique.setdefault(normalize_text(value), value)
             pool = list(unique.values())
             rng.shuffle(pool)
-            categories[category] = pool[: self.max_global_per_category]
+            if category == "person_name":
+                # Keep the fixed synthetic decoys and add observed names so every
+                # target remains recoverable without shrinking the name pool.
+                categories[category] = list(dict.fromkeys(
+                    synthetic_names + pool
+                ))[: self.max_global_per_category]
+            else:
+                categories[category] = pool[: self.max_global_per_category]
         if values.get("person"):
-            categories["person_name"] = list(dict.fromkeys(categories.get("person_name", []) + values["person"]))[: self.max_global_per_category]
+            categories["person_name"] = list(dict.fromkeys(
+                categories.get("person_name", synthetic_names) + values["person"]
+            ))[: self.max_global_per_category]
         categories.setdefault("symptom", [])
         for category in ("medical_history", "negated_medical_history", "medication", "allergy", "lab_result", "hospital", "date"):
             categories.setdefault(category, [])
@@ -83,7 +93,8 @@ class CandidatePoolBuilder:
                 "source_file": source_file,
                 "build_time_utc": datetime.now(timezone.utc).isoformat(),
                 "max_global_per_category": self.max_global_per_category,
-                "synthetic_name_count": len(categories["person_name"]),
+                "synthetic_name_count": len(synthetic_names),
+                "person_name_pool_size": len(categories["person_name"]),
                 "synthetic_name_pool": True,
                 "candidate_pool_split": "unified_v0",
                 "target_inclusion_strategy": "target_plus_deterministic_decoys",

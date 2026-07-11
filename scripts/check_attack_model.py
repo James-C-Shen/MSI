@@ -38,7 +38,9 @@ def main() -> None:
     output = json.dumps(result, ensure_ascii=False, indent=2)
     print(output)
     if args.json_out:
-        Path(args.json_out).write_text(output, encoding="utf-8")
+        output_path = Path(args.json_out)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(output, encoding="utf-8")
     if not result["probability_sum_valid"] or scorer.model_load_count != 1:
         raise SystemExit(1)
 
