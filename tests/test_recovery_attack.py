@@ -23,6 +23,35 @@ class RecoveryAttackTests(unittest.TestCase):
         self.assertFalse(result.supported)
         self.assertIsNone(result.recoverability_score)
 
+    def test_visible_target_is_recorded_as_deterministic_recovery(self):
+        row = {
+            "cloud_observation": {
+                "task": {"domain": "medical", "task_type": "medical_diagnosis"},
+                # Deliberately use a different id to model a duplicated visible
+                # span in a policy result.
+                "visible_information_units": [
+                    {"id": "duplicate", "semantic_category": "age", "content": "65-year-old", "action": "retain"},
+                ],
+            }
+        }
+
+        class FailingScorer:
+            def score_candidates(self, *args, **kwargs):
+                raise AssertionError("the scorer must not receive a leaked target")
+
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_recovery_attack(
+                row,
+                {"unit_id": "I1", "semantic_category": "age", "action": "abstract", "raw_content": "65-year-old", "transformed_content": "older adult"},
+                ["45-year-old", "65-year-old", "85-year-old"],
+                FailingScorer(),
+                AttackCache(Path(directory) / "cache.jsonl"),
+            )
+        self.assertTrue(result.attacked)
+        self.assertEqual(result.recoverability_score, 1.0)
+        self.assertTrue(result.leakage_guard_passed)
+        self.assertEqual(result.metadata["source"], "deterministic_target_leakage")
+
 
 if __name__ == "__main__":
     unittest.main()

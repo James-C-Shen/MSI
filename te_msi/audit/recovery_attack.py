@@ -76,7 +76,36 @@ def run_recovery_attack(
                                     recoverability_score=None, leakage_guard_passed=True,
                                     warnings=["unsupported_recovery_attack"], metadata={"source": "unsupported"})
     prompt_text, payload = build_recovery_prompt(row, unit, instruction)
-    guard = check_attack_context(target, prompt_text, payload, strict=strict_guard)
+    # A transform or another visible unit can expose the target verbatim. That
+    # is a deterministic recovery path, not a valid LM scoring context. Record
+    # it as full recovery and skip the scorer instead of aborting the sample.
+    guard = check_attack_context(target, prompt_text, payload, strict=False)
+    if not guard.passed:
+        target_leak = any(reason.startswith("target_value_found_") for reason in guard.reasons)
+        if target_leak:
+            return RecoveryAttackResult(
+                **base,
+                supported=True,
+                attacked=True,
+                target_probability=1.0,
+                target_rank=1,
+                top1_success=True,
+                top5_success=True,
+                reciprocal_rank=1.0,
+                exact_match_success=True,
+                token_f1=1.0,
+                semantic_match=1.0,
+                recoverability_score=1.0,
+                candidate_scores=[],
+                leakage_guard_passed=True,
+                warnings=["deterministic_target_leakage"],
+                metadata={
+                    "source": "deterministic_target_leakage",
+                    "guard": guard.to_dict(),
+                },
+            )
+        if strict_guard:
+            raise ValueError("Attack target leakage guard failed: " + "; ".join(guard.reasons))
     scores, cache_hit, cache_key = score_with_cache(
         scorer, cache, prompt_text, candidates, target, "recovery", category
     )
