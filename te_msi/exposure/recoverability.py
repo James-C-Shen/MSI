@@ -29,6 +29,8 @@ RECOVERABILITY_PRIORS = {
     "identity_masking": 0.02,
     "budget_bucket": 0.20,
     "location_generalization": 0.25,
+    "baseline_llm_abstract": 0.15,
+    "baseline_redact_map": 0.02,
 }
 
 

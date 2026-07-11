@@ -29,6 +29,8 @@ DIRECT_VISIBILITY_PRIORS = {
     "budget_bucket": 0.35,
     "location_generalization": 0.40,
     "preserve_negated_phrase_for_safety": 1.00,
+    "baseline_llm_abstract": 0.25,
+    "baseline_redact_map": 0.05,
 }
 
 

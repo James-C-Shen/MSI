@@ -132,6 +132,32 @@ class AbstractClinicalPolicy(BaseRulePolicy):
         return "local"
 
 
+class OperationalizeAbstractPolicy(BaseRulePolicy):
+    """Reproduce the baseline's entity-level abstract transformation."""
+
+    def __init__(self) -> None:
+        super().__init__("operationalize_abstract")
+
+    def select_action(self, unit: dict[str, Any], task: dict[str, Any]) -> str:
+        del task
+        if unit.get("metadata", {}).get("baseline_entity", False):
+            return "abstract"
+        return "retain"
+
+
+class OperationalizeRedactPolicy(BaseRulePolicy):
+    """Reproduce the baseline's entity-level redact transformation."""
+
+    def __init__(self) -> None:
+        super().__init__("operationalize_redact")
+
+    def select_action(self, unit: dict[str, Any], task: dict[str, Any]) -> str:
+        del task
+        if unit.get("metadata", {}).get("baseline_entity", False):
+            return "obfuscate"
+        return "retain"
+
+
 def _candidate_for_action(candidates: list[ActionCandidate], action: InformationAction) -> ActionCandidate | None:
     for candidate in candidates:
         if candidate.action == action:
@@ -197,3 +223,8 @@ def get_default_policies() -> list[BaseRulePolicy]:
         UtilityFirstPolicy(),
         AbstractClinicalPolicy(),
     ]
+
+
+def get_operationalize_policies() -> list[BaseRulePolicy]:
+    """Return policies that mirror Operationalize-Data-Minimization."""
+    return [OperationalizeAbstractPolicy(), OperationalizeRedactPolicy()]

@@ -312,6 +312,18 @@ def _metadata(
 def _abstract_content(unit: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     category = _get_category(unit)
     raw = _get_raw(unit)
+    baseline_abstract = unit.get("baseline_abstract")
+    if baseline_abstract is None and isinstance(unit.get("metadata"), dict):
+        baseline_abstract = unit["metadata"].get("baseline_abstract")
+    if baseline_abstract not in (None, ""):
+        return str(baseline_abstract), _metadata(
+            "abstract",
+            category,
+            "baseline_llm_abstract",
+            "semantic_abstraction",
+            "medium",
+            preserves_exact_value=False,
+        )
     age = _parse_age(raw)
     if category in IDENTITY_ABSTRACT:
         content = IDENTITY_ABSTRACT[category]
@@ -372,6 +384,18 @@ def _abstract_content(unit: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 def _obfuscate_content(unit: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     category = _get_category(unit)
     raw = _get_raw(unit)
+    baseline_redact = unit.get("baseline_redact")
+    if baseline_redact is None and isinstance(unit.get("metadata"), dict):
+        baseline_redact = unit["metadata"].get("baseline_redact")
+    if baseline_redact not in (None, ""):
+        return str(baseline_redact), _metadata(
+            "obfuscate",
+            category,
+            "baseline_redact_map",
+            "hide_identifier",
+            "low",
+            preserves_exact_value=False,
+        )
     normalized = _normalize_text(raw)
     strategy = "default_obfuscation"
     content = f"{category} with details hidden"

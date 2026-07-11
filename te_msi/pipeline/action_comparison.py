@@ -11,6 +11,7 @@ from te_msi.allocation.policy_library import (
     BaseRulePolicy,
     build_policy_from_rule,
     get_default_policies,
+    get_operationalize_policies,
 )
 from te_msi.allocation.simple_exposure import compute_simple_exposure
 from te_msi.allocation.schemas import AllocationPolicy, CloudObservation
@@ -67,15 +68,60 @@ def build_readable_cloud_request(cloud_observation: CloudObservation, original_i
 
 
 def _select_policies(policy_names: list[str] | None) -> list[BaseRulePolicy]:
-    policies = get_default_policies()
     if not policy_names:
-        return policies
+        return get_default_policies()
+    policies = get_default_policies() + get_operationalize_policies()
     by_name = {policy.name: policy for policy in policies}
     selected = [by_name[name] for name in policy_names if name in by_name]
     missing = set(policy_names) - set(by_name)
     if missing:
         raise ValueError(f"Unknown policy names: {', '.join(sorted(missing))}")
     return selected
+
+
+def build_source_reconstructed_cloud_request(
+    original_prompt: str,
+    task: dict[str, Any],
+    allocated_units: list[Any],
+    original_instruction: str,
+) -> str:
+    """Build a cloud request by replacing source spans in the original prompt.
+
+    This mirrors the baseline's redact/abstract prompt construction while
+    preserving non-PII context and making local-only spans explicit.
+    """
+    replacements: list[tuple[int, int, str]] = []
+    for unit in allocated_units:
+        span = unit.span
+        if span is None:
+            continue
+        start, end = int(span[0]), int(span[1])
+        if start < 0 or end < start or end > len(original_prompt):
+            continue
+        if unit.visible_to_cloud:
+            replacement = str(unit.transformed_content or "")
+        else:
+            replacement = f"[{unit.semantic_category} hidden]"
+        replacements.append((start, end, replacement))
+
+    rebuilt = original_prompt
+    for start, end, replacement in sorted(replacements, reverse=True):
+        rebuilt = rebuilt[:start] + replacement + rebuilt[end:]
+    task_type = str(task.get("task_type", ""))
+    instruction = original_instruction or str(task.get("instruction", ""))
+    return "\n".join(
+        [
+            "You are a cloud LLM helping with the following task.",
+            "",
+            f"Task type: {task_type}",
+            f"Instruction: {instruction}",
+            "",
+            "The following prompt has been transformed at the information-unit level:",
+            rebuilt,
+            "",
+            "Use only the transformed prompt. Do not reconstruct hidden identifiers.",
+        ]
+    )
 
 
 def _action_distribution(policy: AllocationPolicy) -> dict[str, int]:
@@ -300,7 +346,14 @@ class ActionComparisonRunner:
             for policy in selected_policies:
                 allocation = build_policy_from_rule(policy, task, units, candidates)
                 cloud_observation = CloudObservationBuilder().build(task, allocation.allocated_units)
-                if self.request_format == "readable":
+                if self.request_format == "source_reconstructed":
+                    request = build_source_reconstructed_cloud_request(
+                        original_prompt=prompt,
+                        task=task,
+                        allocated_units=allocation.allocated_units,
+                        original_instruction=instruction,
+                    )
+                elif self.request_format == "readable":
                     request = build_readable_cloud_request(cloud_observation, instruction)
                 else:
                     request = build_minimal_cloud_request(cloud_observation, instruction)
