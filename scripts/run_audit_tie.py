@@ -44,6 +44,28 @@ def _existing_keys(path: Path) -> set[tuple[str, str]]:
     return {(str(row.get("sample_id")), str(row.get("policy_name"))) for row in _read_jsonl(path)}
 
 
+def _existing_attacker_diagnostics(path: Path) -> dict:
+    """Recover diagnostics when a resume run has no new model forward pass."""
+    candidates: list[dict] = []
+    diagnostics_path = path.parent / "attacker_diagnostics.json"
+    if diagnostics_path.exists():
+        try:
+            value = json.loads(diagnostics_path.read_text(encoding="utf-8"))
+            if isinstance(value, dict):
+                candidates.append(value)
+        except json.JSONDecodeError:
+            pass
+    if path.exists():
+        for row in _read_jsonl(path):
+            audit = row.get("audit_tie") or {}
+            value = audit.get("attacker") or (audit.get("metadata") or {}).get("attacker")
+            if isinstance(value, dict):
+                candidates.append(value)
+    if not candidates:
+        return {}
+    return max(candidates, key=lambda value: int(value.get("model_load_count", 0) or 0))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run Audit-TIE v0 local attacks")
     parser.add_argument("--input", required=True)
@@ -90,6 +112,7 @@ def main() -> None:
     if not args.resume:
         output_path.unlink(missing_ok=True)
     existing = _existing_keys(output_path) if args.resume else set()
+    previous_attacker_diagnostics = _existing_attacker_diagnostics(output_path) if args.resume else {}
     config = load_audit_config(args.config)
     pool = CandidatePoolBuilder.load(args.candidate_pools)
     attacker_config = config["attacker"]
@@ -153,6 +176,21 @@ def main() -> None:
                 "failed_rows": failed, "elapsed_seconds": round(time.time() - run_started, 3),
             }, indent=2), encoding="utf-8")
     diagnostics = scorer.diagnostics()
+    # A fully completed resume can legitimately perform zero new forwards.
+    # Preserve the prior model-load evidence instead of overwriting it with
+    # the lazy scorer's process-local zero counters.
+    if previous_attacker_diagnostics and int(diagnostics.get("model_load_count", 0) or 0) == 0:
+        for key in ("model_load_count", "forward_batch_count", "scored_candidate_count"):
+            diagnostics[key] = max(
+                int(diagnostics.get(key, 0) or 0),
+                int(previous_attacker_diagnostics.get(key, 0) or 0),
+            )
+        if not diagnostics.get("warnings"):
+            diagnostics["warnings"] = list(previous_attacker_diagnostics.get("warnings", []))
+        diagnostics["generate_called"] = bool(
+            diagnostics.get("generate_called", False)
+            or previous_attacker_diagnostics.get("generate_called", False)
+        )
     diagnostics["cache"] = cache.diagnostics()
     diagnostics["cloud_model_called"] = False
     diagnostics["gpt4o_called"] = False
