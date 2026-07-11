@@ -1,0 +1,46 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from te_msi.audit.attack_cache import AttackCache
+from te_msi.audit.audit_tie import AuditTIEEstimator
+from te_msi.audit.candidate_pools import CandidatePoolBuilder
+from te_msi.audit.config import load_audit_config
+from te_msi.audit.schemas import CandidateScore
+
+
+class FakeScorer:
+    model_path = "fake"
+    temperature = 1.0
+    batch_size = 2
+    max_prompt_length = 128
+    max_candidate_tokens = 16
+    def score_candidates(self, prompt, candidates, target):
+        return [CandidateScore(value, value.lower(), -1, -1, 1, 0.6 if value == target else 0.4 / max(len(candidates) - 1, 1), 1 if value == target else 2, value == target) for value in candidates]
+    def diagnostics(self): return {"model_load_count": 1, "generate_called": False}
+
+
+class AuditAggregationTests(unittest.TestCase):
+    def test_preserves_fast_tie_and_utility(self):
+        row = {
+            "sample_id": "s1", "policy_name": "bootstrap",
+            "gold": {"options": ["Pneumonia"]},
+            "minimal_cloud_request": "Task type: medical_diagnosis\nVisible information:\n- symptom: cough",
+            "cloud_observation": {"task": {"domain": "medical", "task_type": "medical_diagnosis"}, "visible_information_units": [{"id": "I2", "semantic_category": "symptom", "content": "cough", "action": "retain"}]},
+            "allocation_policy": {"allocated_units": [{"unit_id": "I1", "semantic_category": "age", "raw_content": "65", "privacy_risk": 0.4, "task_dependency": 0.3, "action": "abstract", "transformed_content": "older adult", "visible_to_cloud": True, "metadata": {}}]},
+            "fast_tie": {"total_exposure": 0.4, "unit_exposures": [{"unit_id": "I1", "semantic_category": "age", "action": "abstract", "direct_visibility": 0.3, "recoverability": 0.5, "semantic_preservation": 0.7, "indirect_inference": 0.2, "learnable_exposure": 0.5}]},
+            "utility": {"formal_utility_score": 0.7},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            estimator = AuditTIEEstimator("fake", CandidatePoolBuilder().build([row]), FakeScorer(), AttackCache(Path(directory) / "cache.jsonl"), config=load_audit_config())
+            result = estimator.estimate(row).to_dict()
+        self.assertIn("audit_tie_config_sha256", result["metadata"])
+        self.assertEqual(result["attacker"]["backend"], "CandidateLogProbScorer")
+        self.assertFalse(result["attacker"]["generate_called"])
+        self.assertEqual(row["fast_tie"]["total_exposure"], 0.4)
+        self.assertIn("unit_exposures", result)
+        self.assertTrue(0 <= result["total_exposure"] <= 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

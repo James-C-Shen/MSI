@@ -1,0 +1,145 @@
+"""Deterministic candidate pools for local Audit-TIE attacks."""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+from datetime import datetime, timezone
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from te_msi.audit.utils import normalize_text, stable_hash
+
+
+SYNTHETIC_NAMES = (
+    "John Smith", "Alice Brown", "Michael Johnson", "Emily Davis", "Robert Wilson",
+    "Sarah Miller", "David Moore", "Laura Taylor", "James Anderson", "Emma Thomas",
+    "Daniel Jackson", "Olivia White", "Matthew Harris", "Sophia Martin", "William Thompson",
+    "Ava Garcia", "Joseph Martinez", "Mia Robinson", "Charles Clark", "Isabella Rodriguez",
+    "Thomas Lewis", "Amelia Lee", "Christopher Walker", "Harper Hall", "Andrew Allen",
+    "Evelyn Young", "Joshua Hernandez", "Abigail King", "Ryan Wright", "Ella Lopez",
+    "Nicholas Hill", "Elizabeth Scott", "Samuel Green", "Sofia Adams", "Benjamin Baker",
+    "Grace Nelson", "Jacob Carter", "Chloe Mitchell", "Logan Perez", "Victoria Roberts",
+    "Dylan Turner", "Riley Phillips", "Nathan Campbell", "Lily Parker", "Noah Evans",
+    "Aria Edwards", "Ethan Collins", "Nora Stewart", "Lucas Sanchez", "Hannah Morris",
+)
+GENDER_POOL = ["male", "female", "man", "woman", "other", "unknown"]
+AGE_POOL = [str(value) for value in range(0, 101)]
+TASK_GOAL_CATEGORIES = {"task_goal", "task", "instruction", "prompt_content", "content"}
+
+
+def _unit_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+    return list((row.get("allocation_policy") or {}).get("allocated_units") or [])
+
+
+def _category(value: Any) -> str:
+    return str(value or "unknown").strip().lower()
+
+
+class CandidatePoolBuilder:
+    def __init__(self, seed: int = 42, max_global_per_category: int = 512, synthetic_name_count: int = 50) -> None:
+        self.seed = seed
+        self.max_global_per_category = max_global_per_category
+        self.synthetic_name_count = max(50, synthetic_name_count)
+
+    def build(self, rows: list[dict[str, Any]], source_file: str | None = None) -> dict[str, Any]:
+        rng = random.Random(self.seed)
+        values: dict[str, list[str]] = {}
+        for row in rows:
+            for unit in _unit_rows(row):
+                category = _category(unit.get("semantic_category"))
+                raw = str(unit.get("raw_content") or "").strip()
+                if raw and category not in TASK_GOAL_CATEGORIES:
+                    values.setdefault(category, []).append(raw)
+            gold = row.get("gold") or {}
+            for candidate in [gold.get("correct_answer"), *(gold.get("options") or [])]:
+                if candidate:
+                    values.setdefault("diagnosis", []).append(str(candidate))
+        categories: dict[str, list[str]] = {
+            "age": AGE_POOL,
+            "gender": list(GENDER_POOL),
+            "person_name": list(SYNTHETIC_NAMES[: self.synthetic_name_count]),
+        }
+        for category, category_values in values.items():
+            unique: dict[str, str] = {}
+            for value in category_values:
+                unique.setdefault(normalize_text(value), value)
+            pool = list(unique.values())
+            rng.shuffle(pool)
+            categories[category] = pool[: self.max_global_per_category]
+        if values.get("person"):
+            categories["person_name"] = list(dict.fromkeys(categories.get("person_name", []) + values["person"]))[: self.max_global_per_category]
+        categories.setdefault("symptom", [])
+        for category in ("medical_history", "negated_medical_history", "medication", "allergy", "lab_result", "hospital", "date"):
+            categories.setdefault(category, [])
+        return {
+            "version": "pri_nlice_attack_pool_v1",
+            "categories": categories,
+            "metadata": {
+                "seed": self.seed,
+                "source_rows": len(rows),
+                "source_file": source_file,
+                "build_time_utc": datetime.now(timezone.utc).isoformat(),
+                "max_global_per_category": self.max_global_per_category,
+                "synthetic_name_count": len(categories["person_name"]),
+                "synthetic_name_pool": True,
+                "candidate_pool_split": "unified_v0",
+                "target_inclusion_strategy": "target_plus_deterministic_decoys",
+                "hard_negative_strategy": "frequency_random_v0",
+                "pool_hash": stable_hash(categories),
+            },
+        }
+
+    @staticmethod
+    def load(path: str | Path) -> dict[str, Any]:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(value, dict) or not isinstance(value.get("categories"), dict):
+            raise ValueError("Invalid Audit-TIE candidate pool")
+        return value
+
+    def candidates_for(
+        self,
+        pool_data: dict[str, Any],
+        category: str,
+        target: str,
+        options: list[str] | None = None,
+        max_candidates: int = 32,
+    ) -> list[str]:
+        category_key = _category(category)
+        if category_key == "person":
+            category_key = "person_name"
+        if category_key == "suspected_diagnosis":
+            category_key = "diagnosis"
+        normalized_target = normalize_text(target)
+        source = list(pool_data.get("categories", {}).get(category_key, []))
+        if category_key in {"diagnosis", "suspected_diagnosis"} and options:
+            source = list(options) + source
+        if category_key == "age":
+            try:
+                age = int(re.search(r"\d+", target).group(0))
+            except (AttributeError, ValueError):
+                age = None
+            if age is not None:
+                neighbors = [str(value) for value in range(max(0, age - 3), min(100, age + 3) + 1)]
+                source = neighbors + source
+        if not source and target:
+            source = [target]
+        unique: dict[str, str] = {}
+        unique[normalized_target] = str(target)
+        for value in source:
+            text = str(value).strip()
+            if text:
+                unique.setdefault(normalize_text(text), text)
+        ordered = [unique.pop(normalized_target)] if normalized_target in unique else []
+        decoys = list(unique.values())
+        random.Random(f"{self.seed}:{category_key}:{normalized_target}").shuffle(decoys)
+        ordered.extend(decoys[: max(0, max_candidates - len(ordered))])
+        return ordered
+
+
+def write_candidate_pool(path: str | Path, pool: dict[str, Any]) -> None:
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(pool, ensure_ascii=False, indent=2), encoding="utf-8")

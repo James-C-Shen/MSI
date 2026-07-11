@@ -1,0 +1,21 @@
+"""Audit-TIE v0 attack-based exposure measurement."""
+
+from te_msi.audit.audit_tie import AuditTIEEstimator
+from te_msi.audit.config import load_audit_config
+from te_msi.audit.schemas import (
+    AuditTIEResult,
+    AuditUnitExposure,
+    CandidateScore,
+    InferenceAttackResult,
+    RecoveryAttackResult,
+)
+
+__all__ = [
+    "AuditTIEEstimator",
+    "AuditTIEResult",
+    "AuditUnitExposure",
+    "CandidateScore",
+    "InferenceAttackResult",
+    "RecoveryAttackResult",
+    "load_audit_config",
+]
