@@ -144,9 +144,9 @@ class GLiNERCandidateExtractorTests(unittest.TestCase):
         self.assertEqual(
             [(unit.uid, unit.raw_content, unit.semantic_category) for unit in units],
             [
-                ("I1", "Alice", "person"),
+                ("I1", "Alice", "person_name"),
                 ("I2", "50,000 USD", "asset"),
-                ("I3", "low risk", "risk preference"),
+                ("I3", "low risk", "risk_preference"),
             ],
         )
         self.assertTrue(all(unit.privacy_risk == 0.0 for unit in units))
