@@ -21,6 +21,7 @@ from te_msi.baseline.operationalize_utility import OperationalizeOpenUtilityJudg
 from te_msi.pipeline.action_comparison import ActionComparisonRunner, identity_visible_to_cloud
 from te_msi.pipeline.model_client import HFChatModelClient
 from te_msi.utility.cache import JSONLCache
+from te_msi.config.env import load_project_env
 
 
 DEFAULT_POLICIES = [
@@ -72,6 +73,7 @@ def _mean(values: list[float]) -> float | None:
 
 
 def main() -> None:
+    load_project_env()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True)
     parser.add_argument("--output-dir", required=True)

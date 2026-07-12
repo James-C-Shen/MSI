@@ -12,9 +12,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from te_msi.utility.gpt4o_judge import GPT4OUtilityJudge, GPTUtilityJudgmentSchema
+from te_msi.config.env import load_project_env
 
 
 def main() -> None:
+    load_project_env()
     parser = argparse.ArgumentParser(description="Check optional OpenAI utility judge")
     parser.add_argument("--model", default=os.getenv("OPENAI_UTILITY_JUDGE_MODEL", "gpt-4o"))
     parser.add_argument("--api-key-env", default="OPENAI_API_KEY")

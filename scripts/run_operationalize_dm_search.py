@@ -33,6 +33,7 @@ from te_msi.pipeline.result_fusion import fuse_with_local_model
 from te_msi.parser.ner_llm_parser import NERLLMInformationParser
 from te_msi.schemas import Task
 from te_msi.utility.cache import JSONLCache
+from te_msi.config.env import env_bool, env_float, env_int, load_project_env
 
 
 OPEN_DATASETS = {"wildchat", "sharegpt"}
@@ -93,30 +94,31 @@ def _refine_reference(
 
 
 def main() -> None:
+    load_project_env()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--cloud-model", default=os.getenv("OPENAI_CLOUD_MODEL", "gpt-4.1-nano"))
     parser.add_argument("--cloud-api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--cloud-base-url-env", default="OPENAI_BASE_URL")
-    parser.add_argument("--embedding-model-path", required=True)
-    parser.add_argument("--local-model-path", default="/home/shenchenxi/models/Qwen2.5-7B-Instruct")
-    parser.add_argument("--device", default="cuda")
-    parser.add_argument("--torch-dtype", default="bf16")
-    parser.add_argument("--max-new-tokens", type=int, default=64)
-    parser.add_argument("--max-evaluations", type=int, default=0, help="0 means unlimited state evaluations")
-    parser.add_argument("--utility-threshold", type=float, default=0.8)
+    parser.add_argument("--embedding-model-path", default=os.getenv("MSI_EMBEDDING_MODEL_PATH", ""))
+    parser.add_argument("--local-model-path", default=os.getenv("MSI_LOCAL_MODEL_PATH", "/home/shenchenxi/models/Qwen2.5-7B-Instruct"))
+    parser.add_argument("--device", default=os.getenv("MSI_DEVICE", "cuda"))
+    parser.add_argument("--torch-dtype", default=os.getenv("MSI_TORCH_DTYPE", "bf16"))
+    parser.add_argument("--max-new-tokens", type=int, default=env_int("MSI_MAX_NEW_TOKENS", 64))
+    parser.add_argument("--max-evaluations", type=int, default=env_int("MSI_MAX_EVALUATIONS", 0), help="0 means unlimited state evaluations")
+    parser.add_argument("--utility-threshold", type=float, default=env_float("MSI_UTILITY_THRESHOLD", 0.8))
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--open-utility-model", default=os.getenv("OPENAI_UTILITY_JUDGE_MODEL", "gpt-4o"))
     parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--base-url-env", default="OPENAI_BASE_URL")
     parser.add_argument("--utility-cache", default=None)
     parser.add_argument("--run-local-refine", action="store_true")
-    parser.add_argument("--iu-source", choices=["parser_fast", "baseline"], default="parser_fast")
-    parser.add_argument("--enable-gliner", action="store_true")
-    parser.add_argument("--gliner-model-path", default="urchade/gliner_multi-v2.1")
-    parser.add_argument("--gliner-threshold", type=float, default=0.45)
-    parser.add_argument("--gliner-device", default="auto")
+    parser.add_argument("--iu-source", choices=["parser_fast", "baseline"], default=os.getenv("MSI_IU_SOURCE", "parser_fast"))
+    parser.add_argument("--enable-gliner", action="store_true", default=env_bool("MSI_ENABLE_GLINER"))
+    parser.add_argument("--gliner-model-path", default=os.getenv("MSI_GLINER_MODEL_PATH", "urchade/gliner_multi-v2.1"))
+    parser.add_argument("--gliner-threshold", type=float, default=env_float("MSI_GLINER_THRESHOLD", 0.45))
+    parser.add_argument("--gliner-device", default=os.getenv("MSI_GLINER_DEVICE", "auto"))
     parser.add_argument("--no-progress", action="store_true", help="Disable the sample progress bar")
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
@@ -124,6 +126,8 @@ def main() -> None:
         raise ValueError("Generation limit must be positive and search limit cannot be negative")
     if not 0.0 <= args.utility_threshold <= 1.0:
         raise ValueError("--utility-threshold must be in [0, 1]")
+    if not args.embedding_model_path:
+        raise ValueError("--embedding-model-path is required; set MSI_EMBEDDING_MODEL_PATH in .env or pass the argument")
 
     rows = _read_jsonl(Path(args.input))
     if args.limit is not None:

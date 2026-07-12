@@ -24,6 +24,7 @@ from te_msi.utility.gpt4o_judge import (
     compute_judge_cache_key,
 )
 from te_msi.utility.schemas import GPTUtilityJudgment
+from te_msi.config.env import load_project_env
 
 
 DIMENSIONS = ("correctness", "relevance", "completeness", "uncertainty_calibration", "confidence")
@@ -47,6 +48,7 @@ def _mean_judgment(values: list[GPTUtilityJudgment]) -> tuple[GPTUtilityJudgment
 
 
 def main() -> None:
+    load_project_env()
     parser = argparse.ArgumentParser(description="Post-process policy results with GPT-4o Utility Judge")
     parser.add_argument("--input", required=True)
     parser.add_argument("--output", required=True)

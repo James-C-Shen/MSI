@@ -1,5 +1,40 @@
 # TE-MSI Experiment Platform
 
+## Local `.env` Experiment Configuration
+
+The experiment scripts load `.env` from the repository root before parsing
+command-line arguments. Copy `.env.example` to `.env` on the server and fill
+in the local API configuration:
+
+```bash
+cp .env.example .env
+vi .env
+```
+
+`.env` is ignored by Git. `OPENAI_API_KEY` and `OPENAI_BASE_URL` configure the
+OpenAI-compatible cloud endpoint. `OPENAI_CLOUD_MODEL` defaults to
+`gpt-4.1-nano`, while `OPENAI_UTILITY_JUDGE_MODEL` defaults to `gpt-4o`.
+The `MSI_*` entries provide defaults for the local embedding model, local
+refinement model, CUDA/dtype, search budget, utility threshold, and actual IU
+parser. An explicitly supplied command-line argument takes precedence over
+`.env`, and an already exported shell variable takes precedence over `.env`.
+
+For example, after configuring `.env`, the API-backed search can be started
+without repeating model and endpoint arguments:
+
+```bash
+conda activate msi
+python scripts/run_operationalize_dm_search.py \
+  --input data/operationalize_dm_40.jsonl \
+  --output-dir outputs/operationalize_dm_search_40 \
+  --run-local-refine \
+  --strict
+```
+
+Set `MSI_MAX_EVALUATIONS=0` for an unlimited search budget. Use a small value
+while checking the endpoint and parser first, because each searched state can
+invoke one cloud generation and one local refinement generation.
+
 This repository contains a runnable prototype for True-Exposure-aware Minimum Sufficient Information (TE-MSI) in cloud-edge LLM inference.
 
 ## Milestone 1 Status
