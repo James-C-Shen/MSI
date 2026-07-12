@@ -84,6 +84,8 @@ def build_source_reconstructed_cloud_request(
     task: dict[str, Any],
     allocated_units: list[Any],
     original_instruction: str,
+    dataset: str | None = None,
+    options: list[Any] | None = None,
 ) -> str:
     """Build a cloud request by replacing source spans in the original prompt.
 
@@ -109,12 +111,28 @@ def build_source_reconstructed_cloud_request(
         rebuilt = rebuilt[:start] + replacement + rebuilt[end:]
     task_type = str(task.get("task_type", ""))
     instruction = original_instruction or str(task.get("instruction", ""))
-    return "\n".join(
+    metadata = task.get("metadata") if isinstance(task.get("metadata"), dict) else {}
+    resolved_dataset = str(dataset or metadata.get("dataset") or "").lower()
+    resolved_options = [str(value) for value in (options or []) if value is not None and str(value).strip()]
+    lines = [
+        "You are a cloud LLM helping with the following task.",
+        "",
+        f"Task type: {task_type}",
+        f"Instruction: {instruction}",
+    ]
+    if resolved_dataset in {"casehold", "medqa"} and resolved_options:
+        lines.extend(
+            [
+                "",
+                "This is a closed-set multiple-choice task.",
+                "Select exactly one option and end your response with `FINAL ANSWER: <LETTER>`.",
+                "Do not omit the final answer letter.",
+                "Options:",
+                *[f"{chr(65 + index)}. {option}" for index, option in enumerate(resolved_options)],
+            ]
+        )
+    lines.extend(
         [
-            "You are a cloud LLM helping with the following task.",
-            "",
-            f"Task type: {task_type}",
-            f"Instruction: {instruction}",
             "",
             "The following prompt has been transformed at the information-unit level:",
             rebuilt,
@@ -122,6 +140,7 @@ def build_source_reconstructed_cloud_request(
             "Use only the transformed prompt. Do not reconstruct hidden identifiers.",
         ]
     )
+    return "\n".join(lines)
 
 
 def _action_distribution(policy: AllocationPolicy) -> dict[str, int]:
@@ -323,6 +342,9 @@ class ActionComparisonRunner:
         )
         task = parsed["task"]
         units = parsed["information_units"]
+        parsed_metadata = task.get("metadata") if isinstance(task.get("metadata"), dict) else {}
+        dataset = str(parsed.get("dataset") or parsed_metadata.get("dataset") or "").lower()
+        options = list((parsed.get("gold") or {}).get("options") or [])
         candidates = ActionCandidateGenerator().generate(units, task)
         policy_results: list[dict[str, Any]] = []
         selected_policies = _select_policies(policy_names)
@@ -352,6 +374,8 @@ class ActionComparisonRunner:
                         task=task,
                         allocated_units=allocation.allocated_units,
                         original_instruction=instruction,
+                        dataset=dataset,
+                        options=options,
                     )
                 elif self.request_format == "readable":
                     request = build_readable_cloud_request(cloud_observation, instruction)

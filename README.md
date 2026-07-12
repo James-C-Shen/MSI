@@ -35,6 +35,19 @@ Set `MSI_MAX_EVALUATIONS=0` for an unlimited search budget. Use a small value
 while checking the endpoint and parser first, because each searched state can
 invoke one cloud generation and one local refinement generation.
 
+The search enriches parser-produced IUs before Fast-TIE. Medical and travel
+checkpoints are used when available; unsupported domains use an explicit
+`rule_prior` fallback recorded in the output diagnostics. Compare finite
+budgets before a formal run:
+
+```bash
+python scripts/run_operationalize_dm_budget_sweep.py \
+  --input data/operationalize_dm_40.jsonl \
+  --output-root outputs/operationalize_dm_budget_sweep_40 \
+  --run-local-refine \
+  --strict
+```
+
 This repository contains a runnable prototype for True-Exposure-aware Minimum Sufficient Information (TE-MSI) in cloud-edge LLM inference.
 
 ## Milestone 1 Status

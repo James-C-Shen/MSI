@@ -14,6 +14,8 @@ def build_local_refinement_prompt(
     information_units: list[dict[str, Any]],
     allocation_policy: AllocationPolicy,
     cloud_response: str,
+    dataset: str | None = None,
+    options: list[Any] | None = None,
 ) -> str:
     lines = [
         "You are a local privacy-preserving assistant.",
@@ -44,8 +46,20 @@ def build_local_refinement_prompt(
             "Cloud response:",
             cloud_response,
             "",
-            "Please produce the final answer for the user. Correct any uncertainty caused by hidden local information if it is necessary and safe to use locally. Do not reveal unnecessary private identifiers unless they are required by the task.",
         ]
+    )
+    if str(dataset or "").lower() in {"casehold", "medqa"} and options:
+        lines.extend(
+            [
+                "This is a closed-set multiple-choice task.",
+                "Preserve or correct the choice and end with exactly `FINAL ANSWER: <LETTER>`.",
+                "Options:",
+                *[f"{chr(65 + index)}. {value}" for index, value in enumerate(options)],
+                "",
+            ]
+        )
+    lines.append(
+        "Please produce the final answer for the user. Correct any uncertainty caused by hidden local information if it is necessary and safe to use locally. Do not reveal unnecessary private identifiers unless they are required by the task."
     )
     return "\n".join(lines)
 
@@ -57,6 +71,8 @@ def fuse_with_local_model(
     information_units: list[dict[str, Any]],
     allocation_policy: AllocationPolicy,
     cloud_response: str,
+    dataset: str | None = None,
+    options: list[Any] | None = None,
 ) -> str:
     prompt = build_local_refinement_prompt(
         original_prompt=original_prompt,
@@ -64,5 +80,7 @@ def fuse_with_local_model(
         information_units=information_units,
         allocation_policy=allocation_policy,
         cloud_response=cloud_response,
+        dataset=dataset,
+        options=options,
     )
     return local_model_client.generate(prompt)

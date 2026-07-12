@@ -35,6 +35,7 @@ def extract_choice_index(response: str, options: list[str]) -> int | None:
     text = str(response or "")
     max_letter = chr(64 + min(len(options), 26)) if options else "Z"
     patterns = (
+        rf"\bfinal\s+answer\s*[:\-]?\s*\(?([A-{max_letter}])\)?\b",
         rf"\b(?:answer|choice|option)\s*(?:is\s*)?[:\-]?\s*\(?([A-{max_letter}])\)?\b",
         rf"^\s*\(?([A-{max_letter}])\)?[.)\s:]",
     )
