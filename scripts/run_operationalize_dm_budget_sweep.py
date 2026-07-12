@@ -24,6 +24,27 @@ def _read_summary(path: Path) -> dict[str, Any]:
     return json.loads(summary_path.read_text(encoding="utf-8"))
 
 
+def _write_sweep_summary(
+    output_root: Path,
+    args: argparse.Namespace,
+    budgets: list[int],
+    summaries: list[dict[str, Any]],
+    *,
+    complete: bool,
+) -> dict[str, Any]:
+    result = {
+        "input": args.input,
+        "budgets": budgets,
+        "completed_budgets": [item["budget"] for item in summaries],
+        "complete": complete,
+        "runs": summaries,
+        "configuration": vars(args),
+    }
+    output_path = output_root / "budget_sweep_summary.json"
+    output_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True)
@@ -106,6 +127,7 @@ def main() -> None:
                     "dependency_enrichment": summary.get("dependency_enrichment"),
                 }
             )
+            _write_sweep_summary(output_root, args, budgets, summaries, complete=False)
             progress.set_postfix(
                 budget=budget,
                 pass_rate=summary.get("utility_pass_rate"),
@@ -113,14 +135,7 @@ def main() -> None:
                 refresh=False,
             )
 
-    result = {
-        "input": args.input,
-        "budgets": budgets,
-        "runs": summaries,
-        "configuration": vars(args),
-    }
-    output_path = output_root / "budget_sweep_summary.json"
-    output_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    result = _write_sweep_summary(output_root, args, budgets, summaries, complete=True)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
