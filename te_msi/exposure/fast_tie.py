@@ -83,8 +83,18 @@ class FastTIEEstimator:
 
     def preload(self) -> None:
         """Eagerly load the optional semantic backend for visible startup progress."""
-        if self.semantic_backend is not None and hasattr(self.semantic_backend, "preload"):
+        if self.semantic_backend is None:
+            return
+        if hasattr(self.semantic_backend, "preload"):
             self.semantic_backend.preload()
+            return
+        # Compatibility with the project's newer MiniLM backend, which keeps
+        # lazy loading behind _ensure_loaded() while it is being integrated.
+        if hasattr(self.semantic_backend, "_ensure_loaded"):
+            self.semantic_backend._ensure_loaded()
+            return
+        if hasattr(self.semantic_backend, "_load"):
+            self.semantic_backend._load()
 
     def estimate(
         self,
