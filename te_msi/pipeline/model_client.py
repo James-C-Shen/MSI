@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import gc
+import hashlib
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -174,6 +176,7 @@ class OpenAIChatModelClient:
         temperature: float = 0.0,
         timeout: float = 120.0,
         client: Any | None = None,
+        cache: Any | None = None,
     ) -> None:
         if not api_key:
             raise ValueError("An API key is required for the OpenAI cloud client")
@@ -187,6 +190,7 @@ class OpenAIChatModelClient:
                 kwargs["base_url"] = base_url
             client = OpenAI(**kwargs)
         self.client = client
+        self.cache = cache
         self.model = model
         self.base_url = base_url
         self.max_tokens = int(max_tokens)
@@ -201,6 +205,24 @@ class OpenAIChatModelClient:
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
+        cache_key = hashlib.sha256(
+            json.dumps(
+                {
+                    "model": self.model,
+                    "base_url": self.base_url,
+                    "messages": messages,
+                    "max_tokens": self.max_tokens,
+                    "temperature": self.temperature,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        if self.cache is not None:
+            cached = self.cache.get(cache_key)
+            if cached is not None and isinstance(cached.get("response"), str):
+                return cached["response"]
         try:
             self.api_calls += 1
             response = self.client.chat.completions.create(
@@ -210,7 +232,10 @@ class OpenAIChatModelClient:
                 max_tokens=self.max_tokens,
             )
             self.generate_count += 1
-            return str(response.choices[0].message.content or "").strip()
+            content = str(response.choices[0].message.content or "").strip()
+            if self.cache is not None:
+                self.cache.put(cache_key, {"model": self.model, "response": content})
+            return content
         except Exception:
             self.failures += 1
             raise
@@ -222,6 +247,7 @@ class OpenAIChatModelClient:
             "base_url": self.base_url,
             "api_calls": self.api_calls,
             "failures": self.failures,
+            "cache": self.cache.diagnostics() if self.cache is not None else None,
         }
 
     def unload(self) -> None:

@@ -63,6 +63,22 @@ def test_openai_cloud_client_uses_requested_model() -> None:
     assert request["max_tokens"] == 128
 
 
+def test_openai_cloud_client_reuses_response_cache(tmp_path) -> None:
+    from te_msi.utility.cache import JSONLCache
+
+    client = FakeOpenAI()
+    model = OpenAIChatModelClient(
+        api_key="test",
+        model="gpt-4.1-nano",
+        client=client,
+        cache=JSONLCache(tmp_path / "cloud.jsonl"),
+    )
+    assert model.generate("same request") == "Option B"
+    assert model.generate("same request") == "Option B"
+    assert len(client.chat.completions.calls) == 1
+    assert model.diagnostics()["cache"]["hits"] == 1
+
+
 def test_search_utility_scores_local_refined_response() -> None:
     row = {
         "dataset": "casehold",

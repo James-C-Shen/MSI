@@ -40,6 +40,8 @@ def main() -> None:
     parser.add_argument("--dependency-backbone-path", default=os.getenv("MSI_DEPENDENCY_BACKBONE_PATH", ""))
     parser.add_argument("--dependency-device", default=os.getenv("MSI_DEPENDENCY_DEVICE", "cpu"))
     parser.add_argument("--utility-threshold", type=float, default=float(os.getenv("MSI_UTILITY_THRESHOLD", "0.8")))
+    parser.add_argument("--cloud-response-cache", default=None)
+    parser.add_argument("--utility-cache", default=None)
     parser.add_argument("--limit", type=int, default=None, help="Optional smoke-test row limit")
     parser.add_argument("--run-local-refine", action="store_true")
     parser.add_argument("--no-progress", action="store_true")
@@ -51,6 +53,8 @@ def main() -> None:
         raise ValueError("All budgets must be positive")
     output_root = Path(args.output_root)
     output_root.mkdir(parents=True, exist_ok=True)
+    cloud_response_cache = args.cloud_response_cache or str(output_root / "cloud_response_cache.jsonl")
+    utility_cache = args.utility_cache or str(output_root / "gpt4o_utility_cache.jsonl")
     summaries: list[dict[str, Any]] = []
 
     with tqdm(budgets, desc="TE-MSI budget sweep", unit="budget", disable=args.no_progress) as progress:
@@ -71,6 +75,8 @@ def main() -> None:
                 "--dependency-mode", args.dependency_mode,
                 "--dependency-checkpoint-dir", args.dependency_checkpoint_dir,
                 "--dependency-device", args.dependency_device,
+                "--cloud-response-cache", cloud_response_cache,
+                "--utility-cache", utility_cache,
             ]
             if args.embedding_model_path:
                 command.extend(["--embedding-model-path", args.embedding_model_path])
