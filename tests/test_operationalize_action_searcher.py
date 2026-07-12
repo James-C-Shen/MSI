@@ -137,3 +137,26 @@ def test_operationalize_search_queue_uses_measured_exposure() -> None:
     assert policy.metadata["evaluations"] == 2
     assert policy.metadata["final_action_map"] == {"I1": "obfuscate", "I2": "abstract"}
     assert policy.metadata["search_trace"][1]["exposure"] == 0.2
+
+
+def test_operationalize_search_zero_limit_means_unlimited() -> None:
+    task = {"task_type": "open_ended_chat", "instruction": "answer"}
+    unit = {
+        "id": "I1",
+        "raw_content": "Alice",
+        "semantic_category": "person_name",
+        "privacy_risk": 0.95,
+        "task_dependency": 0.05,
+        "metadata": {"baseline_entity": True},
+    }
+    candidates = ActionCandidateGenerator().generate([unit], task)
+    policy = OperationalizePriorityQueueSearcher(max_evaluations=None).search(
+        task=task,
+        units=[unit],
+        candidates=candidates,
+        exposure_estimator=PlaceholderExposureEstimator(),
+        utility_estimator=RetainRequiredUtility(),
+        utility_threshold=0.8,
+    )
+    assert policy.metadata["evaluations"] == 3
+    assert policy.metadata["max_evaluations"] is None

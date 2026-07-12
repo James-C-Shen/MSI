@@ -14,6 +14,7 @@ from te_msi.allocation.utility_estimator import BaseUtilityEstimator
 from te_msi.baseline.operationalize_utility import OperationalizeOpenUtilityJudge, evaluate_dataset_utility
 from te_msi.exposure.fast_tie import FastTIEEstimator
 from te_msi.pipeline.action_comparison import build_source_reconstructed_cloud_request
+from te_msi.pipeline.result_fusion import fuse_with_local_model
 
 
 def policy_state_key(policy: AllocationPolicy) -> str:
@@ -73,11 +74,19 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         cloud_client: Any,
         reference_response: str = "",
         open_judge: OperationalizeOpenUtilityJudge | None = None,
+        local_client: Any | None = None,
+        original_prompt: str = "",
+        task: dict[str, Any] | None = None,
+        information_units: list[dict[str, Any]] | None = None,
     ) -> None:
         self.row = row
         self.cloud_client = cloud_client
         self.reference_response = reference_response
         self.open_judge = open_judge
+        self.local_client = local_client
+        self.original_prompt = original_prompt
+        self.task = task or row.get("task") or {}
+        self.information_units = information_units or row.get("information_units") or []
         self.cache: dict[str, UtilityEstimate] = {}
         self.response_cache: dict[str, tuple[str, str]] = {}
         self.cloud_calls = 0
@@ -102,9 +111,19 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         else:
             response = self.cloud_client.generate(request)
             self.cloud_calls += 1
+        final_response = response
+        if self.local_client is not None:
+            final_response = fuse_with_local_model(
+                local_model_client=self.local_client,
+                original_prompt=self.original_prompt or str(self.row.get("prompt", "")),
+                task=self.task,
+                information_units=self.information_units,
+                allocation_policy=policy,
+                cloud_response=response,
+            )
         evaluation = evaluate_dataset_utility(
             self.row,
-            response,
+            final_response,
             reference_response=self.reference_response,
             open_judge=self.open_judge,
         )
@@ -113,6 +132,8 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
             details={
                 "evaluation": evaluation,
                 "cloud_response": response,
+                "final_response": final_response,
+                "local_refined": self.local_client is not None,
                 "minimal_cloud_request": request,
                 "state_key": key,
             },
@@ -123,6 +144,7 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
     def diagnostics(self) -> dict[str, Any]:
         return {
             "cloud_calls": self.cloud_calls,
+            "local_refine_calls": self.local_client.generate_count if self.local_client is not None else 0,
             "cache_hits": self.cache_hits,
             "cache_entries": len(self.cache),
             "seeded_responses": len(self.response_cache),
@@ -133,9 +155,11 @@ def build_all_retain_reference(
     row: dict[str, Any],
     candidates: dict[str, list[Any]],
     cloud_client: Any,
+    task_override: dict[str, Any] | None = None,
+    units_override: list[dict[str, Any]] | None = None,
 ) -> tuple[str, AllocationPolicy, CloudObservation, str]:
-    task = row["task"]
-    units = row["information_units"]
+    task = task_override or row["task"]
+    units = units_override or row["information_units"]
     policy = build_policy_from_rule(AllRetainPolicy(), task, units, candidates)
     observation = CloudObservationBuilder().build(task, policy.allocated_units)
     request = build_source_reconstructed_cloud_request(

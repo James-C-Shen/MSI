@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+from te_msi.allocation.schemas import AllocatedInformationUnit, AllocationPolicy, CloudObservation, ExposureEstimate
+from te_msi.allocation.actions import InformationAction
+from te_msi.baseline.operationalize_search import CloudSearchUtilityEstimator
+from te_msi.pipeline.model_client import OpenAIChatModelClient
+
+
+class FakeCompletions:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Option B"))])
+
+
+class FakeOpenAI:
+    def __init__(self) -> None:
+        self.chat = SimpleNamespace(completions=FakeCompletions())
+
+
+class FakeLocalClient:
+    def __init__(self) -> None:
+        self.generate_count = 0
+
+    def generate(self, prompt: str) -> str:
+        del prompt
+        self.generate_count += 1
+        return "Option B"
+
+
+def _policy() -> AllocationPolicy:
+    return AllocationPolicy(
+        name="test",
+        allocated_units=[
+            AllocatedInformationUnit(
+                unit_id="I1",
+                raw_content="Alice",
+                semantic_category="person_name",
+                privacy_risk=0.9,
+                task_dependency=0.1,
+                action=InformationAction.OBFUSCATE,
+                transformed_content="[PERSON1]",
+                visible_to_cloud=True,
+                span=[0, 5],
+                metadata={"source_unit": {"id": "I1", "raw_content": "Alice"}},
+            )
+        ],
+        exposure=ExposureEstimate(0.1, {"minimal_cloud_request": "transformed"}),
+    )
+
+
+def test_openai_cloud_client_uses_requested_model() -> None:
+    client = FakeOpenAI()
+    model = OpenAIChatModelClient(api_key="test", model="gpt-4.1-nano", client=client)
+    assert model.generate("hello") == "Option B"
+    request = client.chat.completions.calls[0]
+    assert request["model"] == "gpt-4.1-nano"
+    assert request["max_tokens"] == 128
+
+
+def test_search_utility_scores_local_refined_response() -> None:
+    row = {
+        "dataset": "casehold",
+        "prompt": "Choose an answer.",
+        "task": {"task_type": "legal_holding_selection", "instruction": "choose"},
+        "gold": {"options": ["Option A", "Option B"], "correct_choice": 1},
+        "information_units": [{"id": "I1", "raw_content": "Alice", "span": [0, 5]}],
+    }
+    cloud = type("Cloud", (), {"generate": lambda self, request: "Option A"})()
+    local = FakeLocalClient()
+    estimator = CloudSearchUtilityEstimator(
+        row,
+        cloud,
+        local_client=local,
+        original_prompt=row["prompt"],
+        task=row["task"],
+        information_units=row["information_units"],
+    )
+    policy = _policy()
+    observation = CloudObservation({}, [], {})
+    result = estimator.estimate(observation, policy)
+    assert result.utility == 1.0
+    assert result.details["cloud_response"] == "Option A"
+    assert result.details["final_response"] == "Option B"
+    assert result.details["evaluation"]["predicted_choice_label"] == "B"
+    assert local.generate_count == 1

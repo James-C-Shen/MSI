@@ -156,3 +156,69 @@ class HFChatModelClient:
                 torch.cuda.empty_cache()
         except Exception:
             pass
+
+
+class OpenAIChatModelClient:
+    """OpenAI-compatible cloud chat client for API-backed experiments."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gpt-4.1-nano",
+        base_url: str | None = None,
+        max_tokens: int = 128,
+        temperature: float = 0.0,
+        timeout: float = 120.0,
+        client: Any | None = None,
+    ) -> None:
+        if not api_key:
+            raise ValueError("An API key is required for the OpenAI cloud client")
+        if client is None:
+            try:
+                from openai import OpenAI
+            except ImportError as exc:
+                raise RuntimeError("Install the openai package for API-backed cloud inference") from exc
+            kwargs: dict[str, Any] = {"api_key": api_key, "timeout": timeout, "max_retries": 0}
+            if base_url:
+                kwargs["base_url"] = base_url
+            client = OpenAI(**kwargs)
+        self.client = client
+        self.model = model
+        self.base_url = base_url
+        self.max_tokens = int(max_tokens)
+        self.temperature = float(temperature)
+        self.model_load_count = 0
+        self.generate_count = 0
+        self.api_calls = 0
+        self.failures = 0
+
+    def generate(self, prompt: str, system_prompt: str | None = None) -> str:
+        messages: list[dict[str, str]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+        try:
+            self.api_calls += 1
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                temperature=self.temperature,
+                max_tokens=self.max_tokens,
+            )
+            self.generate_count += 1
+            return str(response.choices[0].message.content or "").strip()
+        except Exception:
+            self.failures += 1
+            raise
+
+    def diagnostics(self) -> dict[str, Any]:
+        return {
+            "backend": "openai_chat_completions",
+            "model": self.model,
+            "base_url": self.base_url,
+            "api_calls": self.api_calls,
+            "failures": self.failures,
+        }
+
+    def unload(self) -> None:
+        return None

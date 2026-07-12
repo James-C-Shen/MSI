@@ -28,7 +28,10 @@ from te_msi.baseline.operationalize_utility import OperationalizeOpenUtilityJudg
 from te_msi.exposure.fast_tie import FastTIEEstimator
 from te_msi.exposure.versioning import fast_tie_config_from_dict, load_fast_tie_config
 from te_msi.pipeline.model_client import HFChatModelClient
+from te_msi.pipeline.model_client import OpenAIChatModelClient
 from te_msi.pipeline.result_fusion import fuse_with_local_model
+from te_msi.parser.ner_llm_parser import NERLLMInformationParser
+from te_msi.schemas import Task
 from te_msi.utility.cache import JSONLCache
 
 
@@ -43,17 +46,65 @@ def _mean(values: list[float]) -> float | None:
     return sum(values) / len(values) if values else None
 
 
+def _build_parser(args: argparse.Namespace) -> NERLLMInformationParser:
+    parser = NERLLMInformationParser(
+        gliner_model_name=args.gliner_model_path,
+        gliner_threshold=args.gliner_threshold,
+        gliner_device=args.gliner_device,
+        use_llm=False,
+        enable_gliner=args.enable_gliner,
+    )
+    parser.preload()
+    return parser
+
+
+def _parse_row_units(row: dict[str, Any], iu_parser: NERLLMInformationParser) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    source_task = row["task"]
+    task = Task(
+        task_id=str(source_task.get("task_id", row.get("sample_id", "search"))),
+        task_type=str(source_task.get("task_type", "general_qa")),
+        instruction=str(source_task.get("instruction", row.get("instruction", "answer the user request"))),
+        domain=source_task.get("domain"),
+        utility_threshold=float(source_task.get("utility_threshold", 0.8)),
+        metadata={**dict(source_task.get("metadata") or {}), "iu_source": "te_msi_parser"},
+    )
+    parsed_task, parsed_units = iu_parser.parse_with_task(str(row["prompt"]), task)
+    return parsed_task.to_dict(), [unit.to_dict() for unit in parsed_units]
+
+
+def _refine_reference(
+    local_client: HFChatModelClient | None,
+    row: dict[str, Any],
+    policy: Any,
+    cloud_response: str,
+    units: list[dict[str, Any]],
+    task: dict[str, Any],
+) -> str:
+    if local_client is None:
+        return cloud_response
+    return fuse_with_local_model(
+        local_model_client=local_client,
+        original_prompt=str(row["prompt"]),
+        task=task,
+        information_units=units,
+        allocation_policy=policy,
+        cloud_response=cloud_response,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True)
     parser.add_argument("--output-dir", required=True)
-    parser.add_argument("--cloud-model-path", required=True)
+    parser.add_argument("--cloud-model", default=os.getenv("OPENAI_CLOUD_MODEL", "gpt-4.1-nano"))
+    parser.add_argument("--cloud-api-key-env", default="OPENAI_API_KEY")
+    parser.add_argument("--cloud-base-url-env", default="OPENAI_BASE_URL")
     parser.add_argument("--embedding-model-path", required=True)
     parser.add_argument("--local-model-path", default="/home/shenchenxi/models/Qwen2.5-7B-Instruct")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--torch-dtype", default="bf16")
     parser.add_argument("--max-new-tokens", type=int, default=64)
-    parser.add_argument("--max-evaluations", type=int, default=8)
+    parser.add_argument("--max-evaluations", type=int, default=0, help="0 means unlimited state evaluations")
     parser.add_argument("--utility-threshold", type=float, default=0.8)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--open-utility-model", default=os.getenv("OPENAI_UTILITY_JUDGE_MODEL", "gpt-4o"))
@@ -61,11 +112,16 @@ def main() -> None:
     parser.add_argument("--base-url-env", default="OPENAI_BASE_URL")
     parser.add_argument("--utility-cache", default=None)
     parser.add_argument("--run-local-refine", action="store_true")
+    parser.add_argument("--iu-source", choices=["parser_fast", "baseline"], default="parser_fast")
+    parser.add_argument("--enable-gliner", action="store_true")
+    parser.add_argument("--gliner-model-path", default="urchade/gliner_multi-v2.1")
+    parser.add_argument("--gliner-threshold", type=float, default=0.45)
+    parser.add_argument("--gliner-device", default="auto")
     parser.add_argument("--no-progress", action="store_true", help="Disable the sample progress bar")
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
-    if args.max_new_tokens < 1 or args.max_evaluations < 1:
-        raise ValueError("Generation and search limits must be positive")
+    if args.max_new_tokens < 1 or args.max_evaluations < 0:
+        raise ValueError("Generation limit must be positive and search limit cannot be negative")
     if not 0.0 <= args.utility_threshold <= 1.0:
         raise ValueError("--utility-threshold must be in [0, 1]")
 
@@ -97,11 +153,12 @@ def main() -> None:
         enable_semantic_embeddings=True,
     )
     fast_tie = FastTIEEstimator(config)
-    cloud_client = HFChatModelClient(
-        args.cloud_model_path,
-        device=args.device,
-        torch_dtype=args.torch_dtype,
-        max_new_tokens=args.max_new_tokens,
+    cloud_api_key = os.getenv(args.cloud_api_key_env, "")
+    cloud_client = OpenAIChatModelClient(
+        api_key=cloud_api_key,
+        model=args.cloud_model,
+        base_url=os.getenv(args.cloud_base_url_env) or None,
+        max_tokens=args.max_new_tokens,
     )
     local_client = (
         HFChatModelClient(
@@ -113,6 +170,8 @@ def main() -> None:
         if args.run_local_refine
         else None
     )
+    iu_parser = _build_parser(args) if args.iu_source == "parser_fast" else None
+    search_limit = None if args.max_evaluations == 0 else args.max_evaluations
     results: list[dict[str, Any]] = []
     failures = 0
     evaluated_states = 0
@@ -137,32 +196,51 @@ def main() -> None:
                         refresh=False,
                     )
                     try:
-                        task = row["task"]
-                        units = row["information_units"]
+                        if iu_parser is not None:
+                            task, units = _parse_row_units(row, iu_parser)
+                        else:
+                            task, units = row["task"], row["information_units"]
                         candidates = ActionCandidateGenerator().generate(units, task)
                         reference_response = ""
+                        reference_cloud_response = ""
                         reference_policy = None
                         reference_request = ""
                         if dataset in OPEN_DATASETS:
-                            reference_response, reference_policy, _, reference_request = build_all_retain_reference(
-                                row, candidates, cloud_client
+                            reference_cloud_response, reference_policy, _, reference_request = build_all_retain_reference(
+                                row,
+                                candidates,
+                                cloud_client,
+                                task_override=task,
+                                units_override=units,
+                            )
+                            reference_response = _refine_reference(
+                                local_client,
+                                row,
+                                reference_policy,
+                                reference_cloud_response,
+                                units,
+                                task,
                             )
                         exposure_estimator = FastTIESearchExposureEstimator(
                             fast_tie,
                             task,
                             units,
                             str(row["prompt"]),
-                            str(row["instruction"]),
+                            str(task["instruction"]),
                         )
                         utility_estimator = CloudSearchUtilityEstimator(
                             row,
                             cloud_client,
                             reference_response=reference_response,
                             open_judge=open_judge,
+                            local_client=local_client,
+                            original_prompt=str(row["prompt"]),
+                            task=task,
+                            information_units=units,
                         )
                         if reference_policy is not None:
-                            utility_estimator.seed_response(reference_policy, reference_response, reference_request)
-                        policy = OperationalizePriorityQueueSearcher(args.max_evaluations).search(
+                            utility_estimator.seed_response(reference_policy, reference_cloud_response, reference_request)
+                        policy = OperationalizePriorityQueueSearcher(search_limit).search(
                             task=task,
                             units=units,
                             candidates=candidates,
@@ -173,16 +251,7 @@ def main() -> None:
                         observation = CloudObservationBuilder().build(task, policy.allocated_units)
                         utility_details = policy.utility.details if policy.utility is not None else {}
                         cloud_response = str(utility_details.get("cloud_response", ""))
-                        final_response = cloud_response
-                        if local_client is not None:
-                            final_response = fuse_with_local_model(
-                                local_model_client=local_client,
-                                original_prompt=str(row["prompt"]),
-                                task=task,
-                                information_units=units,
-                                allocation_policy=policy,
-                                cloud_response=cloud_response,
-                            )
+                        final_response = str(utility_details.get("final_response", cloud_response))
                         exposure_details = policy.exposure.details if policy.exposure is not None else {}
                         result = {
                             "status": "ok",
@@ -245,6 +314,8 @@ def main() -> None:
             float((result.get("search") or {}).get("evaluations", 0)) for result in results
         ]),
         "cloud_model_load_count": cloud_client.model_load_count,
+        "cloud_api_calls": cloud_client.api_calls,
+        "cloud_backend": cloud_client.diagnostics(),
         "semantic_model_load_count": int(getattr(fast_tie.semantic_backend, "model_load_count", 0)),
         "open_utility_judge": open_judge.diagnostics() if open_judge is not None else None,
         "configuration": vars(args),

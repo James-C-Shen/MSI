@@ -126,10 +126,10 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
     one unit toward a less transformed action.
     """
 
-    def __init__(self, max_evaluations: int = 128) -> None:
-        if max_evaluations < 1:
+    def __init__(self, max_evaluations: int | None = 128) -> None:
+        if max_evaluations is not None and max_evaluations < 1:
             raise ValueError("max_evaluations must be positive")
-        self.max_evaluations = int(max_evaluations)
+        self.max_evaluations = int(max_evaluations) if max_evaluations is not None else None
 
     def search(
         self,
@@ -169,7 +169,9 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         best: tuple[float, float, AllocationPolicy] | None = None
         satisfied_policy: AllocationPolicy | None = None
 
-        while queue and len(evaluations) < self.max_evaluations:
+        while queue and (
+            self.max_evaluations is None or len(evaluations) < self.max_evaluations
+        ):
             _, steps, _, state = heapq.heappop(queue)
             if state in visited:
                 continue
@@ -262,7 +264,8 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             return "obfuscate"
         category = self._category(unit)
         dependency = float(unit.get("task_dependency", unit.get("dependency", 0.0)) or 0.0)
-        if category == "task_goal" or dependency >= 0.70:
+        role = str(unit.get("role", "") or "")
+        if category in {"task_goal", "holding_slot"} or role in {"task_goal", "target_slot"} or dependency >= 0.70:
             return ladder[-1]
         if dependency >= 0.35 and "obfuscate" in ladder:
             return "obfuscate"
