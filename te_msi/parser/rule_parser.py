@@ -34,7 +34,9 @@ class RuleInformationParser:
         if task.task_type == "medical_diagnosis" or re.search(r"\b(?:presents?\s+(?:the\s+)?symptoms?\s+of|presents?\s+with|has\s+had|reports)\b", prompt, re.IGNORECASE):
             return self._parse_english_medical_diagnosis_prompt(prompt, task)
 
-        if task.task_type in ("travel_planning", "tourism") or self._is_travel_prompt(prompt):
+        if task.task_type in ("travel_planning", "tourism") or (
+            task.task_type != "document_polishing" and self._is_travel_prompt(prompt)
+        ):
             return self._parse_travel_prompt(prompt, task)
 
         matches: list[tuple[int, int, str, str]] = []

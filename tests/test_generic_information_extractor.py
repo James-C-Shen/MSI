@@ -38,6 +38,16 @@ def test_multiline_task_goal_span_uses_original_text_slice() -> None:
     assert prompt[goal.start:goal.end] == goal.raw_content
 
 
+def test_document_command_is_not_reclassified_by_incidental_travel_entities() -> None:
+    prompt = 'SUMMARIZE\n\nAn article comparing a New York museum with one in London.'
+    task = RuleBasedTaskParser().parse(prompt)
+    parsed_task, units = InformationUnitPipeline(gliner_extractor=None, semantic_parser=None).parse_with_task(prompt, task)
+    goal = next(unit for unit in units if unit.semantic_category == "task_goal")
+    assert parsed_task.task_type == "document_polishing"
+    assert goal.raw_content == "SUMMARIZE"
+    assert prompt[goal.start:goal.end] == goal.raw_content
+
+
 def test_medical_cues_take_priority_over_incidental_travel_word() -> None:
     prompt = "A 42-year-old patient returned from a trip and presents with fever. Which diagnosis is most likely?"
     task = RuleBasedTaskParser().parse(prompt)

@@ -64,6 +64,12 @@ class RuleBasedTaskParser:
         )
         if medical_cues >= 2:
             return "medical_diagnosis"
+        if re.match(
+            r"\s*(?:please\s+)?(?:summarize|polish|rewrite|translate)\b",
+            prompt,
+            re.IGNORECASE,
+        ):
+            return "document_polishing"
         if any(
             token in text
             for token in (

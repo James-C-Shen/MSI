@@ -18,10 +18,13 @@ class RegexInformationExtractor:
 
     def parse(self, prompt: str, task: Task) -> list[InformationUnit]:
         units = self.rule_parser.parse(prompt, task)
+        for unit in units:
+            if unit.start is not None and unit.end is not None and prompt[unit.start:unit.end] != unit.raw_content:
+                unit.raw_content = prompt[unit.start:unit.end]
         generic_units = self._generic_units(prompt)
         if generic_units:
             units = [unit for unit in units if unit.semantic_category != "prompt_content"]
-            units.extend(generic_units)
+            units = generic_units + units
         for unit in units:
             unit.metadata.setdefault("source", "regex")
             unit.sensitivity = 0.0
