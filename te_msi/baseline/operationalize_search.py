@@ -33,12 +33,16 @@ class FastTIESearchExposureEstimator(BaseExposureEstimator):
         information_units: list[dict[str, Any]],
         original_prompt: str,
         instruction: str,
+        dataset: str | None = None,
+        options: list[Any] | None = None,
     ) -> None:
         self.estimator = estimator
         self.task = task
         self.information_units = information_units
         self.original_prompt = original_prompt
         self.instruction = instruction
+        self.dataset = dataset
+        self.options = options or []
         self.calls = 0
 
     def estimate(self, cloud_observation: CloudObservation, policy: AllocationPolicy) -> ExposureEstimate:
@@ -47,6 +51,8 @@ class FastTIESearchExposureEstimator(BaseExposureEstimator):
             self.task,
             policy.allocated_units,
             self.instruction,
+            dataset=self.dataset,
+            options=self.options,
         )
         result = self.estimator.estimate(
             task=self.task,
@@ -78,6 +84,8 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         original_prompt: str = "",
         task: dict[str, Any] | None = None,
         information_units: list[dict[str, Any]] | None = None,
+        dataset: str | None = None,
+        options: list[Any] | None = None,
     ) -> None:
         self.row = row
         self.cloud_client = cloud_client
@@ -87,6 +95,8 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         self.original_prompt = original_prompt
         self.task = task or row.get("task") or {}
         self.information_units = information_units or row.get("information_units") or []
+        self.dataset = str(dataset or row.get("dataset", "")).lower()
+        self.options = options or list((row.get("gold") or {}).get("options") or [])
         self.cache: dict[str, UtilityEstimate] = {}
         self.response_cache: dict[str, tuple[str, str]] = {}
         self.cloud_calls = 0
@@ -120,6 +130,8 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
                 information_units=self.information_units,
                 allocation_policy=policy,
                 cloud_response=response,
+                dataset=self.dataset,
+                options=self.options,
             )
         evaluation = evaluate_dataset_utility(
             self.row,
@@ -157,6 +169,8 @@ def build_all_retain_reference(
     cloud_client: Any,
     task_override: dict[str, Any] | None = None,
     units_override: list[dict[str, Any]] | None = None,
+    dataset_override: str | None = None,
+    options_override: list[Any] | None = None,
 ) -> tuple[str, AllocationPolicy, CloudObservation, str]:
     task = task_override or row["task"]
     units = units_override or row["information_units"]
@@ -167,6 +181,8 @@ def build_all_retain_reference(
         task,
         policy.allocated_units,
         str(row["instruction"]),
+        dataset=dataset_override or str(row.get("dataset", "")),
+        options=options_override or list((row.get("gold") or {}).get("options") or []),
     )
     response = cloud_client.generate(request)
     return response, policy, observation, request

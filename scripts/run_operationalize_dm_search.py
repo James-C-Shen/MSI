@@ -34,6 +34,7 @@ from te_msi.parser.ner_llm_parser import NERLLMInformationParser
 from te_msi.schemas import Task
 from te_msi.utility.cache import JSONLCache
 from te_msi.config.env import env_bool, env_float, env_int, load_project_env
+from te_msi.dependency.runtime_enricher import RuntimeDependencyEnricher
 
 
 OPEN_DATASETS = {"wildchat", "sharegpt"}
@@ -80,6 +81,8 @@ def _refine_reference(
     cloud_response: str,
     units: list[dict[str, Any]],
     task: dict[str, Any],
+    dataset: str,
+    options: list[Any],
 ) -> str:
     if local_client is None:
         return cloud_response
@@ -90,6 +93,8 @@ def _refine_reference(
         information_units=units,
         allocation_policy=policy,
         cloud_response=cloud_response,
+        dataset=dataset,
+        options=options,
     )
 
 
@@ -114,6 +119,10 @@ def main() -> None:
     parser.add_argument("--base-url-env", default="OPENAI_BASE_URL")
     parser.add_argument("--utility-cache", default=None)
     parser.add_argument("--run-local-refine", action="store_true")
+    parser.add_argument("--dependency-mode", choices=["learned_or_prior", "learned", "prior"], default=os.getenv("MSI_DEPENDENCY_MODE", "learned_or_prior"))
+    parser.add_argument("--dependency-checkpoint-dir", default=os.getenv("MSI_DEPENDENCY_CHECKPOINT_DIR", "checkpoints"))
+    parser.add_argument("--dependency-backbone-path", default=os.getenv("MSI_DEPENDENCY_BACKBONE_PATH", ""))
+    parser.add_argument("--dependency-device", default=os.getenv("MSI_DEPENDENCY_DEVICE", "cpu"))
     parser.add_argument("--iu-source", choices=["parser_fast", "baseline"], default=os.getenv("MSI_IU_SOURCE", "parser_fast"))
     parser.add_argument("--enable-gliner", action="store_true", default=env_bool("MSI_ENABLE_GLINER"))
     parser.add_argument("--gliner-model-path", default=os.getenv("MSI_GLINER_MODEL_PATH", "urchade/gliner_multi-v2.1"))
@@ -128,6 +137,8 @@ def main() -> None:
         raise ValueError("--utility-threshold must be in [0, 1]")
     if not args.embedding_model_path:
         raise ValueError("--embedding-model-path is required; set MSI_EMBEDDING_MODEL_PATH in .env or pass the argument")
+    if not args.dependency_backbone_path:
+        args.dependency_backbone_path = args.embedding_model_path
 
     rows = _read_jsonl(Path(args.input))
     if args.limit is not None:
@@ -174,6 +185,12 @@ def main() -> None:
         if args.run_local_refine
         else None
     )
+    dependency_enricher = RuntimeDependencyEnricher(
+        checkpoint_dir=args.dependency_checkpoint_dir,
+        backbone_path=args.dependency_backbone_path,
+        device=args.dependency_device,
+        mode=args.dependency_mode,
+    )
     iu_parser = _build_parser(args) if args.iu_source == "parser_fast" else None
     search_limit = None if args.max_evaluations == 0 else args.max_evaluations
     print("[startup] loading Fast-TIE semantic backend...", file=sys.stderr, flush=True)
@@ -216,11 +233,18 @@ def main() -> None:
                             task, units = _parse_row_units(row, iu_parser)
                         else:
                             task, units = row["task"], row["information_units"]
+                        units, dependency_diagnostics = dependency_enricher.enrich(
+                            task,
+                            str(row["prompt"]),
+                            units,
+                            dataset=dataset,
+                        )
                         candidates = ActionCandidateGenerator().generate(units, task)
                         reference_response = ""
                         reference_cloud_response = ""
                         reference_policy = None
                         reference_request = ""
+                        options = list((row.get("gold") or {}).get("options") or [])
                         if dataset in OPEN_DATASETS:
                             reference_cloud_response, reference_policy, _, reference_request = build_all_retain_reference(
                                 row,
@@ -228,6 +252,8 @@ def main() -> None:
                                 cloud_client,
                                 task_override=task,
                                 units_override=units,
+                                dataset_override=dataset,
+                                options_override=options,
                             )
                             reference_response = _refine_reference(
                                 local_client,
@@ -236,6 +262,8 @@ def main() -> None:
                                 reference_cloud_response,
                                 units,
                                 task,
+                                dataset,
+                                options,
                             )
                         exposure_estimator = FastTIESearchExposureEstimator(
                             fast_tie,
@@ -243,6 +271,8 @@ def main() -> None:
                             units,
                             str(row["prompt"]),
                             str(task["instruction"]),
+                            dataset=dataset,
+                            options=options,
                         )
                         utility_estimator = CloudSearchUtilityEstimator(
                             row,
@@ -253,6 +283,8 @@ def main() -> None:
                             original_prompt=str(row["prompt"]),
                             task=task,
                             information_units=units,
+                            dataset=dataset,
+                            options=options,
                         )
                         if reference_policy is not None:
                             utility_estimator.seed_response(reference_policy, reference_cloud_response, reference_request)
@@ -309,6 +341,7 @@ def main() -> None:
                                 "exposure_calls": exposure_estimator.calls,
                                 "utility": utility_estimator.diagnostics(),
                                 "local_refine": local_client is not None,
+                                "dependency_enrichment": dependency_diagnostics,
                             },
                         }
                         handle.write(json.dumps(result, ensure_ascii=False) + "\n")
@@ -352,6 +385,13 @@ def main() -> None:
         "cloud_api_calls": cloud_client.api_calls,
         "cloud_backend": cloud_client.diagnostics(),
         "semantic_model_load_count": int(getattr(fast_tie.semantic_backend, "model_load_count", 0)),
+        "dependency_enrichment": {
+            "mode": args.dependency_mode,
+            "model_load_count": dependency_enricher.model_load_count,
+            "learned_domains": sorted(dependency_enricher.learned_domains),
+            "prior_domains": sorted(dependency_enricher.prior_domains),
+            "fallback_reasons": dependency_enricher.fallback_reasons,
+        },
         "open_utility_judge": open_judge.diagnostics() if open_judge is not None else None,
         "configuration": vars(args),
     }

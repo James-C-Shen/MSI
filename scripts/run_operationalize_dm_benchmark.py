@@ -179,6 +179,8 @@ def main() -> None:
                             "task": row["task"],
                             "prompt": row["prompt"],
                             "information_units": row["information_units"],
+                            "dataset": row["dataset"],
+                            "gold": row["gold"],
                         },
                         shared_cloud_client=shared_cloud_client,
                         shared_fast_tie_estimator=shared_fast_tie,
