@@ -59,6 +59,28 @@ def main() -> None:
     parser.add_argument("--disable-indirect-inference", action="store_true")
     parser.add_argument("--disable-joint-exposure", action="store_true")
     parser.add_argument("--disable-metadata-exposure", action="store_true")
+    parser.add_argument(
+        "--semantic-backend",
+        choices=["auto", "sentence_transformers", "transformers"],
+        default="auto",
+        help="MiniLM backend loading strategy",
+    )
+    parser.add_argument(
+        "--semantic-device",
+        default="cpu",
+        help="Device for semantic embedding model",
+    )
+    parser.add_argument(
+        "--require-real-semantic-backend",
+        action="store_true",
+        help="Fail if no real MiniLM embeddings are computed",
+    )
+    parser.add_argument(
+        "--semantic-max-length",
+        type=int,
+        default=256,
+        help="Max token length for MiniLM encoding",
+    )
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
 
@@ -85,6 +107,9 @@ def main() -> None:
         enable_indirect_inference=not args.disable_indirect_inference,
         enable_joint_exposure=not args.disable_joint_exposure,
         enable_metadata_exposure=not args.disable_metadata_exposure,
+        semantic_backend_mode=args.semantic_backend,
+        semantic_device=args.semantic_device,
+        strict_real_semantic_backend=args.require_real_semantic_backend,
     )
     result = runner.run(
         prompt=args.prompt,

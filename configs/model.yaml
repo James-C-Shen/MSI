@@ -6,7 +6,7 @@ model:
 
   # ---- Backbone (shared between TaskEncoder and IUEncoder) ----
   backbone:
-    name: "sentence-transformers/all-MiniLM-L6-v2"
+    name: "/home/shenchenxi/models/all-MiniLM-L6-v2"
     embedding_dim: 384          # native output dim of all-MiniLM-L6-v2
     freeze: true                # freeze backbone during training
     max_seq_length: 512
