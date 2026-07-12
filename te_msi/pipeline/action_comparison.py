@@ -22,6 +22,7 @@ from te_msi.exposure.versioning import (
     frozen_fast_tie_metadata,
     load_fast_tie_config,
 )
+from te_msi.exposure.semantic_preservation import MiniLMSimilarityBackend, SemanticSimilarityBackend
 from te_msi.pipeline.model_client import HFChatModelClient
 from te_msi.pipeline.te_msi_pipeline import (
     TE_MSI_THREAT_MODEL,
@@ -266,6 +267,9 @@ class ActionComparisonRunner:
         enable_joint_exposure: bool = True,
         enable_metadata_exposure: bool = True,
         fast_tie_config_path: str | None = None,
+        semantic_backend_mode: str = "auto",
+        semantic_device: str = "cpu",
+        strict_real_semantic_backend: bool = False,
     ) -> None:
         self.checkpoint_dir = checkpoint_dir
         self.backbone_path = backbone_path
@@ -289,6 +293,9 @@ class ActionComparisonRunner:
         self.enable_metadata_exposure = enable_metadata_exposure
         self.fast_tie_config_data = load_fast_tie_config(fast_tie_config_path)
         self.fast_tie_config_metadata = frozen_fast_tie_metadata(self.fast_tie_config_data)
+        self.semantic_backend_mode = semantic_backend_mode
+        self.semantic_device = semantic_device
+        self.strict_real_semantic_backend = strict_real_semantic_backend
 
     def run(
         self,
@@ -328,6 +335,8 @@ class ActionComparisonRunner:
         selected_policies = _select_policies(policy_names)
         cloud_client = None
         cloud_generate_calls = 0
+        # --- Shared semantic backend (one instance for all policies) ---
+        shared_semantic_backend: SemanticSimilarityBackend | None = None
         fast_tie_estimator = shared_fast_tie_estimator
         if self.exposure_estimator in {"fast_tie_v1", "both"}:
             if fast_tie_estimator is None:
@@ -337,7 +346,41 @@ class ActionComparisonRunner:
                 config.enable_indirect_inference = self.enable_indirect_inference
                 config.enable_joint_exposure = self.enable_joint_exposure
                 config.enable_metadata_exposure = self.enable_metadata_exposure
-                fast_tie_estimator = FastTIEEstimator(config)
+                config.semantic_backend_mode = self.semantic_backend_mode
+                config.semantic_device = self.semantic_device
+                config.strict_real_semantic_backend = self.strict_real_semantic_backend
+                if (
+                    self.enable_exposure_embeddings
+                    and self.embedding_model_path
+                ):
+                    shared_semantic_backend = MiniLMSimilarityBackend(
+                        self.embedding_model_path,
+                        device=self.semantic_device,
+                        backend_mode=self.semantic_backend_mode,
+                    )
+                fast_tie_estimator = FastTIEEstimator(
+                    config,
+                    semantic_backend=shared_semantic_backend,
+                )
+
+        # --- Prewarm: collect all non-exact transform texts once ---
+        if shared_semantic_backend is not None and hasattr(shared_semantic_backend, "prewarm"):
+            prewarm_texts: list[str] = []
+            for policy in selected_policies:
+                allocation = build_policy_from_rule(policy, task, units, candidates)
+                for au in allocation.allocated_units:
+                    action = au.action.value
+                    if action == "local" or not au.visible_to_cloud:
+                        continue
+                    if action == "retain":
+                        continue
+                    raw_norm = " ".join(str(au.raw_content or "").strip().split())
+                    trans_norm = " ".join(str(au.transformed_content or "").strip().split())
+                    if raw_norm and raw_norm != trans_norm and trans_norm:
+                        prewarm_texts.append(au.raw_content)
+                        prewarm_texts.append(au.transformed_content)
+            if prewarm_texts:
+                shared_semantic_backend.prewarm(prewarm_texts)
         if self.run_cloud and not self.dry_run:
             cloud_client = shared_cloud_client or HFChatModelClient(
                 self.cloud_model_path, device=self.device, torch_dtype=self.torch_dtype
@@ -418,13 +461,25 @@ class ActionComparisonRunner:
             "cloud_generate_calls": cloud_generate_calls,
         }
         semantic_backend = getattr(fast_tie_estimator, "semantic_backend", None)
+        semantic_diag: dict[str, Any] = {}
+        if semantic_backend is not None and hasattr(semantic_backend, "diagnostics"):
+            semantic_diag = semantic_backend.diagnostics()
+        elif semantic_backend is not None:
+            semantic_diag = {
+                "backend_class": type(semantic_backend).__name__,
+                "embedding_cache_size": len(getattr(semantic_backend, "embedding_cache", {})),
+                "similarity_cache_size": len(getattr(semantic_backend, "similarity_cache", {})),
+                "model_load_count": int(getattr(semantic_backend, "model_load_count", 0)),
+                "encode_count": int(getattr(semantic_backend, "encode_count", 0)),
+            }
         fast_tie_runtime = {
             "enabled": fast_tie_estimator is not None,
             "semantic_backend_class": type(semantic_backend).__name__ if semantic_backend is not None else None,
-            "semantic_model_load_count": int(getattr(semantic_backend, "model_load_count", 0)),
-            "embedding_cache_size": len(getattr(semantic_backend, "embedding_cache", {})),
-            "similarity_cache_size": len(getattr(semantic_backend, "similarity_cache", {})),
-            "semantic_encode_count": int(getattr(semantic_backend, "encode_count", 0)),
+            "semantic_model_load_count": int(semantic_diag.get("model_load_count", 0)),
+            "embedding_cache_size": int(semantic_diag.get("embedding_cache_size", 0)),
+            "similarity_cache_size": int(semantic_diag.get("similarity_cache_size", 0)),
+            "semantic_encode_count": int(semantic_diag.get("encode_count", 0)),
+            "semantic_encoded_text_count": int(semantic_diag.get("encoded_text_count", 0)),
         }
         for result in policy_results:
             result["metadata"]["model_loading"] = dict(model_loading)
@@ -452,6 +507,7 @@ class ActionComparisonRunner:
                 },
                 "fast_tie_runtime": fast_tie_runtime,
                 **self.fast_tie_config_metadata,
+                "semantic_backend": semantic_diag,
                 "selected_policies": [policy.name for policy in selected_policies],
                 "model_loading": model_loading,
                 "threat_model": dict(TE_MSI_THREAT_MODEL),

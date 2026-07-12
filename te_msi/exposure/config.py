@@ -27,6 +27,14 @@ class FastTIEConfig:
     enable_metadata_exposure: bool = True
     embedding_model_path: str | None = None
 
+    # --- New semantic backend controls ---
+    semantic_backend_mode: str = "auto"
+    semantic_device: str = "cpu"
+    strict_real_semantic_backend: bool = False
+    semantic_local_files_only: bool = True
+
+    _VALID_BACKEND_MODES = {"auto", "sentence_transformers", "transformers"}
+
     def validate(self) -> None:
         alpha_values = [
             self.alpha_visibility,
@@ -56,3 +64,8 @@ class FastTIEConfig:
             raise ValueError("Fast-TIE epsilon must be finite and greater than 0")
         if self.metadata_request_token_reference <= 0:
             raise ValueError("metadata_request_token_reference must be greater than 0")
+        if self.semantic_backend_mode not in self._VALID_BACKEND_MODES:
+            raise ValueError(
+                f"semantic_backend_mode must be one of {sorted(self._VALID_BACKEND_MODES)}, "
+                f"got {self.semantic_backend_mode!r}"
+            )
