@@ -48,6 +48,10 @@ class SentenceTransformerSimilarityBackend:
         self.model_load_count = 0
         self.encode_count = 0
 
+    def preload(self) -> None:
+        """Load the embedding model before the first exposure evaluation."""
+        self._load()
+
     def _load(self):
         if self.model is None:
             from sentence_transformers import SentenceTransformer

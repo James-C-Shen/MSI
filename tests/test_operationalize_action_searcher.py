@@ -160,3 +160,28 @@ def test_operationalize_search_zero_limit_means_unlimited() -> None:
     )
     assert policy.metadata["evaluations"] == 3
     assert policy.metadata["max_evaluations"] is None
+
+
+def test_operationalize_search_reports_state_progress() -> None:
+    task = {"task_type": "open_ended_chat", "instruction": "answer"}
+    unit = {
+        "id": "I1",
+        "raw_content": "Alice",
+        "semantic_category": "person_name",
+        "privacy_risk": 0.95,
+        "task_dependency": 0.05,
+        "metadata": {"baseline_entity": True},
+    }
+    candidates = ActionCandidateGenerator().generate([unit], task)
+    states: list[dict[str, object]] = []
+    OperationalizePriorityQueueSearcher(max_evaluations=2).search(
+        task=task,
+        units=[unit],
+        candidates=candidates,
+        exposure_estimator=PlaceholderExposureEstimator(),
+        utility_estimator=RetainRequiredUtility(),
+        utility_threshold=0.8,
+        progress_callback=states.append,
+    )
+
+    assert [item["evaluations"] for item in states] == [1, 2]

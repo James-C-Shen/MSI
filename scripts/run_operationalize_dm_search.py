@@ -176,6 +176,16 @@ def main() -> None:
     )
     iu_parser = _build_parser(args) if args.iu_source == "parser_fast" else None
     search_limit = None if args.max_evaluations == 0 else args.max_evaluations
+    print("[startup] loading Fast-TIE semantic backend...", file=sys.stderr, flush=True)
+    fast_tie.preload()
+    if local_client is not None:
+        print("[startup] loading local refinement model...", file=sys.stderr, flush=True)
+        local_client.preload()
+    print(
+        f"[startup] models ready; starting search over {len(rows)} samples.",
+        file=sys.stderr,
+        flush=True,
+    )
     results: list[dict[str, Any]] = []
     failures = 0
     evaluated_states = 0
@@ -191,9 +201,11 @@ def main() -> None:
                 disable=args.no_progress,
             ) as progress:
                 for row in progress:
+                    sample_state_count = 0
                     dataset = str(row.get("dataset", "")).lower()
                     progress.set_postfix(
                         dataset=dataset,
+                        states=sample_state_count,
                         ok=len(results),
                         fail=failures,
                         avg_states=f"{evaluated_states / len(results):.1f}" if results else "0.0",
@@ -244,6 +256,24 @@ def main() -> None:
                         )
                         if reference_policy is not None:
                             utility_estimator.seed_response(reference_policy, reference_cloud_response, reference_request)
+
+                        def on_state_evaluated(details: dict[str, Any]) -> None:
+                            nonlocal sample_state_count
+                            sample_state_count = int(details["evaluations"])
+                            progress.set_postfix(
+                                dataset=dataset,
+                                states=sample_state_count,
+                                ok=len(results),
+                                fail=failures,
+                                avg_states=(
+                                    f"{evaluated_states / len(results):.1f}"
+                                    if results
+                                    else "0.0"
+                                ),
+                                refresh=False,
+                            )
+                            progress.refresh()
+
                         policy = OperationalizePriorityQueueSearcher(search_limit).search(
                             task=task,
                             units=units,
@@ -251,6 +281,7 @@ def main() -> None:
                             exposure_estimator=exposure_estimator,
                             utility_estimator=utility_estimator,
                             utility_threshold=args.utility_threshold,
+                            progress_callback=on_state_evaluated,
                         )
                         observation = CloudObservationBuilder().build(task, policy.allocated_units)
                         utility_details = policy.utility.details if policy.utility is not None else {}

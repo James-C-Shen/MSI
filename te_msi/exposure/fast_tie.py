@@ -81,6 +81,11 @@ class FastTIEEstimator:
         else:
             self.semantic_backend = None
 
+    def preload(self) -> None:
+        """Eagerly load the optional semantic backend for visible startup progress."""
+        if self.semantic_backend is not None and hasattr(self.semantic_backend, "preload"):
+            self.semantic_backend.preload()
+
     def estimate(
         self,
         task: dict[str, Any],

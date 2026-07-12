@@ -28,6 +28,10 @@ class HFChatModelClient:
         self.model_load_count = 0
         self.generate_count = 0
 
+    def preload(self) -> None:
+        """Load the local model before a long-running search begins."""
+        self._load()
+
     def _resolve_dtype(self) -> Any:
         import torch
 

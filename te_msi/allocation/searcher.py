@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import heapq
 import itertools
+from collections.abc import Callable
 from typing import Any
 
 from te_msi.allocation.actions import InformationAction
@@ -139,6 +140,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         exposure_estimator: BaseExposureEstimator,
         utility_estimator: BaseUtilityEstimator,
         utility_threshold: float,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> AllocationPolicy:
         ladders = {
             self._unit_id(unit): self._action_ladder(unit)
@@ -188,6 +190,16 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                     "utility_constraint_satisfied": utility >= float(utility_threshold),
                 }
             )
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "evaluations": len(evaluations),
+                        "exposure_evaluations": len(prepared),
+                        "utility": utility,
+                        "exposure": exposure,
+                        "utility_constraint_satisfied": utility >= float(utility_threshold),
+                    }
+                )
             if best is None or (utility, -exposure) > (best[0], -best[1]):
                 best = (utility, exposure, policy)
             if utility >= float(utility_threshold):
