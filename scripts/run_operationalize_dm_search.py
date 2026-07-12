@@ -118,6 +118,7 @@ def main() -> None:
     parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--base-url-env", default="OPENAI_BASE_URL")
     parser.add_argument("--utility-cache", default=None)
+    parser.add_argument("--cloud-response-cache", default=None)
     parser.add_argument("--run-local-refine", action="store_true")
     parser.add_argument("--dependency-mode", choices=["learned_or_prior", "learned", "prior"], default=os.getenv("MSI_DEPENDENCY_MODE", "learned_or_prior"))
     parser.add_argument("--dependency-checkpoint-dir", default=os.getenv("MSI_DEPENDENCY_CHECKPOINT_DIR", "checkpoints"))
@@ -174,6 +175,7 @@ def main() -> None:
         model=args.cloud_model,
         base_url=os.getenv(args.cloud_base_url_env) or None,
         max_tokens=args.max_new_tokens,
+        cache=JSONLCache(args.cloud_response_cache) if args.cloud_response_cache else None,
     )
     local_client = (
         HFChatModelClient(
