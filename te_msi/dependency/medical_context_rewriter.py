@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
+from te_msi.categories import normalize_semantic_category
+
 
 HISTORY_TRIGGER_PATTERNS = (
     "with a history of",
@@ -174,8 +176,8 @@ def rewrite_medical_context_with_span(
     span: tuple[int, int] | None = None,
 ) -> MedicalContextRewriteResult:
     """Rewrite disease categories by local medical context, preserving span fixes."""
-    normalized = category
-    if normalized not in {"diagnosis", "disease", "condition", "medical_history"}:
+    normalized = normalize_semantic_category(category, text=text, domain="medical")
+    if normalized not in {"diagnosis", "medical_history"}:
         return MedicalContextRewriteResult(category=normalized)
 
     content = (text or "").strip().lower()

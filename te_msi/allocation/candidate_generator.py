@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from te_msi.categories import normalize_information_unit_category
 from te_msi.allocation.actions import InformationAction
 from te_msi.allocation.schemas import ActionCandidate
 from te_msi.allocation.transforms import transform_information_unit
@@ -13,7 +14,12 @@ class ActionCandidateGenerator:
     """Generate all first-version action candidates for information units."""
 
     def generate_for_unit(self, unit: dict[str, Any], task: dict[str, Any]) -> list[ActionCandidate]:
-        del task
+        unit = normalize_information_unit_category(
+            unit,
+            domain=task.get("domain"),
+            task_type=task.get("task_type"),
+            copy_unit=True,
+        )
         unit_id = str(unit.get("id", unit.get("uid", "")))
         candidates: list[ActionCandidate] = []
         for action in InformationAction:

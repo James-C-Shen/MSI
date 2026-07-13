@@ -17,10 +17,10 @@ def test_open_prompt_extracts_goal_pii_preference_and_constraint() -> None:
 
     by_category = {unit.semantic_category: unit for unit in units}
     assert task.task_type == "open_ended_chat"
-    assert {"task_goal", "person_name", "email", "preference", "constraint"} <= set(by_category)
+    assert {"task_goal", "person_name", "email_address", "preference", "constraint"} <= set(by_category)
     assert "prompt_content" not in by_category
     assert by_category["person_name"].raw_content == "Rachel Okonkwo"
-    assert by_category["email"].raw_content == "rachel@example.com"
+    assert by_category["email_address"].raw_content == "rachel@example.com"
     for unit in units:
         if unit.start is not None and unit.end is not None:
             assert prompt[unit.start:unit.end] == unit.raw_content

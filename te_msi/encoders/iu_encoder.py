@@ -7,6 +7,7 @@ import math
 import torch
 import torch.nn as nn
 
+from te_msi.categories import normalize_semantic_category
 from te_msi.schemas import InformationUnit
 from te_msi.encoders.task_encoder import _mean_pool
 
@@ -79,7 +80,8 @@ class IUEncoder(nn.Module):
         flat_texts: list[str] = []
         for seq in units_batch:
             for unit in seq:
-                flat_texts.append(f"{unit.category}: {unit.text}")
+                category = normalize_semantic_category(unit.semantic_category, text=unit.raw_content)
+                flat_texts.append(f"{category}: {unit.text}")
 
         if not flat_texts:
             emb = torch.zeros(B, max_N, self.d_model)

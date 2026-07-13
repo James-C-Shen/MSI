@@ -36,6 +36,8 @@ def main() -> None:
     parser.add_argument("--domain", default="auto")
     parser.add_argument("--debug-domain", action="store_true")
     parser.add_argument("--debug-calibration", action="store_true")
+    parser.add_argument("--strict-category-normalization", action="store_true")
+    parser.add_argument("--max-unknown-category-rate", type=float, default=0.01)
     parser.add_argument(
         "--policies",
         default=None,
@@ -110,6 +112,8 @@ def main() -> None:
         semantic_backend_mode=args.semantic_backend,
         semantic_device=args.semantic_device,
         strict_real_semantic_backend=args.require_real_semantic_backend,
+        strict_category_normalization=args.strict_category_normalization,
+        max_unknown_category_rate=args.max_unknown_category_rate,
     )
     result = runner.run(
         prompt=args.prompt,

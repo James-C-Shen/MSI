@@ -6,6 +6,11 @@ import math
 from typing import Any
 
 from te_msi.allocation.schemas import AllocationPolicy, CloudObservation
+from te_msi.categories import (
+    normalize_information_units,
+    normalize_semantic_category,
+    summarize_category_normalization,
+)
 from te_msi.exposure.config import FastTIEConfig
 from te_msi.exposure.direct_visibility import estimate_direct_visibility
 from te_msi.exposure.indirect_inference import estimate_indirect_inference
@@ -57,7 +62,10 @@ def _unit_id(unit: dict[str, Any]) -> str:
 
 
 def _category(unit: dict[str, Any]) -> str:
-    return str(unit.get("semantic_category", unit.get("category", "unknown")) or "unknown")
+    return normalize_semantic_category(
+        unit.get("semantic_category", unit.get("category", unit.get("label", "unknown"))),
+        text=str(unit.get("raw_content", unit.get("text", "")) or ""),
+    )
 
 
 def _candidate_dict(candidate: Any) -> dict[str, Any]:
@@ -106,7 +114,14 @@ class FastTIEEstimator:
     ) -> ExposureResult:
         allocation = _allocation_dict(allocation_policy)
         observation = _observation_dict(cloud_observation)
-        source_by_id = {_unit_id(unit): dict(unit) for unit in information_units}
+        normalized_units = normalize_information_units(
+            information_units,
+            domain=task.get("domain"),
+            task_type=task.get("task_type"),
+            copy_units=True,
+        )
+        category_summary = summarize_category_normalization(normalized_units)
+        source_by_id = {_unit_id(unit): dict(unit) for unit in normalized_units}
         allocated_list = allocation.get("allocated_units", [])
         allocated_by_id = {str(unit.get("unit_id", unit.get("id", ""))): dict(unit) for unit in allocated_list}
         ordered_ids = list(source_by_id)
@@ -247,6 +262,9 @@ class FastTIEEstimator:
             avoidable = clamp(privacy_risk * (1.0 - dependency) * learnable)
             metadata = dict(record["feature_metadata"])
             metadata["indirect_inference"] = indirect_metadata
+            source_metadata = source.get("metadata") if isinstance(source.get("metadata"), dict) else {}
+            if source_metadata.get("category_normalization"):
+                metadata["category_normalization"] = dict(source_metadata["category_normalization"])
             unit_features.append(
                 UnitExposureFeatures(
                     unit_id=record["unit_id"],
@@ -332,6 +350,7 @@ class FastTIEEstimator:
                 "estimator_type": ESTIMATOR_TYPE,
                 "domain": domain,
                 "risk_mass": risk_mass,
+                "category_normalization_summary": category_summary,
                 "semantic_backend": backend_metadata,
                 "components_enabled": {
                     "semantic_embeddings": self.config.enable_semantic_embeddings,
@@ -347,7 +366,8 @@ class FastTIEEstimator:
         information_units: list[dict[str, Any]],
         action_candidates: dict[str, list[Any]],
     ) -> dict[str, dict[str, dict[str, Any]]]:
-        source_by_id = {_unit_id(unit): dict(unit) for unit in information_units}
+        normalized_units = normalize_information_units(information_units, copy_units=True)
+        source_by_id = {_unit_id(unit): dict(unit) for unit in normalized_units}
         output: dict[str, dict[str, dict[str, Any]]] = {}
         for unit_id, candidates in action_candidates.items():
             source = source_by_id.get(str(unit_id), {"id": str(unit_id)})

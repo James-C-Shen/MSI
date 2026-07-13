@@ -16,6 +16,7 @@ import difflib
 import re
 from typing import Any
 
+from te_msi.categories import normalize_semantic_category
 from te_msi.exposure.utils import (
     clamp,
     normalize_text,
@@ -140,18 +141,9 @@ STRATEGY_PRIOR_ALIASES = {
 
 
 STRUCTURED_IDENTIFIER_CATEGORIES = {
-    "account",
     "account_number",
-    "bank_account",
-    "credit_card",
-    "email",
     "email_address",
     "id_doc",
-    "id_number",
-    "identity_document",
-    "passport",
-    "passport_number",
-    "phone",
     "phone_number",
 }
 
@@ -162,9 +154,7 @@ NUMERIC_CATEGORIES = {
     "date",
     "duration",
     "lab_result",
-    "money",
     "severity",
-    "time",
     "travel_date",
     "vital_sign",
 }
@@ -270,7 +260,8 @@ def _category(
         ),
     )
 
-    return str(value or "unknown").strip().lower()
+    raw_content = unit.get("raw_content", unit.get("text", allocated_unit.get("raw_content", "")))
+    return normalize_semantic_category(value, text=str(raw_content or ""))
 
 
 def _contains_complete_value(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from te_msi.categories import normalize_semantic_category
 from te_msi.exposure.utils import clamp, noisy_or
 
 
@@ -30,13 +31,13 @@ MEDICAL_INFERENCE_GRAPH = {
 }
 
 TRAVEL_INFERENCE_GRAPH = {
-    ("destination", "home_address"): 0.05,
-    ("travel_date", "home_address"): 0.05,
-    ("companions", "person_name"): 0.03,
+    ("destination", "address"): 0.05,
+    ("travel_date", "address"): 0.05,
+    ("companion", "person_name"): 0.03,
     ("destination", "person_name"): 0.02,
     ("budget", "financial_status"): 0.25,
-    ("hotel_feature", "health_condition"): 0.15,
-    ("accessibility", "health_condition"): 0.35,
+    ("hotel_feature", "health_cond"): 0.15,
+    ("accessibility_need", "health_cond"): 0.35,
 }
 
 
@@ -55,14 +56,22 @@ def estimate_indirect_inference(
 ) -> tuple[float, dict[str, Any]]:
     graph = custom_graph if custom_graph is not None else _domain_graph(domain)
     target_id = str(target_unit.get("id", target_unit.get("unit_id", "")))
-    target_category = str(target_unit.get("semantic_category", target_unit.get("category", "unknown")))
+    target_category = normalize_semantic_category(
+        target_unit.get("semantic_category", target_unit.get("category", target_unit.get("label", "unknown"))),
+        text=str(target_unit.get("raw_content", target_unit.get("text", "")) or ""),
+        domain=domain,
+    )
     contributors: list[dict[str, Any]] = []
     contributions: list[float] = []
     for source in all_unit_base_features:
         source_id = str(source.get("unit_id", source.get("id", "")))
         if source_id == target_id or not bool(source.get("visible_to_cloud")):
             continue
-        source_category = str(source.get("semantic_category", source.get("category", "unknown")))
+        source_category = normalize_semantic_category(
+            source.get("semantic_category", source.get("category", source.get("label", "unknown"))),
+            text=str(source.get("raw_content", source.get("text", "")) or ""),
+            domain=domain,
+        )
         edge_weight = clamp(graph.get((source_category, target_category), 0.0))
         if edge_weight <= 0:
             continue

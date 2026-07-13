@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from te_msi.categories import normalize_semantic_category
 from te_msi.audit.attack_cache import AttackCache
 from te_msi.audit.category_scoring import score_with_cache, target_score_stats
 from te_msi.audit.leakage_guard import check_attack_context
@@ -37,7 +38,10 @@ def run_recovery_attack(
     instruction: str | None = None,
 ) -> RecoveryAttackResult:
     unit_id = str(unit.get("unit_id", unit.get("id", "")))
-    category = str(unit.get("semantic_category", "unknown"))
+    category = normalize_semantic_category(
+        unit.get("semantic_category", unit.get("category", "unknown")),
+        text=str(unit.get("raw_content", "") or ""),
+    )
     action = str(unit.get("action", "local"))
     target = str(unit.get("raw_content") or "")
     transformed = unit.get("transformed_content")

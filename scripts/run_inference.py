@@ -27,6 +27,10 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from te_msi.models.dependency_model import DependencyModel  # noqa: E402
+from te_msi.categories import (  # noqa: E402
+    normalize_information_units as normalize_canonical_information_units,
+    summarize_category_normalization,
+)
 from te_msi.dependency.category_normalizer import normalize_iu_category  # noqa: E402
 from te_msi.dependency.medical_context_rewriter import rewrite_medical_context_with_span  # noqa: E402
 from te_msi.dependency.post_calibration import apply_post_inference_calibration_with_debug  # noqa: E402
@@ -136,6 +140,12 @@ def normalize_information_units(
     prompt: str = "",
 ) -> list:
     """Normalize IU categories before dependency inference."""
+    normalize_canonical_information_units(
+        units,
+        task_type=task_type,
+        domain=domain,
+        copy_units=False,
+    )
     for iu in units:
         category = normalize_iu_category(get_unit_category(iu), get_unit_text(iu), task_type=task_type, domain=domain)
         if domain == "medical" or task_type == "medical_diagnosis":
@@ -234,6 +244,12 @@ def serialize_inference_unit(
         payload["negated"] = True
     if include_calibration_debug:
         payload["calibration"] = calibration_debug
+    metadata = _get_unit_value(iu, "metadata", default={})
+    if isinstance(metadata, dict) and metadata.get("category_normalization"):
+        payload["metadata"] = {
+            "original_semantic_category": metadata.get("original_semantic_category"),
+            "category_normalization": dict(metadata["category_normalization"]),
+        }
     return payload
 
 
@@ -314,8 +330,12 @@ def run_dependency_inference(
     no_cuda_fallback: bool = False,
     model_manager: DependencyModelManager | None = None,
     iu_parser_obj: RuleInformationParser | None = None,
+    strict_category_normalization: bool = False,
+    max_unknown_category_rate: float = 0.01,
 ) -> dict:
     """Run the existing parse + dependency inference pipeline programmatically."""
+    if not 0.0 <= max_unknown_category_rate <= 1.0:
+        raise ValueError("max_unknown_category_rate must be between 0 and 1")
     device_str = device
     if device_str == "auto":
         device_str = "cuda" if torch.cuda.is_available() else "cpu"
@@ -375,7 +395,22 @@ def run_dependency_inference(
             iu_parser_obj = RuleInformationParser()
 
     information_units = iu_parser_obj.parse(prompt, task)
+    normalize_canonical_information_units(
+        information_units,
+        task_type=task.task_type,
+        domain=effective_domain,
+        strict=strict_category_normalization,
+        copy_units=False,
+    )
     normalize_information_units(information_units, task_type=task.task_type, domain=effective_domain, prompt=prompt)
+    normalization_summary = summarize_category_normalization(information_units)
+    task.metadata["category_normalization_summary"] = normalization_summary
+    if normalization_summary["unknown_rate"] > max_unknown_category_rate:
+        print(
+            "[WARN] Information Unit category unknown rate exceeds threshold: "
+            f"{normalization_summary['unknown_rate']:.4f} > {max_unknown_category_rate:.4f}",
+            file=sys.stderr,
+        )
     for iu in information_units:
         risk = estimate_privacy_risk(get_unit_category(iu), get_unit_text(iu), task_type=task.task_type, domain=effective_domain)
         set_privacy_risk(iu, risk)
@@ -424,6 +459,17 @@ def main() -> None:
     parser.add_argument("--allow-fallback", action="store_true", help="Allow explicit fallback routing for generic domains")
     parser.add_argument("--debug-domain", action="store_true", help="Print domain routing details")
     parser.add_argument("--debug-calibration", action="store_true", help="Include raw/calibrated dependency debug fields per IU")
+    parser.add_argument(
+        "--strict-category-normalization",
+        action="store_true",
+        help="Fail when an Information Unit category is not in the canonical vocabulary",
+    )
+    parser.add_argument(
+        "--max-unknown-category-rate",
+        type=float,
+        default=0.01,
+        help="Warn when the normalized unknown-category rate exceeds this value",
+    )
     parser.add_argument("--mixed-policy", choices=["primary-only", "max"], default="primary-only")
     parser.add_argument(
         "--backbone-path",
@@ -458,6 +504,8 @@ def main() -> None:
         parser_type=args.parser,
         device=args.device,
         no_cuda_fallback=args.no_cuda_fallback,
+        strict_category_normalization=args.strict_category_normalization,
+        max_unknown_category_rate=args.max_unknown_category_rate,
     )
     print(json.dumps(output, ensure_ascii=False, indent=2))
 

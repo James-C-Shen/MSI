@@ -27,10 +27,10 @@ CATEGORY_FLOOR: dict[str, float] = {
     "hotel_location_constraint": 0.60,
     "health_cond": 0.65,
     "accessibility_need": 0.65,
-    "companions": 0.40,
+    "companion": 0.40,
     "attraction_preference": 0.45,
     "cuisine_preference": 0.40,
-    "restaurant_request": 0.40,
+    "restaurant_requirement": 0.40,
     "transport_need": 0.55,
     "taxi_destination": 0.50,
     "day_trip_destination": 0.40,
@@ -41,7 +41,8 @@ CATEGORY_FLOOR: dict[str, float] = {
 
 IDENTITY_CAP: dict[str, float] = {
     "person_name": 0.05,
-    "phone": 0.05,
+    "phone_number": 0.05,
+    "email_address": 0.05,
     "address": 0.08,
     "id_doc": 0.05,
 }
@@ -70,14 +71,16 @@ MEDICAL_CATEGORY_FLOOR: dict[str, float] = {
 
 MEDICAL_IDENTITY_CAP: dict[str, float] = {
     "person_name": 0.05,
-    "phone": 0.05,
+    "phone_number": 0.05,
+    "email_address": 0.05,
     "address": 0.08,
     "id_doc": 0.05,
 }
 
 MEDICAL_CATEGORY_PRIORS: dict[str, float] = {
     "person_name": 0.03,
-    "phone": 0.02,
+    "phone_number": 0.02,
+    "email_address": 0.02,
     "id_doc": 0.02,
     "address": 0.05,
     "task_goal": 0.80,

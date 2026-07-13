@@ -43,7 +43,7 @@ MEDICAL_OPTIONAL_SLOTS = {
     "diagnosis": 0.80,
 }
 
-MEDICAL_PRIVACY_SLOTS = {"person_name", "phone", "id_doc", "address"}
+MEDICAL_PRIVACY_SLOTS = {"person_name", "phone_number", "email_address", "id_doc", "address"}
 
 MEDICAL_COMBO_RULES = [
     (("symptom", "duration"), 0.04),

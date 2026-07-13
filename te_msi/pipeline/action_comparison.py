@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from typing import Any
+import warnings
 
+from te_msi.categories import normalize_information_units, normalize_semantic_category, summarize_category_normalization
 from te_msi.allocation.candidate_generator import ActionCandidateGenerator
 from te_msi.allocation.cloud_observation import CloudObservationBuilder
 from te_msi.allocation.policy_library import (
@@ -59,7 +61,7 @@ def build_readable_cloud_request(cloud_observation: CloudObservation, original_i
     ]
     if cloud_observation.visible_information_units:
         for unit in cloud_observation.visible_information_units:
-            category = str(unit.get("semantic_category", ""))
+            category = normalize_semantic_category(unit.get("semantic_category", "unknown"))
             label = READABLE_LABELS.get(category, category)
             lines.append(f"- {label}: {unit.get('content', '')}")
     else:
@@ -170,7 +172,7 @@ def identity_visible_to_cloud(policy_result: dict[str, Any]) -> bool:
     boundary = _normalized_text(get_cloud_boundary_text(policy_result))
     allocated_units = policy_result.get("allocation_policy", {}).get("allocated_units", [])
     for unit in allocated_units:
-        if str(unit.get("semantic_category", "")) not in IDENTITY_CATEGORIES:
+        if normalize_semantic_category(unit.get("semantic_category", "unknown")) not in IDENTITY_CATEGORIES:
             continue
         identity = _normalized_text(unit.get("raw_content"))
         if identity and identity in boundary:
@@ -188,7 +190,7 @@ def negated_history_preservation_issues(policy_result: dict[str, Any]) -> list[s
     request = _normalized_text(policy_result.get("minimal_cloud_request"))
     issues: list[str] = []
     for unit in allocated_units:
-        if unit.get("semantic_category") != "negated_medical_history" or not unit.get("visible_to_cloud"):
+        if normalize_semantic_category(unit.get("semantic_category", "unknown")) != "negated_medical_history" or not unit.get("visible_to_cloud"):
             continue
         unit_id = str(unit.get("unit_id", ""))
         raw = _normalized_text(unit.get("raw_content"))
@@ -289,6 +291,8 @@ class ActionComparisonRunner:
         semantic_backend_mode: str = "auto",
         semantic_device: str = "cpu",
         strict_real_semantic_backend: bool = False,
+        strict_category_normalization: bool = False,
+        max_unknown_category_rate: float = 0.01,
     ) -> None:
         self.checkpoint_dir = checkpoint_dir
         self.backbone_path = backbone_path
@@ -315,6 +319,10 @@ class ActionComparisonRunner:
         self.semantic_backend_mode = semantic_backend_mode
         self.semantic_device = semantic_device
         self.strict_real_semantic_backend = strict_real_semantic_backend
+        self.strict_category_normalization = strict_category_normalization
+        self.max_unknown_category_rate = max_unknown_category_rate
+        if not 0.0 <= self.max_unknown_category_rate <= 1.0:
+            raise ValueError("max_unknown_category_rate must be between 0 and 1")
 
     def run(
         self,
@@ -346,9 +354,25 @@ class ActionComparisonRunner:
             debug_calibration=self.debug_calibration,
             model_manager=model_manager,
             iu_parser_obj=iu_parser_obj,
+            strict_category_normalization=self.strict_category_normalization,
+            max_unknown_category_rate=self.max_unknown_category_rate,
         )
         task = parsed["task"]
-        units = parsed["information_units"]
+        units = normalize_information_units(
+            parsed["information_units"],
+            domain=task.get("domain"),
+            task_type=task.get("task_type"),
+            strict=self.strict_category_normalization,
+            copy_units=True,
+        )
+        category_summary = summarize_category_normalization(units)
+        if category_summary["unknown_rate"] > self.max_unknown_category_rate:
+            warnings.warn(
+                "ActionComparison category unknown rate exceeds threshold: "
+                f"{category_summary['unknown_rate']:.4f} > {self.max_unknown_category_rate:.4f}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         parsed_metadata = task.get("metadata") if isinstance(task.get("metadata"), dict) else {}
         dataset = str(parsed.get("dataset") or parsed_metadata.get("dataset") or "").lower()
         options = list((parsed.get("gold") or {}).get("options") or [])
@@ -515,6 +539,7 @@ class ActionComparisonRunner:
             "policy_results": policy_results,
             "comparison_summary": _comparison_summary(policy_results),
             "metadata": {
+                "category_normalization_summary": category_summary,
                 "cloud_model_path": self.cloud_model_path,
                 "local_model_path": self.local_model_path,
                 "dry_run": self.dry_run,

@@ -79,12 +79,14 @@ class InformationUnitPipelineTests(unittest.TestCase):
                 ("I1", "51-year-old", "age"),
                 ("I2", "woman", "gender"),
                 ("I3", "HbA1c=8.2", "reasoning_evidence"),
-                ("I4", "diabetes", "disease"),
+                ("I4", "diabetes", "diagnosis"),
                 ("I5", "What is the likely diagnosis?", "task_goal"),
             ],
         )
         self.assertTrue(all(unit.privacy_risk == 0.0 for unit in units))
         self.assertTrue(all(unit.task_dependency == 0.0 for unit in units))
+        diabetes = next(unit for unit in units if unit.raw_content == "diabetes")
+        self.assertEqual(diabetes.metadata["original_semantic_category"], "disease")
         self.assertEqual([unit.raw_content for unit in semantic_parser.seen_candidates], ["51-year-old", "woman", "HbA1c=8.2", "diabetes"])
 
     def test_pipeline_preloads_all_model_backed_components(self):

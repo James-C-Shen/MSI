@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from te_msi.categories import normalize_semantic_category
 from te_msi.exposure.schemas import JointExposureRecord, UnitExposureFeatures
 from te_msi.exposure.utils import clamp, geometric_mean, noisy_or
 
@@ -12,7 +13,7 @@ MEDICAL_JOINT_TEMPLATES = [
     {
         "name": "direct_identity_condition",
         "slots": [
-            {"person_name", "phone", "email", "id_doc"},
+            {"person_name", "phone_number", "email_address", "id_doc"},
             {"diagnosis", "suspected_diagnosis", "medical_history"},
         ],
         "min_coverage": 1.0,
@@ -32,7 +33,7 @@ MEDICAL_JOINT_TEMPLATES = [
         "name": "location_time_condition",
         "slots": [
             {"hospital", "address", "location"},
-            {"date", "visit_date", "travel_date"},
+            {"date", "travel_date"},
             {"diagnosis", "suspected_diagnosis", "medical_history"},
         ],
         "min_coverage": 1.0,
@@ -54,7 +55,7 @@ TRAVEL_JOINT_TEMPLATES = [
     {
         "name": "identity_destination_date",
         "slots": [
-            {"person_name", "email", "phone"},
+            {"person_name", "email_address", "phone_number"},
             {"destination", "city", "location"},
             {"travel_date", "date"},
         ],
@@ -66,7 +67,7 @@ TRAVEL_JOINT_TEMPLATES = [
         "slots": [
             {"destination", "city", "location"},
             {"travel_date", "date"},
-            {"companions"},
+            {"companion"},
         ],
         "min_coverage": 1.0,
         "weight": 0.60,
@@ -76,7 +77,7 @@ TRAVEL_JOINT_TEMPLATES = [
         "slots": [
             {"budget"},
             {"destination", "city"},
-            {"hotel_feature", "accommodation"},
+            {"hotel_feature", "hotel_preference"},
         ],
         "min_coverage": 0.67,
         "weight": 0.45,
@@ -104,13 +105,18 @@ def estimate_joint_exposure(
         category_scores: dict[str, float] = {}
         for slot_index, slot in enumerate(slots):
             categories = set(slot)
-            matches = [unit for unit in unit_features if unit.semantic_category in categories]
+            matches = [
+                unit
+                for unit in unit_features
+                if normalize_semantic_category(unit.semantic_category, domain=domain) in categories
+            ]
             if matches:
                 best = max(matches, key=lambda unit: unit.learnable_exposure)
                 score = clamp(best.learnable_exposure)
                 if score > 0:
-                    matched_categories.append(best.semantic_category)
-                    category_scores[f"slot_{slot_index + 1}:{best.semantic_category}"] = score
+                    best_category = normalize_semantic_category(best.semantic_category, domain=domain)
+                    matched_categories.append(best_category)
+                    category_scores[f"slot_{slot_index + 1}:{best_category}"] = score
                 slot_scores.append(score)
             else:
                 slot_scores.append(0.0)

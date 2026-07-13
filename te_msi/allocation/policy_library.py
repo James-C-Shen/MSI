@@ -5,19 +5,26 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from te_msi.categories import normalize_semantic_category
 from te_msi.allocation.actions import InformationAction
 from te_msi.allocation.schemas import ActionCandidate, AllocatedInformationUnit, AllocationPolicy
 from te_msi.allocation.transforms import transform_information_unit
 
 
-IDENTITY_CATEGORIES = {"person_name", "name", "phone", "email", "id_doc", "address"}
+IDENTITY_CATEGORIES = {
+    "person_name", "phone_number", "email_address", "id_doc",
+    "account_number", "address", "username",
+}
 BASELINE_CONTEXT_CATEGORIES = {
-    "task_goal", "task", "instruction", "prompt_context", "content", "holding_slot",
+    "task_goal", "prompt_context", "holding_slot",
 }
 
 
 def _category(unit: dict[str, Any]) -> str:
-    return str(unit.get("semantic_category", unit.get("category", "unknown")) or "unknown")
+    return normalize_semantic_category(
+        unit.get("semantic_category", unit.get("category", unit.get("label", "unknown"))),
+        text=str(unit.get("raw_content", unit.get("text", "")) or ""),
+    )
 
 
 def _dependency(unit: dict[str, Any]) -> float:
@@ -33,7 +40,7 @@ def _is_baseline_entity(unit: dict[str, Any]) -> bool:
     metadata = unit.get("metadata") if isinstance(unit.get("metadata"), dict) else {}
     if "baseline_entity" in metadata:
         return bool(metadata["baseline_entity"])
-    return _category(unit).lower() not in BASELINE_CONTEXT_CATEGORIES
+    return _category(unit) not in BASELINE_CONTEXT_CATEGORIES
 
 
 @dataclass

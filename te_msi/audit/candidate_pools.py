@@ -10,6 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from te_msi.categories import normalize_semantic_category
 from te_msi.audit.utils import normalize_text, stable_hash
 
 
@@ -27,7 +28,7 @@ SYNTHETIC_NAMES = (
 )
 GENDER_POOL = ["male", "female", "man", "woman", "other", "unknown"]
 AGE_POOL = [str(value) for value in range(0, 101)]
-TASK_GOAL_CATEGORIES = {"task_goal", "task", "instruction", "prompt_content", "content"}
+TASK_GOAL_CATEGORIES = {"task_goal", "prompt_context"}
 CATEGORY_DECOYS = {
     "symptom": ("cough", "fever", "headache"),
     "diagnosis": ("pneumonia", "migraine", "asthma"),
@@ -51,7 +52,7 @@ def _unit_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _category(value: Any) -> str:
-    return str(value or "unknown").strip().lower()
+    return normalize_semantic_category(value)
 
 
 class CandidatePoolBuilder:
@@ -93,10 +94,6 @@ class CandidatePoolBuilder:
                 ))[: self.max_global_per_category]
             else:
                 categories[category] = pool[: self.max_global_per_category]
-        if values.get("person"):
-            categories["person_name"] = list(dict.fromkeys(
-                categories.get("person_name", synthetic_names) + values["person"]
-            ))[: self.max_global_per_category]
         categories.setdefault("symptom", [])
         for category in ("medical_history", "negated_medical_history", "medication", "allergy", "lab_result", "hospital", "date"):
             categories.setdefault(category, [])

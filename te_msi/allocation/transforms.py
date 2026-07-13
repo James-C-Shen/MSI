@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 import re
 from typing import Any
 
+from te_msi.categories import normalize_semantic_category
+
 
 @dataclass
 class TransformResult:
@@ -17,20 +19,22 @@ class TransformResult:
 
 IDENTITY_ABSTRACT = {
     "person_name": "a person",
-    "name": "a person",
-    "phone": "a phone number",
-    "email": "an email address",
+    "phone_number": "a phone number",
+    "email_address": "an email address",
     "id_doc": "an identity document",
+    "account_number": "an account identifier",
     "address": "an address",
+    "username": "a user identifier",
 }
 
 IDENTITY_OBFUSCATE = {
     "person_name": "masked person name",
-    "name": "masked person name",
-    "phone": "masked phone number",
-    "email": "masked email address",
+    "phone_number": "masked phone number",
+    "email_address": "masked email address",
     "id_doc": "masked identity document",
+    "account_number": "masked account number",
     "address": "coarse location",
+    "username": "masked username",
 }
 
 TRAVEL_ABSTRACT = {
@@ -41,7 +45,7 @@ TRAVEL_ABSTRACT = {
     "travel_date": "a travel date",
     "duration": "a trip duration",
     "budget": "a travel budget constraint",
-    "companions": "travel companions",
+    "companion": "travel companions",
     "hotel_feature": "a hotel requirement",
     "hotel_stars": "a hotel quality requirement",
     "hotel_location_constraint": "a hotel location constraint",
@@ -73,7 +77,10 @@ def _get_raw(unit: dict[str, Any]) -> str:
 
 
 def _get_category(unit: dict[str, Any]) -> str:
-    return str(unit.get("semantic_category", unit.get("category", "unknown")) or "unknown")
+    return normalize_semantic_category(
+        unit.get("semantic_category", unit.get("category", unit.get("label", "unknown"))),
+        text=_get_raw(unit),
+    )
 
 
 def _normalize_text(text: str) -> str:
@@ -467,7 +474,7 @@ def _obfuscate_content(unit: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         content, strategy, privacy_effect = _obfuscate_hotel_feature(raw), "hotel_requirement_canonicalization", "generalize_value"
     elif category == "hotel_stars":
         content, strategy, privacy_effect = "hotel star rating hidden", "hotel_rating_masking", "mask_value"
-    elif category == "companions":
+    elif category == "companion":
         content, strategy, privacy_effect = _obfuscate_companions(raw), "companion_generalization", "generalize_value"
     elif category == "health_cond":
         content, strategy = "health constraint details hidden", "health_constraint_masking"

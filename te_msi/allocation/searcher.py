@@ -8,6 +8,7 @@ import math
 from collections.abc import Callable
 from typing import Any
 
+from te_msi.categories import normalize_semantic_category
 from te_msi.allocation.actions import InformationAction
 from te_msi.allocation.cloud_observation import CloudObservationBuilder
 from te_msi.allocation.exposure_estimator import BaseExposureEstimator
@@ -16,7 +17,10 @@ from te_msi.allocation.transforms import transform_information_unit
 from te_msi.allocation.utility_estimator import BaseUtilityEstimator
 
 
-IDENTITY_CATEGORIES = {"person_name", "name", "phone", "id_doc", "address"}
+IDENTITY_CATEGORIES = {
+    "person_name", "phone_number", "email_address", "id_doc",
+    "account_number", "address", "username",
+}
 
 
 class BaseConstrainedActionSearcher:
@@ -72,7 +76,10 @@ class BootstrapConstrainedActionSearcher(BaseConstrainedActionSearcher):
         candidates: dict[str, list[ActionCandidate]],
     ) -> AllocatedInformationUnit:
         unit_id = str(unit.get("id", unit.get("uid", "")))
-        category = str(unit.get("semantic_category", unit.get("category", "unknown")))
+        category = normalize_semantic_category(
+            unit.get("semantic_category", unit.get("category", unit.get("label", "unknown"))),
+            text=str(unit.get("raw_content", unit.get("text", "")) or ""),
+        )
         dependency = float(unit.get("task_dependency", unit.get("dependency", 0.0)) or 0.0)
         if category in IDENTITY_CATEGORIES:
             action = InformationAction.LOCAL
@@ -340,7 +347,10 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
 
     @staticmethod
     def _category(unit: dict[str, Any]) -> str:
-        return str(unit.get("semantic_category", unit.get("category", "unknown")) or "unknown")
+        return normalize_semantic_category(
+            unit.get("semantic_category", unit.get("category", unit.get("label", "unknown"))),
+            text=str(unit.get("raw_content", unit.get("text", "")) or ""),
+        )
 
     def _action_ladder(self, unit: dict[str, Any]) -> tuple[str, ...]:
         metadata = unit.get("metadata") if isinstance(unit.get("metadata"), dict) else {}

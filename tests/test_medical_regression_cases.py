@@ -33,8 +33,8 @@ class MedicalRegressionCasesTest(unittest.TestCase):
         by_cat = {item["semantic_category"]: item for item in items}
         self.assertGreaterEqual(by_cat["person_name"]["privacy_risk"], 0.95)
         self.assertLessEqual(by_cat["person_name"]["dependency"], 0.05)
-        self.assertGreaterEqual(by_cat["phone"]["privacy_risk"], 1.0)
-        self.assertLessEqual(by_cat["phone"]["dependency"], 0.05)
+        self.assertGreaterEqual(by_cat["phone_number"]["privacy_risk"], 1.0)
+        self.assertLessEqual(by_cat["phone_number"]["dependency"], 0.05)
         self.assertTrue(all(item["dependency"] >= 0.70 for item in items if item["semantic_category"] == "symptom"))
 
     def test_lab_result(self):

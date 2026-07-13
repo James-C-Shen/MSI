@@ -9,8 +9,8 @@ STRENGTH_CATEGORIES = {
     "hotel_location_constraint",
     "attraction_preference",
     "cuisine_preference",
-    "restaurant_request",
-    "companions",
+    "restaurant_requirement",
+    "companion",
     "health_cond",
     "accessibility_need",
     "avoidance_constraint",
@@ -46,4 +46,3 @@ def estimate_constraint_strength(prompt: str, category: str, text: str | None = 
     if any(term in combined for term in NORMAL_TERMS):
         return 1.00
     return 1.00
-

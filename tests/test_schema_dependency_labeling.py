@@ -120,7 +120,7 @@ class SchemaDependencyLabelingTests(unittest.TestCase):
         self.assertGreaterEqual(by_category["travel_date"], 0.75)
         self.assertGreaterEqual(by_category["duration"], 0.70)
         self.assertGreaterEqual(by_category["budget"], 0.70)
-        self.assertLessEqual(by_category["phone"], 0.05)
+        self.assertLessEqual(by_category["phone_number"], 0.05)
         self.assertLessEqual(by_category["person_name"], 0.05)
 
 

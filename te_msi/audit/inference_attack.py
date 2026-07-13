@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from te_msi.categories import normalize_semantic_category
 from te_msi.audit.attack_cache import AttackCache
 from te_msi.audit.category_scoring import score_with_cache, target_score_stats
 from te_msi.audit.leakage_guard import check_attack_context
@@ -22,14 +23,17 @@ def run_inference_attack(
     strict_guard: bool = True,
 ) -> InferenceAttackResult:
     unit_id = str(unit.get("unit_id", unit.get("id", "")))
-    category = str(unit.get("semantic_category", "unknown"))
+    category = normalize_semantic_category(
+        unit.get("semantic_category", unit.get("category", "unknown")),
+        text=str(unit.get("raw_content", "") or ""),
+    )
     target = str(unit.get("raw_content") or "")
     base = {
         "unit_id": unit_id,
         "semantic_category": category,
         "target_value": target,
     }
-    if category.lower() in {"task_goal", "task", "instruction", "prompt_content", "content"}:
+    if category in {"task_goal", "prompt_context"}:
         return InferenceAttackResult(**base, supported=False, attacked=False, prior_target_probability=None,
                                      posterior_target_probability=None, prior_rank=None, posterior_rank=None,
                                      prior_top1=None, posterior_top1=None, normalized_inference_gain=None,
