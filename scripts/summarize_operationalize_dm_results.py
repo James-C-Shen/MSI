@@ -59,7 +59,10 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     baseline = _baseline_lookup(Path(args.baseline_summary) if args.baseline_summary else None)
     records: list[dict[str, Any]] = []
-    for path in sorted(search_root.glob("budget_*/search_results.jsonl")):
+    for path in sorted(
+        search_root.glob("budget_*/search_results.jsonl"),
+        key=lambda item: int(item.parent.name.split("_", 1)[1]),
+    ):
         budget = int(path.parent.name.split("_", 1)[1])
         rows = _read_jsonl(path)
         datasets = sorted({str(row.get("dataset", "unknown")) for row in rows})
