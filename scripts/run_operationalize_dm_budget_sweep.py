@@ -24,6 +24,37 @@ def _read_summary(path: Path) -> dict[str, Any]:
     return json.loads(summary_path.read_text(encoding="utf-8"))
 
 
+def _summary_record(
+    budget: int,
+    output_dir: Path,
+    summary: dict[str, Any],
+    cache_mode: str,
+    *,
+    resumed: bool,
+) -> dict[str, Any]:
+    return {
+        "budget": budget,
+        "output_dir": str(output_dir),
+        "successful_samples": summary.get("successful_samples"),
+        "failed_samples": summary.get("failed_samples"),
+        "utility_pass_rate": summary.get("utility_pass_rate"),
+        "mean_fast_tie": summary.get("mean_fast_tie"),
+        "mean_states_evaluated": summary.get("mean_states_evaluated"),
+        "audit_rerank": summary.get("audit_rerank"),
+        "cloud_api_calls": summary.get("cloud_api_calls"),
+        "open_utility_api_calls": (summary.get("open_utility_judge") or {}).get("api_calls"),
+        "elapsed_seconds": summary.get("elapsed_seconds"),
+        "mean_seconds_per_successful_sample": summary.get("mean_seconds_per_successful_sample"),
+        "cache_mode": cache_mode,
+        "cloud_cache": (summary.get("cloud_backend") or {}).get("cache"),
+        "utility_cache": (summary.get("open_utility_judge") or {}).get("cache"),
+        "audit_cache": ((summary.get("audit_rerank") or {}).get("attacker") or {}).get("cache"),
+        "dependency_enrichment": summary.get("dependency_enrichment"),
+        "optimality": summary.get("optimality"),
+        "resumed": resumed,
+    }
+
+
 def _write_sweep_summary(
     output_root: Path,
     args: argparse.Namespace,
@@ -88,6 +119,11 @@ def main() -> None:
     parser.add_argument("--audit-minimum-attack-coverage", type=float, default=None)
     parser.add_argument("--audit-include-candidate-scores", action="store_true")
     parser.add_argument("--no-progress", action="store_true")
+    parser.add_argument(
+        "--rerun-completed-budgets",
+        action="store_true",
+        help="Recompute budgets that already contain search_summary.json instead of resuming them.",
+    )
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
 
@@ -101,6 +137,12 @@ def main() -> None:
     with tqdm(budgets, desc="TE-MSI budget sweep", unit="budget", disable=args.no_progress) as progress:
         for budget in progress:
             output_dir = output_root / f"budget_{budget}"
+            if (output_dir / "search_summary.json").exists() and not args.rerun_completed_budgets:
+                summary = _read_summary(output_dir)
+                summaries.append(_summary_record(budget, output_dir, summary, args.budget_cache_mode, resumed=True))
+                _write_sweep_summary(output_root, args, budgets, summaries, complete=False)
+                progress.set_postfix(budget=budget, resumed=True, refresh=False)
+                continue
             if args.budget_cache_mode == "isolated":
                 cloud_response_cache = str(output_dir / "cloud_response_cache.jsonl")
                 utility_cache = str(output_dir / "gpt4o_utility_cache.jsonl")
@@ -161,28 +203,7 @@ def main() -> None:
                 command.append("--strict")
             subprocess.run(command, cwd=ROOT, check=True)
             summary = _read_summary(output_dir)
-            summaries.append(
-                {
-                    "budget": budget,
-                    "output_dir": str(output_dir),
-                    "successful_samples": summary.get("successful_samples"),
-                    "failed_samples": summary.get("failed_samples"),
-                    "utility_pass_rate": summary.get("utility_pass_rate"),
-                    "mean_fast_tie": summary.get("mean_fast_tie"),
-                    "mean_states_evaluated": summary.get("mean_states_evaluated"),
-                    "audit_rerank": summary.get("audit_rerank"),
-                    "cloud_api_calls": summary.get("cloud_api_calls"),
-                    "open_utility_api_calls": (summary.get("open_utility_judge") or {}).get("api_calls"),
-                    "elapsed_seconds": summary.get("elapsed_seconds"),
-                    "mean_seconds_per_successful_sample": summary.get("mean_seconds_per_successful_sample"),
-                    "cache_mode": args.budget_cache_mode,
-                    "cloud_cache": (summary.get("cloud_backend") or {}).get("cache"),
-                    "utility_cache": (summary.get("open_utility_judge") or {}).get("cache"),
-                    "audit_cache": ((summary.get("audit_rerank") or {}).get("attacker") or {}).get("cache"),
-                    "dependency_enrichment": summary.get("dependency_enrichment"),
-                    "optimality": summary.get("optimality"),
-                }
-            )
+            summaries.append(_summary_record(budget, output_dir, summary, args.budget_cache_mode, resumed=False))
             _write_sweep_summary(output_root, args, budgets, summaries, complete=False)
             progress.set_postfix(
                 budget=budget,

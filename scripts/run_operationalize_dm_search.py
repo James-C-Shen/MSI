@@ -67,6 +67,15 @@ def _utility_feasible_recall(results: list[dict[str, Any]]) -> float | None:
     return sum(bool(item.get("heuristic_feasible")) for item in oracle_feasible) / len(oracle_feasible)
 
 
+def _audit_attacker_diagnostics(audit_reranker: AuditTIEReranker | None) -> dict[str, Any] | None:
+    if audit_reranker is None:
+        return None
+    diagnostics = dict(audit_reranker.estimator.scorer.diagnostics())
+    cache = getattr(audit_reranker.estimator, "cache", None)
+    diagnostics["cache"] = cache.diagnostics() if cache is not None else None
+    return diagnostics
+
+
 def _build_parser(args: argparse.Namespace) -> NERLLMInformationParser:
     parser = NERLLMInformationParser(
         gliner_model_name=args.gliner_model_path,
@@ -648,11 +657,7 @@ def main() -> None:
                 for result in results
                 if (result.get("audit_rerank") or {}).get("selected_fast_tie_rank") is not None
             ]),
-            "attacker": (
-                audit_reranker.estimator.scorer.diagnostics()
-                if audit_reranker is not None
-                else None
-            ),
+            "attacker": _audit_attacker_diagnostics(audit_reranker),
         },
         "mean_states_evaluated": _mean([
             float((result.get("search") or {}).get("evaluations", 0)) for result in results

@@ -379,6 +379,8 @@ def _build_search_command(args: argparse.Namespace, search_root: Path) -> list[s
             command.append("--audit-include-candidate-scores")
     if args.no_progress:
         command.append("--no-progress")
+    if args.rerun_completed_budgets:
+        command.append("--rerun-completed-budgets")
     if args.strict:
         command.append("--strict")
     return command
@@ -438,6 +440,11 @@ def main() -> None:
     )
     parser.add_argument("--skip-search", action="store_true")
     parser.add_argument("--force-search", action="store_true")
+    parser.add_argument(
+        "--rerun-completed-budgets",
+        action="store_true",
+        help="Recompute completed budget directories; by default they are resumed.",
+    )
     parser.add_argument("--visualize", action="store_true")
     parser.add_argument("--no-progress", action="store_true")
     parser.add_argument("--strict", action="store_true")
