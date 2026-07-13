@@ -364,6 +364,7 @@ def main() -> None:
                         result = {
                             "status": "ok",
                             "sample_id": row["sample_id"],
+                            "policy_name": "te_msi_search",
                             "dataset": dataset,
                             "prompt": row["prompt"],
                             "task": task,
