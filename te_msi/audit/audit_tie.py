@@ -24,6 +24,10 @@ AUDIT_ESTIMATOR_TYPE = "attack_based_exposure_measurement"
 TASK_GOAL_CATEGORIES = {"task_goal", "task", "instruction", "prompt_content", "content"}
 
 
+def _is_target_slot(unit: dict[str, Any]) -> bool:
+    return str(unit.get("role", "")).strip().lower() == "target_slot"
+
+
 def _strategy(unit: dict[str, Any]) -> str | None:
     metadata = unit.get("metadata") or {}
     transform = metadata.get("transform") or metadata
@@ -84,7 +88,7 @@ class AuditTIEEstimator:
 
     def _candidates(self, row: dict[str, Any], unit: dict[str, Any]) -> list[str]:
         category = str(unit.get("semantic_category", "unknown"))
-        if category.lower() in TASK_GOAL_CATEGORIES:
+        if category.lower() in TASK_GOAL_CATEGORIES or _is_target_slot(unit):
             return []
         options = ((row.get("gold") or {}).get("options") or [])
         category_key = category.lower()
@@ -131,7 +135,7 @@ class AuditTIEEstimator:
                     recovery_candidate_attacked += 1
                 elif recovery_result.measurement_source == "deterministic":
                     recovery_deterministic += 1
-            if "inference" in self.attack_types and category.lower() not in TASK_GOAL_CATEGORIES:
+            if "inference" in self.attack_types and category.lower() not in TASK_GOAL_CATEGORIES and not _is_target_slot(unit):
                 inference_eligible += 1
                 inference_result = run_inference_attack(
                     row, unit, candidates, self.scorer, self.cache,
