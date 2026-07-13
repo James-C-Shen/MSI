@@ -232,11 +232,30 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 priority = float(next_policy.exposure.total_exposure)
                 heapq.heappush(queue, (priority, steps + 1, next(counter), next_state_tuple))
 
-        selected = satisfied_policy or (best[2] if best is not None else self._build_policy(task, units, candidates, initial))
+        if feasible_candidates:
+            selected = min(
+                enumerate(feasible_candidates, start=1),
+                key=lambda item: (
+                    float(item[1][0].exposure.total_exposure),
+                    -float(item[1][0].utility.utility),
+                    item[0],
+                ),
+            )[1][0]
+        else:
+            selected = satisfied_policy or (
+                best[2] if best is not None else self._build_policy(task, units, candidates, initial)
+            )
         candidate_snapshots: list[dict[str, Any]] = []
-        for rank, (candidate_policy, candidate_observation, candidate_state) in enumerate(
-            feasible_candidates, start=1
-        ):
+        ranked_candidates = sorted(
+            enumerate(feasible_candidates, start=1),
+            key=lambda item: (
+                float(item[1][0].exposure.total_exposure),
+                -float(item[1][0].utility.utility),
+                item[0],
+            ),
+        )
+        for fast_tie_rank, (discovery_rank, candidate) in enumerate(ranked_candidates, start=1):
+            candidate_policy, candidate_observation, candidate_state = candidate
             allocation = candidate_policy.to_dict()
             candidate_metadata = dict(allocation.get("metadata") or {})
             candidate_metadata.pop("fast_tie_candidates", None)
@@ -245,7 +264,8 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             utility_details = candidate_policy.utility.details if candidate_policy.utility else {}
             candidate_snapshots.append(
                 {
-                    "fast_tie_rank": rank,
+                    "fast_tie_rank": fast_tie_rank,
+                    "feasible_discovery_rank": discovery_rank,
                     "state": self._state_map(units, candidate_state),
                     "allocation_policy": allocation,
                     "cloud_observation": candidate_observation.to_dict(),
@@ -267,6 +287,10 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 "candidate_top_k": self.candidate_top_k,
                 "fast_tie_candidate_count": len(candidate_snapshots),
                 "fast_tie_candidates": candidate_snapshots,
+                "candidate_rank_semantics": {
+                    "fast_tie_rank": "ascending_fast_tie_total_exposure_then_descending_utility",
+                    "feasible_discovery_rank": "priority_queue_feasible_state_discovery_order",
+                },
                 "evaluations": len(evaluations),
                 "exposure_evaluations": len(prepared),
                 "visited_states": len(visited),

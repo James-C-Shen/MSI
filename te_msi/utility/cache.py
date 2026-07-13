@@ -15,6 +15,7 @@ class JSONLCache:
         self.misses = 0
         self.writes = 0
         self._load()
+        self.initial_entries = len(self._values)
 
     def _load(self) -> None:
         if not self.path.exists():
@@ -44,4 +45,10 @@ class JSONLCache:
         self.writes += 1
 
     def diagnostics(self) -> dict[str, int]:
-        return {"entries": len(self._values), "hits": self.hits, "misses": self.misses, "writes": self.writes}
+        return {
+            "entries": len(self._values),
+            "initial_entries": self.initial_entries,
+            "hits": self.hits,
+            "misses": self.misses,
+            "writes": self.writes,
+        }

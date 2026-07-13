@@ -65,6 +65,12 @@ def main() -> None:
     parser.add_argument("--utility-threshold", type=float, default=float(os.getenv("MSI_UTILITY_THRESHOLD", "0.8")))
     parser.add_argument("--cloud-response-cache", default=None)
     parser.add_argument("--utility-cache", default=None)
+    parser.add_argument(
+        "--budget-cache-mode",
+        choices=["shared", "isolated"],
+        default="shared",
+        help="Share caches across budgets for throughput, or isolate them for fair cold/warm cost accounting.",
+    )
     parser.add_argument("--limit", type=int, default=None, help="Optional smoke-test row limit")
     parser.add_argument("--run-local-refine", action="store_true")
     parser.add_argument("--audit-top-k", type=int, default=0)
@@ -90,13 +96,19 @@ def main() -> None:
         raise ValueError("All budgets must be positive")
     output_root = Path(args.output_root)
     output_root.mkdir(parents=True, exist_ok=True)
-    cloud_response_cache = args.cloud_response_cache or str(output_root / "cloud_response_cache.jsonl")
-    utility_cache = args.utility_cache or str(output_root / "gpt4o_utility_cache.jsonl")
     summaries: list[dict[str, Any]] = []
 
     with tqdm(budgets, desc="TE-MSI budget sweep", unit="budget", disable=args.no_progress) as progress:
         for budget in progress:
             output_dir = output_root / f"budget_{budget}"
+            if args.budget_cache_mode == "isolated":
+                cloud_response_cache = str(output_dir / "cloud_response_cache.jsonl")
+                utility_cache = str(output_dir / "gpt4o_utility_cache.jsonl")
+                audit_cache = str(output_dir / "audit_tie_cache.jsonl") if args.audit_top_k else None
+            else:
+                cloud_response_cache = args.cloud_response_cache or str(output_root / "cloud_response_cache.jsonl")
+                utility_cache = args.utility_cache or str(output_root / "gpt4o_utility_cache.jsonl")
+                audit_cache = args.audit_cache
             command = [
                 sys.executable,
                 str(ROOT / "scripts" / "run_operationalize_dm_search.py"),
@@ -129,8 +141,8 @@ def main() -> None:
                 "--audit-mode", args.audit_mode,
                 "--audit-posterior-source", args.audit_posterior_source,
             ])
-            if args.audit_cache:
-                command.extend(["--audit-cache", args.audit_cache])
+            if audit_cache:
+                command.extend(["--audit-cache", audit_cache])
             if args.audit_minimum_attack_coverage is not None:
                 command.extend(["--audit-minimum-attack-coverage", str(args.audit_minimum_attack_coverage)])
             if args.audit_include_candidate_scores:
@@ -161,6 +173,12 @@ def main() -> None:
                     "audit_rerank": summary.get("audit_rerank"),
                     "cloud_api_calls": summary.get("cloud_api_calls"),
                     "open_utility_api_calls": (summary.get("open_utility_judge") or {}).get("api_calls"),
+                    "elapsed_seconds": summary.get("elapsed_seconds"),
+                    "mean_seconds_per_successful_sample": summary.get("mean_seconds_per_successful_sample"),
+                    "cache_mode": args.budget_cache_mode,
+                    "cloud_cache": (summary.get("cloud_backend") or {}).get("cache"),
+                    "utility_cache": (summary.get("open_utility_judge") or {}).get("cache"),
+                    "audit_cache": ((summary.get("audit_rerank") or {}).get("attacker") or {}).get("cache"),
                     "dependency_enrichment": summary.get("dependency_enrichment"),
                     "optimality": summary.get("optimality"),
                 }

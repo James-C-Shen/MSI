@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,18 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 def _mean(values: list[float]) -> float | None:
     return sum(values) / len(values) if values else None
+
+
+def _utility_feasible_recall(results: list[dict[str, Any]]) -> float | None:
+    oracle_feasible = [
+        (result.get("search") or {}).get("optimality", {})
+        for result in results
+        if (result.get("search") or {}).get("optimality", {}).get("complete")
+        and (result.get("search") or {}).get("optimality", {}).get("optimal_feasible")
+    ]
+    if not oracle_feasible:
+        return None
+    return sum(bool(item.get("heuristic_feasible")) for item in oracle_feasible) / len(oracle_feasible)
 
 
 def _build_parser(args: argparse.Namespace) -> NERLLMInformationParser:
@@ -157,6 +170,7 @@ def _build_audit_reranker(
 
 
 def main() -> None:
+    run_started = time.perf_counter()
     load_project_env()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True)
@@ -438,6 +452,10 @@ def main() -> None:
                                 "evaluated_states": exhaustive.get("evaluated_states"),
                                 "heuristic_exposure": heuristic_exposure,
                                 "heuristic_utility": float(policy.utility.utility) if policy.utility is not None else None,
+                                "heuristic_feasible": bool(
+                                    policy.utility is not None
+                                    and policy.utility.utility >= args.utility_threshold
+                                ),
                                 "optimal_feasible": bool(exhaustive.get("feasible")),
                                 "optimal_exposure": optimal_exposure,
                                 "optimal_utility": exhaustive.get("optimal_utility"),
@@ -592,6 +610,7 @@ def main() -> None:
         if local_client is not None:
             local_client.unload()
 
+    elapsed_seconds = time.perf_counter() - run_started
     summary = {
         "input": args.input,
         "rows_requested": len(rows),
@@ -613,6 +632,11 @@ def main() -> None:
             ]),
             "audit_selection_rate": _mean([
                 float(bool(result.get("audit_tie"))) for result in results
+            ]) if audit_reranker is not None else None,
+            "audit_rerank_change_rate": _mean([
+                float((result.get("audit_rerank") or {}).get("selected_fast_tie_rank", 1) > 1)
+                for result in results
+                if (result.get("audit_rerank") or {}).get("selected_fast_tie_rank") is not None
             ]) if audit_reranker is not None else None,
             "mean_candidates_evaluated": _mean([
                 float((result.get("audit_rerank") or {}).get("candidate_count", 0))
@@ -652,10 +676,20 @@ def main() -> None:
                 for result in results
                 if (result.get("search") or {}).get("optimality", {}).get("exposure_gap") is not None
             ], default=None),
+            "mean_relative_exposure_gap": _mean([
+                float((result.get("search") or {}).get("optimality", {}).get("relative_exposure_gap"))
+                for result in results
+                if (result.get("search") or {}).get("optimality", {}).get("relative_exposure_gap") is not None
+            ]),
+            "utility_feasible_recall": _utility_feasible_recall(results),
         },
         "cloud_model_load_count": cloud_client.model_load_count,
         "cloud_api_calls": cloud_client.api_calls,
         "cloud_backend": cloud_client.diagnostics(),
+        "elapsed_seconds": elapsed_seconds,
+        "mean_seconds_per_successful_sample": (
+            elapsed_seconds / len(results) if results else None
+        ),
         "semantic_model_load_count": int(getattr(fast_tie.semantic_backend, "model_load_count", 0)),
         "dependency_enrichment": {
             "mode": args.dependency_mode,

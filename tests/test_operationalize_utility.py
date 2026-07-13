@@ -63,7 +63,13 @@ def test_open_utility_matches_baseline_prompt_and_uses_cache(tmp_path) -> None:
     assert "<user_message>user prompt</user_message>" in request["messages"][1]["content"]
     assert "<response_A>reference answer</response_A>" in request["messages"][1]["content"]
     assert "<response_B>candidate answer</response_B>" in request["messages"][1]["content"]
-    assert judge.diagnostics()["cache"] == {"entries": 1, "hits": 1, "misses": 1, "writes": 1}
+    assert judge.diagnostics()["cache"] == {
+        "entries": 1,
+        "initial_entries": 0,
+        "hits": 1,
+        "misses": 1,
+        "writes": 1,
+    }
 
 
 def test_closed_dataset_uses_official_choice_without_open_judge() -> None:

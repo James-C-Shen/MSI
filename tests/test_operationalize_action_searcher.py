@@ -53,6 +53,14 @@ class AbstractOrRetainUtility:
         return UtilityEstimate(utility=1.0 if passed else 0.0, details={})
 
 
+class LaterFeasibleStateHasLowerExposure:
+    def estimate(self, cloud_observation, policy) -> ExposureEstimate:
+        del cloud_observation
+        action = policy.allocated_units[0].action
+        exposure = 0.8 if action == InformationAction.ABSTRACT else 0.2
+        return ExposureEstimate(total_exposure=exposure, details={})
+
+
 def test_operationalize_search_relaxes_redact_to_abstract_to_retain() -> None:
     task = {"task_type": "open_ended_chat", "instruction": "answer"}
     units = [
@@ -274,3 +282,34 @@ def test_operationalize_search_retains_multiple_fast_tie_candidates() -> None:
         "abstract",
         "retain",
     ]
+
+
+def test_fast_tie_rank_is_exposure_order_not_discovery_order() -> None:
+    task = {"task_type": "open_ended_chat", "instruction": "answer"}
+    unit = {
+        "id": "I1",
+        "raw_content": "Alice",
+        "semantic_category": "person_name",
+        "privacy_risk": 0.95,
+        "task_dependency": 0.05,
+        "metadata": {"baseline_entity": True},
+    }
+    candidates = ActionCandidateGenerator().generate([unit], task)
+    policy = OperationalizePriorityQueueSearcher(
+        max_evaluations=None,
+        candidate_top_k=2,
+    ).search(
+        task=task,
+        units=[unit],
+        candidates=candidates,
+        exposure_estimator=LaterFeasibleStateHasLowerExposure(),
+        utility_estimator=AbstractOrRetainUtility(),
+        utility_threshold=0.8,
+    )
+
+    snapshots = policy.metadata["fast_tie_candidates"]
+    assert [item["state"]["I1"] for item in snapshots] == ["retain", "abstract"]
+    assert [item["fast_tie_rank"] for item in snapshots] == [1, 2]
+    assert [item["feasible_discovery_rank"] for item in snapshots] == [2, 1]
+    assert policy.metadata["candidate_rank_semantics"]["fast_tie_rank"].startswith("ascending_")
+    assert policy.metadata["final_action_map"] == {"I1": "retain"}

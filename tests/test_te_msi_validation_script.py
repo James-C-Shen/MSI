@@ -41,6 +41,11 @@ class ValidationScriptTests(unittest.TestCase):
                 "mean_fast_tie": 0.4,
                 "mean_states_evaluated": 2.0,
                 "cloud_api_calls": 2,
+                "audit_rerank": {
+                    "mean_audit_tie": 0.45,
+                    "audit_selection_rate": 1.0,
+                    "audit_rerank_change_rate": 0.5,
+                },
             }
             output_root = root / "budget_sweep"
             budget_dir = output_root / "budget_8"
@@ -48,6 +53,8 @@ class ValidationScriptTests(unittest.TestCase):
             (budget_dir / "search_summary.json").write_text(json.dumps(run), encoding="utf-8")
             runs = load_budget_runs(output_root, [8])
             self.assertEqual(runs[0]["mean_fast_tie"], 0.4)
+            self.assertEqual(runs[0]["mean_audit_tie"], 0.45)
+            self.assertEqual(runs[0]["audit_rerank_change_rate"], 0.5)
             csv_path = root / "budget_summary.csv"
             write_budget_csv(runs, csv_path)
             self.assertIn("utility_pass_rate", csv_path.read_text(encoding="utf-8"))

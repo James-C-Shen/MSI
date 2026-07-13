@@ -189,14 +189,13 @@ def load_budget_runs(output_root: Path, budgets: list[int]) -> list[dict[str, An
     aggregate = output_root / "budget_sweep_summary.json"
     if aggregate.exists():
         data = json.loads(aggregate.read_text(encoding="utf-8"))
-        return list(data.get("runs") or [])
+        return [_normalize_budget_run(run) for run in (data.get("runs") or [])]
     runs: list[dict[str, Any]] = []
     for budget, path in zip(budgets, _budget_summary_paths(output_root, budgets)):
         if not path.exists():
             continue
         data = json.loads(path.read_text(encoding="utf-8"))
-        runs.append(
-            {
+        runs.append(_normalize_budget_run({
                 "budget": budget,
                 "output_dir": str(path.parent),
                 "successful_samples": data.get("successful_samples"),
@@ -206,12 +205,24 @@ def load_budget_runs(output_root: Path, budgets: list[int]) -> list[dict[str, An
                 "mean_states_evaluated": data.get("mean_states_evaluated"),
                 "mean_audit_tie": (data.get("audit_rerank") or {}).get("mean_audit_tie"),
                 "audit_selection_rate": (data.get("audit_rerank") or {}).get("audit_selection_rate"),
+                "audit_rerank_change_rate": (data.get("audit_rerank") or {}).get("audit_rerank_change_rate"),
                 "cloud_api_calls": data.get("cloud_api_calls"),
                 "open_utility_api_calls": (data.get("open_utility_judge") or {}).get("api_calls"),
+                "elapsed_seconds": data.get("elapsed_seconds"),
+                "mean_seconds_per_successful_sample": data.get("mean_seconds_per_successful_sample"),
+                "optimality": data.get("optimality"),
                 "dependency_enrichment": data.get("dependency_enrichment"),
-            }
-        )
+            }))
     return runs
+
+
+def _normalize_budget_run(run: dict[str, Any]) -> dict[str, Any]:
+    normalized = dict(run)
+    audit = normalized.get("audit_rerank") or {}
+    normalized.setdefault("mean_audit_tie", audit.get("mean_audit_tie"))
+    normalized.setdefault("audit_selection_rate", audit.get("audit_selection_rate"))
+    normalized.setdefault("audit_rerank_change_rate", audit.get("audit_rerank_change_rate"))
+    return normalized
 
 
 def write_budget_csv(runs: list[dict[str, Any]], output_path: Path) -> None:
@@ -224,8 +235,11 @@ def write_budget_csv(runs: list[dict[str, Any]], output_path: Path) -> None:
         "mean_states_evaluated",
         "mean_audit_tie",
         "audit_selection_rate",
+        "audit_rerank_change_rate",
         "cloud_api_calls",
         "open_utility_api_calls",
+        "elapsed_seconds",
+        "mean_seconds_per_successful_sample",
     ]
     with output_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
@@ -282,6 +296,7 @@ def write_html_report(
         "mean_states_evaluated",
         "mean_audit_tie",
         "audit_selection_rate",
+        "audit_rerank_change_rate",
         "cloud_api_calls",
     ]
     table_rows = "\n".join(
@@ -333,6 +348,8 @@ def _build_search_command(args: argparse.Namespace, search_root: Path) -> list[s
         args.dependency_checkpoint_dir,
         "--dependency-device",
         args.dependency_device,
+        "--budget-cache-mode",
+        args.budget_cache_mode,
     ]
     optional = {
         "--embedding-model-path": args.embedding_model_path,
@@ -393,6 +410,12 @@ def main() -> None:
     parser.add_argument("--enable-gliner", action="store_true")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--run-local-refine", action="store_true")
+    parser.add_argument(
+        "--budget-cache-mode",
+        choices=["shared", "isolated"],
+        default="shared",
+        help="Use isolated caches when comparing latency/API cost across budgets.",
+    )
     parser.add_argument("--audit-top-k", type=int, default=0)
     parser.add_argument("--audit-candidate-pools", default=None)
     parser.add_argument("--audit-attacker-model-path", default=None)
@@ -408,6 +431,11 @@ def main() -> None:
     parser.add_argument("--audit-minimum-attack-coverage", type=float, default=None)
     parser.add_argument("--audit-include-candidate-scores", action="store_true")
     parser.add_argument("--skip-parser-preflight", action="store_true")
+    parser.add_argument(
+        "--baseline-summary",
+        default=None,
+        help="Optional benchmark_summary.json containing all-retain and Operationalize baseline metrics.",
+    )
     parser.add_argument("--skip-search", action="store_true")
     parser.add_argument("--force-search", action="store_true")
     parser.add_argument("--visualize", action="store_true")
@@ -457,6 +485,16 @@ def main() -> None:
         raise RuntimeError(f"No budget summaries found under {search_root}")
     budget_csv = output_dir / "budget_summary.csv"
     write_budget_csv(runs, budget_csv)
+    dataset_report_dir = output_dir / "dataset_report"
+    dataset_command = [
+        sys.executable,
+        str(ROOT / "scripts" / "summarize_operationalize_dm_results.py"),
+        "--search-root", str(search_root),
+        "--output-dir", str(dataset_report_dir),
+    ]
+    if args.baseline_summary:
+        dataset_command.extend(["--baseline-summary", args.baseline_summary])
+    subprocess.run(dataset_command, cwd=ROOT, check=True)
     warnings: list[str] = []
     plot_path = output_dir / "budget_summary.png"
     if args.visualize:
@@ -475,6 +513,8 @@ def main() -> None:
             "parser_summary": str(output_dir / "parser_summary.json") if (output_dir / "parser_summary.json").exists() else None,
             "budget_summary": str(budget_csv),
             "budget_search": str(search_root),
+            "dataset_budget_summary": str(dataset_report_dir / "dataset_budget_summary.json"),
+            "baseline_policy_summary": str(dataset_report_dir / "baseline_policy_summary.json"),
             "plot": str(plot_path) if plot_path.exists() else None,
             "html": str(html_path),
         },

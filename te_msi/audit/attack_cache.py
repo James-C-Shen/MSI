@@ -16,6 +16,7 @@ class AttackCache:
         self.misses = 0
         self.writes = 0
         self._load()
+        self.initial_entries = len(self.values)
 
     def _load(self) -> None:
         if not self.path.exists():
@@ -51,6 +52,7 @@ class AttackCache:
             "path": str(self.path),
             "readonly": self.readonly,
             "entries": len(self.values),
+            "initial_entries": self.initial_entries,
             "hits": self.hits,
             "misses": self.misses,
             "writes": self.writes,
