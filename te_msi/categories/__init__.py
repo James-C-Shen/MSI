@@ -11,6 +11,7 @@ from te_msi.categories.canonical import (
     normalize_information_units,
     normalize_semantic_category,
     summarize_category_normalization,
+    validate_category_aliases,
 )
 from te_msi.categories.schemas import CategoryNormalizationConfig
 
@@ -26,4 +27,5 @@ __all__ = [
     "normalize_information_units",
     "normalize_semantic_category",
     "summarize_category_normalization",
+    "validate_category_aliases",
 ]

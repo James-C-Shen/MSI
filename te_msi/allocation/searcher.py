@@ -8,7 +8,7 @@ import math
 from collections.abc import Callable
 from typing import Any
 
-from te_msi.categories import normalize_semantic_category
+from te_msi.categories import normalize_semantic_category, summarize_category_normalization
 from te_msi.allocation.actions import InformationAction
 from te_msi.allocation.cloud_observation import CloudObservationBuilder
 from te_msi.allocation.exposure_estimator import BaseExposureEstimator
@@ -156,6 +156,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         candidate_top_k: int = 1,
         neighbor_mode: str = "ordered_forward",
         max_generated_states: int | None = None,
+        evaluate_all_retain_anchor: bool = False,
     ) -> None:
         if max_evaluations is not None and max_evaluations < 1:
             raise ValueError("max_evaluations must be positive")
@@ -173,6 +174,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         self.max_generated_states = (
             int(max_generated_states) if max_generated_states is not None else None
         )
+        self.evaluate_all_retain_anchor = bool(evaluate_all_retain_anchor)
 
     def search(
         self,
@@ -195,7 +197,9 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         queue: list[tuple[float, int, int, tuple[str, ...]]] = []
         counter = itertools.count()
         prepared: dict[tuple[str, ...], tuple[AllocationPolicy, Any]] = {}
+        utility_cache: dict[tuple[str, ...], Any] = {}
         state_origins: dict[tuple[str, ...], dict[str, Any]] = {}
+        utility_diagnostics_start = self._utility_diagnostics(utility_estimator)
 
         def prepare_state(state: tuple[str, ...]) -> tuple[AllocationPolicy, Any]:
             cached = prepared.get(state)
@@ -206,6 +210,14 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             policy.exposure = exposure_estimator.estimate(observation, policy)
             prepared[state] = (policy, observation)
             return policy, observation
+
+        def evaluate_utility(state: tuple[str, ...], policy: AllocationPolicy, observation: Any) -> Any:
+            cached = utility_cache.get(state)
+            if cached is None:
+                cached = utility_estimator.estimate(observation, policy)
+                utility_cache[state] = cached
+            policy.utility = cached
+            return cached
 
         initial_policy, _ = prepare_state(initial)
         heapq.heappush(queue, (float(initial_policy.exposure.total_exposure), 0, next(counter), initial))
@@ -223,7 +235,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 continue
             visited.add(state)
             policy, observation = prepare_state(state)
-            policy.utility = utility_estimator.estimate(observation, policy)
+            evaluate_utility(state, policy, observation)
             utility = float(policy.utility.utility)
             exposure = float(policy.exposure.total_exposure)
             trace_item: dict[str, Any] = {
@@ -302,6 +314,91 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 heapq.heappush(queue, (priority, steps + 1, next(counter), next_state_tuple))
 
         selected = satisfied_policy or (best[2] if best is not None else self._build_policy(task, units, candidates, initial))
+        search_prepared_count = len(prepared)
+        utility_diagnostics_before_anchor = self._utility_diagnostics(utility_estimator)
+        anchor_metadata: dict[str, Any] = {}
+        if self.evaluate_all_retain_anchor:
+            all_retain_state = tuple("retain" for _ in units)
+            anchor_was_prepared = all_retain_state in prepared
+            anchor_was_utility_cached = all_retain_state in utility_cache
+            anchor_metadata = {
+                "evaluate_all_retain_anchor": True,
+                "all_retain_anchor_status": "pending",
+                "utility_threshold": float(utility_threshold),
+                "all_retain_anchor_cache_hit": anchor_was_utility_cached,
+            }
+            try:
+                all_retain_policy, all_retain_observation = prepare_state(all_retain_state)
+                all_retain_utility_estimate = evaluate_utility(
+                    all_retain_state,
+                    all_retain_policy,
+                    all_retain_observation,
+                )
+                all_retain_exposure = float(all_retain_policy.exposure.total_exposure)
+                all_retain_utility = float(all_retain_utility_estimate.utility)
+                feasible_under_all_retain = all_retain_utility >= float(utility_threshold)
+                anchor_metadata.update(
+                    {
+                        "all_retain_anchor_status": "ok",
+                        "all_retain_exposure": all_retain_exposure,
+                        "all_retain_utility": all_retain_utility,
+                        "all_retain_utility_passed": feasible_under_all_retain,
+                        "constraint_feasible_under_all_retain": feasible_under_all_retain,
+                        "utility_feasibility": (
+                            "feasible_under_all_retain"
+                            if feasible_under_all_retain
+                            else "infeasible_under_all_retain"
+                        ),
+                        "all_retain_anchor_exposure_cache_hit": anchor_was_prepared,
+                    }
+                )
+            except Exception as exc:
+                anchor_metadata.update(
+                    {
+                        "all_retain_anchor_status": "error",
+                        "constraint_feasible_under_all_retain": None,
+                        "utility_feasibility": "unknown_anchor_error",
+                        "all_retain_anchor_error": f"{type(exc).__name__}: {exc}",
+                        "all_retain_anchor_exposure_cache_hit": anchor_was_prepared,
+                    }
+                )
+            utility_diagnostics_after_anchor = self._utility_diagnostics(utility_estimator)
+            search_api_calls = self._counter_delta(
+                utility_diagnostics_start.get("cloud_calls"),
+                utility_diagnostics_before_anchor.get("cloud_calls"),
+            )
+            anchor_api_calls = self._counter_delta(
+                utility_diagnostics_before_anchor.get("cloud_calls"),
+                utility_diagnostics_after_anchor.get("cloud_calls"),
+            )
+            total_api_calls = self._counter_delta(
+                utility_diagnostics_start.get("cloud_calls"),
+                utility_diagnostics_after_anchor.get("cloud_calls"),
+            )
+            estimator_cache_hits = self._counter_delta(
+                utility_diagnostics_before_anchor.get("cache_hits"),
+                utility_diagnostics_after_anchor.get("cache_hits"),
+            )
+            response_cache_hits = self._counter_delta(
+                utility_diagnostics_before_anchor.get("response_cache_hits"),
+                utility_diagnostics_after_anchor.get("response_cache_hits"),
+            )
+            anchor_metadata.update(
+                {
+                    "search_api_calls": search_api_calls,
+                    "anchor_api_calls": anchor_api_calls,
+                    "total_api_calls": total_api_calls,
+                    "all_retain_anchor_api_called": bool(anchor_api_calls),
+                    "all_retain_anchor_cache_hit": bool(
+                        anchor_was_utility_cached
+                        or estimator_cache_hits
+                        or response_cache_hits
+                    ),
+                    "search_utility_evaluations": len(evaluations),
+                    "anchor_utility_evaluations": int(not anchor_was_utility_cached),
+                    "anchor_exposure_evaluations": int(not anchor_was_prepared),
+                }
+            )
         candidate_snapshots: list[dict[str, Any]] = []
         for rank, (candidate_policy, candidate_observation, candidate_state) in enumerate(
             feasible_candidates, start=1
@@ -338,9 +435,9 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 "fast_tie_candidate_count": len(candidate_snapshots),
                 "fast_tie_candidates": candidate_snapshots,
                 "evaluations": len(evaluations),
-                "exposure_evaluations": len(prepared),
+                "exposure_evaluations": search_prepared_count,
                 "visited_states": len(visited),
-                "generated_states": len(prepared),
+                "generated_states": search_prepared_count,
                 "queue_priority": "actual_exposure_estimator",
                 "neighbor_mode": self.neighbor_mode,
                 "action_expansion_order": list(ACTION_EXPANSION_ORDER),
@@ -349,6 +446,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 },
                 "assumes_monotonic_exposure": False,
                 "optimality_guarantee": False,
+                "category_normalization_summary": summarize_category_normalization(units),
                 "initial_action_map": self._state_map(units, initial),
                 "final_action_map": self._state_map(
                     units,
@@ -360,6 +458,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                     "abstract": "abstract",
                     "retain": "retain",
                 },
+                **anchor_metadata,
             }
         )
         return selected
@@ -520,6 +619,27 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         if old_action in TRANSFORMED_ACTIONS and new_action in TRANSFORMED_ACTIONS:
             return "between_transforms"
         return "unknown"
+
+    @staticmethod
+    def _utility_diagnostics(utility_estimator: Any) -> dict[str, Any]:
+        diagnostics = getattr(utility_estimator, "diagnostics", None)
+        if callable(diagnostics):
+            try:
+                value = diagnostics()
+                if isinstance(value, dict):
+                    return dict(value)
+            except Exception:
+                pass
+        return {
+            "cloud_calls": getattr(utility_estimator, "cloud_calls", None),
+            "cache_hits": getattr(utility_estimator, "cache_hits", None),
+        }
+
+    @staticmethod
+    def _counter_delta(before: Any, after: Any) -> int | None:
+        if isinstance(before, (int, float)) and isinstance(after, (int, float)):
+            return max(0, int(after - before))
+        return None
 
     def _build_policy(
         self,

@@ -35,7 +35,6 @@ CATEGORY_DECOYS = {
     "location": ("London", "Paris", "Berlin"),
     "city": ("London", "Paris", "Berlin"),
     "duration": ("1 day", "3 days", "7 days"),
-    "time": ("morning", "afternoon", "evening"),
     "date": ("2026-01-01", "2026-06-15", "2026-12-01"),
     "medication": ("aspirin", "metformin", "lisinopril"),
     "allergy": ("penicillin allergy", "peanut allergy", "latex allergy"),
@@ -145,8 +144,6 @@ class CandidatePoolBuilder:
         max_candidates: int = 32,
     ) -> list[str]:
         category_key = _category(category)
-        if category_key == "person":
-            category_key = "person_name"
         if category_key == "suspected_diagnosis":
             category_key = "diagnosis"
         normalized_target = normalize_text(target)

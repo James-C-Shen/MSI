@@ -1,11 +1,25 @@
 from __future__ import annotations
 
-from te_msi.allocation.policy_library import AbstractClinicalPolicy, PrivacyFirstPolicy
-from te_msi.allocation.transforms import transform_information_unit
+from te_msi.allocation.policy_library import (
+    AbstractClinicalPolicy,
+    BootstrapPolicyWrapper,
+    PrivacyFirstPolicy,
+    UtilityFirstPolicy,
+)
+from te_msi.allocation import policy_library
+from te_msi.allocation import transforms
+from te_msi.allocation.transforms import summarize_transform_results, transform_information_unit
+from te_msi.audit.candidate_pools import CATEGORY_DECOYS
+from te_msi.categories import CANONICAL_CATEGORIES
 from te_msi.exposure.config import FastTIEConfig
 from te_msi.exposure.fast_tie import FastTIEEstimator
 from te_msi.exposure.indirect_inference import estimate_indirect_inference
-from te_msi.exposure.joint_exposure import estimate_joint_exposure
+from te_msi.exposure.indirect_inference import MEDICAL_INFERENCE_GRAPH, TRAVEL_INFERENCE_GRAPH
+from te_msi.exposure.joint_exposure import (
+    MEDICAL_JOINT_TEMPLATES,
+    TRAVEL_JOINT_TEMPLATES,
+    estimate_joint_exposure,
+)
 from te_msi.exposure.schemas import UnitExposureFeatures
 from te_msi.parser.iu_pipeline import InformationUnitPipeline
 from te_msi.pipeline.action_comparison import ActionComparisonRunner
@@ -23,14 +37,41 @@ def _unit(category: str, raw: str = "HIV", dependency: float = 0.8) -> dict:
     }
 
 
+def test_downstream_category_tables_only_contain_canonical_values() -> None:
+    policy_categories = policy_library.IDENTITY_CATEGORIES | policy_library.BASELINE_CONTEXT_CATEGORIES
+    transform_categories = set(transforms.IDENTITY_ABSTRACT) | set(transforms.IDENTITY_OBFUSCATE) | set(transforms.TRAVEL_ABSTRACT)
+    graph_categories = {
+        category
+        for edge in [*MEDICAL_INFERENCE_GRAPH, *TRAVEL_INFERENCE_GRAPH]
+        for category in edge
+    }
+    template_categories = {
+        category
+        for template in [*MEDICAL_JOINT_TEMPLATES, *TRAVEL_JOINT_TEMPLATES]
+        for slot in template["slots"]
+        for category in slot
+    }
+
+    assert policy_categories <= CANONICAL_CATEGORIES
+    assert transform_categories <= CANONICAL_CATEGORIES
+    assert graph_categories <= CANONICAL_CATEGORIES
+    assert template_categories <= CANONICAL_CATEGORIES
+    assert set(CATEGORY_DECOYS) <= CANONICAL_CATEGORIES
+
+
 def test_policy_aliases_choose_identical_actions() -> None:
     task = {"domain": "medical", "task_type": "medical_diagnosis"}
-    for policy in (PrivacyFirstPolicy(), AbstractClinicalPolicy()):
+    for policy in (
+        BootstrapPolicyWrapper(),
+        PrivacyFirstPolicy(),
+        UtilityFirstPolicy(),
+        AbstractClinicalPolicy(),
+    ):
         actions = {
             policy.select_action(_unit(category), task)
             for category in ("diagnosis", "Disease", "medical-condition")
         }
-        assert actions == {"abstract"}
+        assert len(actions) == 1
 
 
 def test_transform_aliases_use_diagnosis_branches() -> None:
@@ -40,6 +81,37 @@ def test_transform_aliases_use_diagnosis_branches() -> None:
     assert {result.content for result in abstract} == {"a diagnosis"}
     assert {result.metadata["strategy"] for result in abstract} == {"diagnosis_semantic_abstraction"}
     assert {result.metadata["strategy"] for result in obfuscated} == {"diagnosis_system_mapping"}
+
+
+def test_lab_and_task_aliases_use_same_specialized_transform_strategies() -> None:
+    lab_results = [
+        transform_information_unit(_unit(category, "WBC=15.2"), "obfuscate")
+        for category in ("lab_result", "Lab Result", "laboratory-result", "lab")
+    ]
+    task_results = [
+        transform_information_unit(_unit(category, "Generate treatment advice"), "abstract")
+        for category in ("task_goal", "Task", "task-objective")
+    ]
+
+    assert {result.metadata["strategy"] for result in lab_results} == {"lab_value_bucketing"}
+    assert {result.metadata["strategy"] for result in task_results} == {"preserve_task_goal"}
+    assert {result.content for result in task_results} == {"Generate treatment advice"}
+
+
+def test_aliases_do_not_increase_generic_transform_fallbacks() -> None:
+    canonical = [
+        transform_information_unit(_unit("diagnosis"), "abstract"),
+        transform_information_unit(_unit("lab_result", "WBC=15.2"), "obfuscate"),
+        transform_information_unit(_unit("task_goal", "Generate advice"), "abstract"),
+    ]
+    aliases = [
+        transform_information_unit(_unit("Disease"), "abstract"),
+        transform_information_unit(_unit("Lab Result", "WBC=15.2"), "obfuscate"),
+        transform_information_unit(_unit("Task", "Generate advice"), "abstract"),
+    ]
+
+    assert summarize_transform_results(canonical)["generic_fallback_rate"] == 0.0
+    assert summarize_transform_results(aliases)["generic_fallback_rate"] == 0.0
 
 
 def test_indirect_inference_normalizes_source_and_target_aliases() -> None:
@@ -93,6 +165,34 @@ def test_joint_exposure_normalizes_aliases() -> None:
     assert score > 0.0
     assert direct.activated
     assert direct.matched_categories == ["person_name", "diagnosis"]
+
+
+def test_joint_identity_condition_requires_an_identity_category() -> None:
+    score, records = estimate_joint_exposure([_feature("I1", "Disease")], domain="medical")
+    direct = next(record for record in records if record.template_name == "direct_identity_condition")
+
+    assert score == 0.0
+    assert not direct.activated
+
+
+def test_hospital_to_name_aliases_match_existing_indirect_edge() -> None:
+    score, metadata = estimate_indirect_inference(
+        target_unit={"id": "I2", "semantic_category": "Name", "raw_content": "Alice"},
+        all_unit_base_features=[
+            {
+                "unit_id": "I1",
+                "semantic_category": "Medical Institution",
+                "visible_to_cloud": True,
+                "direct_visibility": 1.0,
+                "recoverability": 1.0,
+                "semantic_preservation": 1.0,
+            }
+        ],
+        domain="medical",
+    )
+
+    assert score > 0.0
+    assert metadata["contributors"][0]["edge_weight"] == 0.05
 
 
 class _StaticExtractor:

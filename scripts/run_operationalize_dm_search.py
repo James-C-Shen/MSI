@@ -182,6 +182,11 @@ def main() -> None:
         default=None,
         help="Optional hard limit on unique states prepared by the search",
     )
+    parser.add_argument(
+        "--evaluate-all-retain-anchor",
+        action="store_true",
+        help="Evaluate all-retain utility after search as a feasibility diagnostic",
+    )
     parser.add_argument("--optimality-check-max-units", type=int, default=0, help="Enumerate action states for rows with at most this many IUs; 0 disables")
     parser.add_argument("--optimality-max-states", type=int, default=256)
     parser.add_argument("--utility-threshold", type=float, default=env_float("MSI_UTILITY_THRESHOLD", 0.8))
@@ -419,6 +424,7 @@ def main() -> None:
                             candidate_top_k=max(1, args.audit_top_k),
                             neighbor_mode=args.neighbor_mode,
                             max_generated_states=args.max_generated_states,
+                            evaluate_all_retain_anchor=args.evaluate_all_retain_anchor,
                         )
                         policy = searcher.search(
                             task=task,

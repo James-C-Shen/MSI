@@ -15,7 +15,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from te_msi.categories import normalize_information_unit_category  # noqa: E402
+from te_msi.categories import (  # noqa: E402
+    CANONICAL_CATEGORIES,
+    CATEGORY_ALIASES,
+    NORMALIZER_VERSION,
+    normalize_information_unit_category,
+)
 
 
 def _looks_like_unit(value: Any) -> bool:
@@ -73,6 +78,7 @@ def audit_payloads(roots: list[Any], show_examples: int = 20) -> tuple[dict[str,
     normalized_roots = copy.deepcopy(roots)
     original_counts: dict[str, int] = {}
     canonical_counts: dict[str, int] = {}
+    normalized_token_counts: dict[str, int] = {}
     alias_count = 0
     unknown_examples: list[dict[str, Any]] = []
     total = 0
@@ -101,6 +107,8 @@ def audit_payloads(roots: list[Any], show_examples: int = 20) -> tuple[dict[str,
             original_key = str(record["original"])
             original_counts[original_key] = original_counts.get(original_key, 0) + 1
             canonical_counts[canonical] = canonical_counts.get(canonical, 0) + 1
+            token = str(record["normalized_token"])
+            normalized_token_counts[token] = normalized_token_counts.get(token, 0) + 1
             total += 1
             alias_count += int(record["alias_applied"])
             if record["unknown"]:
@@ -114,17 +122,42 @@ def audit_payloads(roots: list[Any], show_examples: int = 20) -> tuple[dict[str,
                             "raw_content_excerpt": str(unit.get("raw_content", unit.get("text", unit.get("content", ""))))[:120],
                         }
                     )
+    if total == 0:
+        raise ValueError(
+            "No recognizable Information Units found; expected category fields "
+            "inside units/information_units/allocation/search structures"
+        )
     report = {
+        "normalizer_version": NORMALIZER_VERSION,
         "total_units": total,
         "canonical_count": total - unknown,
         "alias_applied_count": alias_count,
         "unknown_count": unknown,
         "unknown_rate": unknown / total if total else 0.0,
         "original_category_counts": dict(sorted(original_counts.items())),
+        "normalized_token_counts": dict(sorted(normalized_token_counts.items())),
         "canonical_category_counts": dict(sorted(canonical_counts.items())),
         "unknown_examples": unknown_examples,
     }
     return report, normalized_roots
+
+
+def render_report(report: dict[str, Any]) -> str:
+    total = int(report.get("total_units", 0))
+    aliases = int(report.get("alias_applied_count", 0))
+    unknown = int(report.get("unknown_count", 0))
+    return "\n".join(
+        [
+            "Category normalization report",
+            "",
+            f"- Normalizer: {report.get('normalizer_version', NORMALIZER_VERSION)}",
+            f"- Status: {report.get('status', 'unrated')}",
+            f"- Canonical coverage: {(int(report.get('canonical_count', 0)) / total if total else 0.0):.2%}",
+            f"- Alias applied: {aliases}/{total} ({aliases / total if total else 0.0:.2%})",
+            f"- Unknown: {unknown}/{total} ({float(report.get('unknown_rate', 0.0)):.2%})",
+            f"- Canonical category counts: {json.dumps(report.get('canonical_category_counts', {}), sort_keys=True)}",
+        ]
+    ) + "\n"
 
 
 def main() -> int:
@@ -135,6 +168,7 @@ def main() -> int:
     parser.add_argument("--max-unknown-rate", type=float, default=0.01)
     parser.add_argument("--show-examples", type=int, default=20)
     parser.add_argument("--write-normalized", type=Path)
+    parser.add_argument("--text-out", type=Path)
     args = parser.parse_args()
     if not 0.0 <= args.max_unknown_rate <= 1.0:
         parser.error("--max-unknown-rate must be between 0 and 1")
@@ -143,7 +177,11 @@ def main() -> int:
 
     roots, is_jsonl = _read_input(args.input)
     report, normalized_roots = audit_payloads(roots, show_examples=args.show_examples)
-    if args.strict and report["unknown_count"]:
+    invalid_alias_targets = sorted(set(CATEGORY_ALIASES.values()) - CANONICAL_CATEGORIES)
+    report["invalid_alias_targets"] = invalid_alias_targets
+    if invalid_alias_targets:
+        report["status"] = "fail"
+    elif args.strict and report["unknown_count"]:
         report["status"] = "fail"
     elif report["unknown_rate"] > args.max_unknown_rate:
         report["status"] = "warn"
@@ -151,6 +189,9 @@ def main() -> int:
         report["status"] = "pass"
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if args.text_out is not None:
+        args.text_out.parent.mkdir(parents=True, exist_ok=True)
+        args.text_out.write_text(render_report(report), encoding="utf-8")
     if args.write_normalized is not None:
         _write_output(args.write_normalized, normalized_roots, is_jsonl)
     print(json.dumps(report, ensure_ascii=False, indent=2))

@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 import warnings
 
-from te_msi.categories import CATEGORY_ALIASES, normalize_semantic_category
+from te_msi.categories import normalize_category_token, normalize_semantic_category
 from te_msi.parser.rule_parser import RuleInformationParser
 from te_msi.schemas import InformationUnit, Task
 
@@ -39,9 +39,12 @@ DEFAULT_IU_LABELS = [
     "document content",
 ]
 
-# Compatibility name for callers that inspected the old provider map. It now
-# references the shared table instead of owning a second alias mapping.
-GLINER_CATEGORY_MAP = CATEGORY_ALIASES
+# Provider-specific mapping only. Values still cross the public category
+# normalizer below; this table is not a second canonical vocabulary.
+GLINER_CATEGORY_MAP = {
+    normalize_category_token(label): normalize_semantic_category(label)
+    for label in DEFAULT_IU_LABELS
+}
 
 
 class GLiNERModel(Protocol):
@@ -136,7 +139,8 @@ class GLiNERCandidateExtractor:
                 continue
             if self._is_low_quality_entity(text, label):
                 continue
-            label = normalize_semantic_category(label, text=text)
+            provider_label = GLINER_CATEGORY_MAP.get(normalize_category_token(label), label)
+            label = normalize_semantic_category(provider_label, text=text)
             start = int(entity.get("start", -1))
             end = int(entity.get("end", start + len(text) if start >= 0 else -1))
             normalized.append((start, end, label, text))

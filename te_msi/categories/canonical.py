@@ -11,7 +11,7 @@ import copy
 from collections import Counter
 from enum import Enum
 import re
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 import warnings
 
 
@@ -77,6 +77,7 @@ CANONICAL_CATEGORIES = frozenset(
         "transport_need",
         "accessibility_need",
         "travel_preference",
+        "health_constraint",
         "attraction_preference",
         "cuisine",
         "cuisine_preference",
@@ -150,6 +151,7 @@ CATEGORY_ALIASES: dict[str, str] = {
     "passport": "id_doc",
     "passport_number": "id_doc",
     "identity_document": "id_doc",
+    "id_document": "id_doc",
     "id_number": "id_doc",
     "national_id": "id_doc",
     "identifier": "id_doc",
@@ -258,9 +260,13 @@ CATEGORY_ALIASES: dict[str, str] = {
 
 _CAMEL_BOUNDARY_1 = re.compile(r"([a-z0-9])([A-Z])")
 _CAMEL_BOUNDARY_2 = re.compile(r"([A-Z]+)([A-Z][a-z])")
-_TOKEN_SEPARATORS = re.compile(r"[\s\-/]+")
+_TOKEN_SEPARATORS = re.compile(r"[\s\-/.]+")
 _MULTIPLE_UNDERSCORES = re.compile(r"_+")
-_HOSPITAL_TERMS = re.compile(r"\b(?:hospital|clinic|medical\s+cent(?:er|re)|healthcare\s+cent(?:er|re))\b", re.I)
+_HOSPITAL_TERMS = re.compile(
+    r"\b(?:hospital|clinic|medical\s+cent(?:er|re)|healthcare\s+cent(?:er|re)|"
+    r"medical\s+institution|healthcare\s+institution)\b",
+    re.I,
+)
 _TRAVEL_DATE_TERMS = re.compile(r"\b(?:travel|trip|departure|arrival|itinerary|flight|hotel|check[ -]?in)\b", re.I)
 
 
@@ -342,6 +348,29 @@ def get_supported_categories() -> tuple[str, ...]:
     """Return the stable sorted canonical vocabulary."""
 
     return tuple(sorted(CANONICAL_CATEGORIES))
+
+
+def validate_category_aliases(aliases: Mapping[Any, str]) -> None:
+    """Validate targets and detect conflicts after token normalization."""
+
+    normalized_targets: dict[str, str] = {}
+    for raw_key, target in aliases.items():
+        token = normalize_category_token(raw_key)
+        if target not in CANONICAL_CATEGORIES:
+            raise ValueError(
+                f"Alias {raw_key!r} has non-canonical target {target!r}"
+            )
+        previous = normalized_targets.get(token)
+        if previous is not None and previous != target:
+            raise ValueError(
+                f"Conflicting category aliases normalize to {token!r}: "
+                f"{previous!r} != {target!r}"
+            )
+        if token in CANONICAL_CATEGORIES and token != target:
+            raise ValueError(
+                f"Alias {raw_key!r} conflicts with canonical category {token!r}"
+            )
+        normalized_targets[token] = target
 
 
 def _unit_get(unit: Any, *names: str, default: Any = None) -> Any:
@@ -475,14 +504,25 @@ def normalize_information_units(
     ]
 
 
-def summarize_category_normalization(units: Iterable[Any]) -> dict[str, Any]:
+def summarize_category_normalization(
+    units: Iterable[Any],
+    *,
+    max_unknown_examples: int = 20,
+    excerpt_length: int = 120,
+) -> dict[str, Any]:
     """Build an auditable aggregate summary from normalized Information Units."""
 
+    if max_unknown_examples < 0:
+        raise ValueError("max_unknown_examples must be non-negative")
+    if excerpt_length < 1:
+        raise ValueError("excerpt_length must be positive")
     rows = list(units)
     original_counts: Counter[str] = Counter()
+    normalized_token_counts: Counter[str] = Counter()
     canonical_counts: Counter[str] = Counter()
     alias_count = 0
     unknown_count = 0
+    unknown_examples: list[dict[str, Any]] = []
     for unit in rows:
         metadata = _unit_get(unit, "metadata", default={})
         record = metadata.get("category_normalization", {}) if isinstance(metadata, dict) else {}
@@ -490,25 +530,74 @@ def summarize_category_normalization(units: Iterable[Any]) -> dict[str, Any]:
             "original",
             _unit_category_value(unit) or "unknown",
         )
+        normalized_token = str(
+            record.get("normalized_token", normalize_category_token(original))
+        )
         canonical = normalize_semantic_category(
             _unit_category_value(unit) or "unknown"
         )
         original_counts[str(original)] += 1
+        normalized_token_counts[normalized_token] += 1
         canonical_counts[canonical] += 1
-        alias_count += int(bool(record.get("alias_applied")))
-        unknown_count += int(canonical == "unknown")
+        alias_applied = bool(
+            record.get(
+                "alias_applied",
+                canonical != "unknown" and canonical != normalized_token,
+            )
+        )
+        alias_count += int(alias_applied)
+        is_unknown = canonical == "unknown"
+        unknown_count += int(is_unknown)
+        if is_unknown and len(unknown_examples) < max_unknown_examples:
+            unknown_examples.append(
+                {
+                    "unit_id": _unit_id(unit),
+                    "raw_category": _audit_value(original),
+                    "normalized_token": normalized_token,
+                    "raw_content_excerpt": _unit_text(unit)[:excerpt_length],
+                }
+            )
     total = len(rows)
     return {
+        "normalizer_version": NORMALIZER_VERSION,
         "total_units": total,
+        "canonical_count": total - unknown_count,
         "alias_applied_count": alias_count,
         "unknown_count": unknown_count,
         "unknown_rate": unknown_count / total if total else 0.0,
         "original_category_counts": dict(sorted(original_counts.items())),
+        "normalized_token_counts": dict(sorted(normalized_token_counts.items())),
         "canonical_category_counts": dict(sorted(canonical_counts.items())),
+        "unknown_examples": unknown_examples,
     }
 
 
-if "unknown" not in CANONICAL_CATEGORIES:
-    raise RuntimeError("CANONICAL_CATEGORIES must contain 'unknown'")
-if not set(CATEGORY_ALIASES.values()) <= CANONICAL_CATEGORIES:
-    raise RuntimeError("Every category alias must resolve to a canonical category")
+def _validate_category_tables() -> None:
+    if "unknown" not in CANONICAL_CATEGORIES:
+        raise RuntimeError("CANONICAL_CATEGORIES must contain 'unknown'")
+    invalid_targets = set(CATEGORY_ALIASES.values()) - CANONICAL_CATEGORIES
+    if invalid_targets:
+        raise RuntimeError(
+            f"Category aliases have non-canonical targets: {sorted(invalid_targets)}"
+        )
+    unnormalized_keys = {
+        key for key in CATEGORY_ALIASES if normalize_category_token(key) != key
+    }
+    if unnormalized_keys:
+        raise RuntimeError(
+            f"Category alias keys must be normalized tokens: {sorted(unnormalized_keys)}"
+        )
+    conflicting_canonical_keys = {
+        key: target
+        for key, target in CATEGORY_ALIASES.items()
+        if key in CANONICAL_CATEGORIES and key != target
+    }
+    if conflicting_canonical_keys:
+        raise RuntimeError(
+            "Category aliases conflict with canonical categories: "
+            f"{conflicting_canonical_keys}"
+        )
+    validate_category_aliases(CATEGORY_ALIASES)
+
+
+_validate_category_tables()

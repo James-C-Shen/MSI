@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import re
-from typing import Any
+from typing import Any, Iterable
 
 from te_msi.categories import normalize_semantic_category
 
@@ -15,6 +15,42 @@ class TransformResult:
     content: str | None
     visible_to_cloud: bool
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+GENERIC_FALLBACK_STRATEGIES = frozenset(
+    {
+        "default_obfuscation",
+        "generic_obfuscate",
+        "default_semantic_abstraction",
+        "generic_abstract",
+    }
+)
+
+
+def summarize_transform_results(results: Iterable[TransformResult | dict[str, Any]]) -> dict[str, Any]:
+    """Summarize category-specific transforms without changing transform behavior."""
+
+    strategy_counts: dict[str, int] = {}
+    fallback_counts: dict[str, int] = {}
+    total = 0
+    for result in results:
+        metadata = result.metadata if isinstance(result, TransformResult) else result.get("metadata", {})
+        if isinstance(metadata, dict) and isinstance(metadata.get("transform"), dict):
+            metadata = metadata["transform"]
+        strategy = str(metadata.get("strategy", "unknown")) if isinstance(metadata, dict) else "unknown"
+        total += 1
+        strategy_counts[strategy] = strategy_counts.get(strategy, 0) + 1
+        if strategy in GENERIC_FALLBACK_STRATEGIES:
+            fallback_counts[strategy] = fallback_counts.get(strategy, 0) + 1
+    fallback_total = sum(fallback_counts.values())
+    return {
+        "total_transforms": total,
+        "category_specific_transforms": total - fallback_total,
+        "generic_fallbacks": fallback_total,
+        "generic_fallback_rate": fallback_total / total if total else 0.0,
+        "strategy_counts": dict(sorted(strategy_counts.items())),
+        "fallback_strategy_counts": dict(sorted(fallback_counts.items())),
+    }
 
 
 IDENTITY_ABSTRACT = {

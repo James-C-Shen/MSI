@@ -12,6 +12,7 @@ from te_msi.categories import (
     normalize_information_units,
     normalize_semantic_category,
     summarize_category_normalization,
+    validate_category_aliases,
 )
 from te_msi.schemas import InformationUnit
 
@@ -23,8 +24,11 @@ from te_msi.schemas import InformationUnit
         ("Person Name", "person_name"),
         ("person-name", "person_name"),
         ("person/name", "person_name"),
+        ("person.name", "person_name"),
         ("PersonName", "person_name"),
         ("LabResult", "lab_result"),
+        ("IDDocument", "id_document"),
+        ("medical  condition", "medical_condition"),
         ("lab result", "lab_result"),
     ],
 )
@@ -58,6 +62,9 @@ def test_normalize_category_token_supports_enum_and_empty_values() -> None:
         ("lab", "lab_result"),
         ("vitals", "vital_sign"),
         ("medical_institution", "hospital"),
+        ("medical-condition", "diagnosis"),
+        ("laboratory-result", "lab_result"),
+        ("task-objective", "task_goal"),
         ("task", "task_goal"),
     ],
 )
@@ -162,3 +169,23 @@ def test_low_risk_domain_disambiguation() -> None:
 def test_alias_values_are_canonical_and_no_chinese_aliases_exist() -> None:
     assert set(CATEGORY_ALIASES.values()) <= CANONICAL_CATEGORIES
     assert all(key.isascii() for key in CATEGORY_ALIASES)
+    assert not (set(CATEGORY_ALIASES) & CANONICAL_CATEGORIES)
+
+
+def test_location_disambiguation_recognizes_english_medical_institution() -> None:
+    assert normalize_semantic_category(
+        "location",
+        text="Massachusetts General Medical Institution",
+    ) == "hospital"
+
+
+def test_alias_validation_detects_normalized_key_conflicts_and_bad_targets() -> None:
+    with pytest.raises(ValueError, match="Conflicting category aliases"):
+        validate_category_aliases(
+            {
+                "Medical Condition": "diagnosis",
+                "medical-condition": "symptom",
+            }
+        )
+    with pytest.raises(ValueError, match="non-canonical target"):
+        validate_category_aliases({"new alias": "not_a_category"})

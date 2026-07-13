@@ -53,6 +53,34 @@ class AbstractOrRetainUtility:
         return UtilityEstimate(utility=1.0 if passed else 0.0, details={})
 
 
+class AnchorUtility:
+    def __init__(self, retain_utility: float, *, fail_on_retain: bool = False) -> None:
+        self.retain_utility = retain_utility
+        self.fail_on_retain = fail_on_retain
+        self.calls = 0
+        self.cloud_calls = 0
+        self.calls_by_state: dict[tuple[str, ...], int] = {}
+
+    def estimate(self, cloud_observation, policy) -> UtilityEstimate:
+        del cloud_observation
+        self.calls += 1
+        self.cloud_calls += 1
+        state = tuple(unit.action.value for unit in policy.allocated_units)
+        self.calls_by_state[state] = self.calls_by_state.get(state, 0) + 1
+        if self.fail_on_retain and all(action == "retain" for action in state):
+            raise RuntimeError("simulated anchor failure")
+        if all(action == "retain" for action in state):
+            utility = self.retain_utility
+        elif any(action == "abstract" for action in state):
+            utility = 0.85
+        else:
+            utility = 0.0
+        return UtilityEstimate(utility=utility, details={})
+
+    def diagnostics(self) -> dict[str, int]:
+        return {"cloud_calls": self.cloud_calls, "cache_hits": 0}
+
+
 def test_operationalize_search_relaxes_redact_to_abstract_to_retain() -> None:
     task = {"task_type": "open_ended_chat", "instruction": "answer"}
     units = [
@@ -274,3 +302,82 @@ def test_operationalize_search_retains_multiple_fast_tie_candidates() -> None:
         "abstract",
         "retain",
     ]
+
+
+def _anchor_search(utility, *, enabled: bool, candidate_top_k: int = 1):
+    task = {"task_type": "open_ended_chat", "instruction": "answer"}
+    unit = {
+        "id": "I1",
+        "raw_content": "Alice",
+        "semantic_category": "person_name",
+        "privacy_risk": 0.95,
+        "task_dependency": 0.05,
+        "metadata": {"baseline_entity": True},
+    }
+    candidates = ActionCandidateGenerator().generate([unit], task)
+    return OperationalizePriorityQueueSearcher(
+        max_evaluations=None,
+        candidate_top_k=candidate_top_k,
+        evaluate_all_retain_anchor=enabled,
+    ).search(
+        task=task,
+        units=[unit],
+        candidates=candidates,
+        exposure_estimator=PlaceholderExposureEstimator(),
+        utility_estimator=utility,
+        utility_threshold=0.8,
+    )
+
+
+def test_all_retain_anchor_reports_feasible_without_replacing_search_result() -> None:
+    utility = AnchorUtility(0.9)
+    policy = _anchor_search(utility, enabled=True)
+
+    assert policy.metadata["constraint_feasible_under_all_retain"] is True
+    assert policy.metadata["all_retain_utility"] == 0.9
+    assert policy.metadata["utility_feasibility"] == "feasible_under_all_retain"
+    assert policy.metadata["final_action_map"] == {"I1": "abstract"}
+    assert policy.metadata["anchor_utility_evaluations"] == 1
+    assert policy.metadata["search_api_calls"] == 2
+    assert policy.metadata["anchor_api_calls"] == 1
+    assert policy.metadata["total_api_calls"] == 3
+    assert policy.metadata["all_retain_anchor_api_called"] is True
+
+
+def test_all_retain_anchor_distinguishes_infeasible_from_search_failure() -> None:
+    utility = AnchorUtility(0.7)
+    policy = _anchor_search(utility, enabled=True)
+
+    assert policy.metadata["constraint_feasible_under_all_retain"] is False
+    assert policy.metadata["utility_feasibility"] == "infeasible_under_all_retain"
+    assert policy.metadata["all_retain_anchor_status"] == "ok"
+
+
+def test_disabled_anchor_preserves_call_count_and_omits_anchor_metadata() -> None:
+    utility = AnchorUtility(0.9)
+    policy = _anchor_search(utility, enabled=False)
+
+    assert utility.calls == policy.metadata["evaluations"]
+    assert "evaluate_all_retain_anchor" not in policy.metadata
+    assert "constraint_feasible_under_all_retain" not in policy.metadata
+
+
+def test_anchor_reuses_utility_cache_when_all_retain_was_searched() -> None:
+    utility = AnchorUtility(0.9)
+    policy = _anchor_search(utility, enabled=True, candidate_top_k=2)
+
+    assert utility.calls_by_state[("retain",)] == 1
+    assert policy.metadata["all_retain_anchor_cache_hit"] is True
+    assert policy.metadata["anchor_utility_evaluations"] == 0
+    assert policy.metadata["anchor_api_calls"] == 0
+    assert policy.metadata["all_retain_anchor_api_called"] is False
+
+
+def test_anchor_error_is_not_reported_as_infeasible() -> None:
+    utility = AnchorUtility(0.9, fail_on_retain=True)
+    policy = _anchor_search(utility, enabled=True)
+
+    assert policy.metadata["all_retain_anchor_status"] == "error"
+    assert policy.metadata["constraint_feasible_under_all_retain"] is None
+    assert policy.metadata["utility_feasibility"] == "unknown_anchor_error"
+    assert policy.metadata["final_action_map"] == {"I1": "abstract"}
