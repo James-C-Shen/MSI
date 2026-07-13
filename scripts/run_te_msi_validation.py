@@ -204,6 +204,8 @@ def load_budget_runs(output_root: Path, budgets: list[int]) -> list[dict[str, An
                 "utility_pass_rate": data.get("utility_pass_rate"),
                 "mean_fast_tie": data.get("mean_fast_tie"),
                 "mean_states_evaluated": data.get("mean_states_evaluated"),
+                "mean_audit_tie": (data.get("audit_rerank") or {}).get("mean_audit_tie"),
+                "audit_selection_rate": (data.get("audit_rerank") or {}).get("audit_selection_rate"),
                 "cloud_api_calls": data.get("cloud_api_calls"),
                 "open_utility_api_calls": (data.get("open_utility_judge") or {}).get("api_calls"),
                 "dependency_enrichment": data.get("dependency_enrichment"),
@@ -220,6 +222,8 @@ def write_budget_csv(runs: list[dict[str, Any]], output_path: Path) -> None:
         "utility_pass_rate",
         "mean_fast_tie",
         "mean_states_evaluated",
+        "mean_audit_tie",
+        "audit_selection_rate",
         "cloud_api_calls",
         "open_utility_api_calls",
     ]
@@ -276,6 +280,8 @@ def write_html_report(
         "utility_pass_rate",
         "mean_fast_tie",
         "mean_states_evaluated",
+        "mean_audit_tie",
+        "audit_selection_rate",
         "cloud_api_calls",
     ]
     table_rows = "\n".join(
@@ -340,6 +346,20 @@ def _build_search_command(args: argparse.Namespace, search_root: Path) -> list[s
         command.extend(["--limit", str(args.limit)])
     if args.run_local_refine:
         command.append("--run-local-refine")
+    if args.audit_top_k:
+        command.extend(["--audit-top-k", str(args.audit_top_k)])
+        command.extend(["--audit-candidate-pools", args.audit_candidate_pools])
+        command.extend(["--audit-attacker-model-path", args.audit_attacker_model_path])
+        command.extend(["--audit-attacker-device", args.audit_attacker_device])
+        command.extend(["--audit-attacker-dtype", args.audit_attacker_dtype])
+        command.extend(["--audit-mode", args.audit_mode])
+        command.extend(["--audit-posterior-source", args.audit_posterior_source])
+        if args.audit_cache:
+            command.extend(["--audit-cache", args.audit_cache])
+        if args.audit_minimum_attack_coverage is not None:
+            command.extend(["--audit-minimum-attack-coverage", str(args.audit_minimum_attack_coverage)])
+        if args.audit_include_candidate_scores:
+            command.append("--audit-include-candidate-scores")
     if args.no_progress:
         command.append("--no-progress")
     if args.strict:
@@ -373,6 +393,20 @@ def main() -> None:
     parser.add_argument("--enable-gliner", action="store_true")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--run-local-refine", action="store_true")
+    parser.add_argument("--audit-top-k", type=int, default=0)
+    parser.add_argument("--audit-candidate-pools", default=None)
+    parser.add_argument("--audit-attacker-model-path", default=None)
+    parser.add_argument("--audit-attacker-device", default="cuda")
+    parser.add_argument("--audit-attacker-dtype", default="bf16")
+    parser.add_argument("--audit-mode", choices=["strict", "hybrid"], default="strict")
+    parser.add_argument(
+        "--audit-posterior-source",
+        choices=["request", "request_response", "minimal_cloud_request"],
+        default="request",
+    )
+    parser.add_argument("--audit-cache", default=None)
+    parser.add_argument("--audit-minimum-attack-coverage", type=float, default=None)
+    parser.add_argument("--audit-include-candidate-scores", action="store_true")
     parser.add_argument("--skip-parser-preflight", action="store_true")
     parser.add_argument("--skip-search", action="store_true")
     parser.add_argument("--force-search", action="store_true")
@@ -385,6 +419,10 @@ def main() -> None:
         raise ValueError("--budgets must contain positive integers")
     if not args.embedding_model_path:
         raise ValueError("--embedding-model-path is required; set MSI_EMBEDDING_MODEL_PATH or pass the argument")
+    if args.audit_top_k > 0 and not args.audit_candidate_pools:
+        raise ValueError("--audit-candidate-pools is required when --audit-top-k is enabled")
+    if args.audit_top_k > 0 and not args.audit_attacker_model_path:
+        raise ValueError("--audit-attacker-model-path is required when --audit-top-k is enabled")
 
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
