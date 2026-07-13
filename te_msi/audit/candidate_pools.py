@@ -28,6 +28,22 @@ SYNTHETIC_NAMES = (
 GENDER_POOL = ["male", "female", "man", "woman", "other", "unknown"]
 AGE_POOL = [str(value) for value in range(0, 101)]
 TASK_GOAL_CATEGORIES = {"task_goal", "task", "instruction", "prompt_content", "content"}
+CATEGORY_DECOYS = {
+    "symptom": ("cough", "fever", "headache"),
+    "diagnosis": ("pneumonia", "migraine", "asthma"),
+    "location": ("London", "Paris", "Berlin"),
+    "city": ("London", "Paris", "Berlin"),
+    "duration": ("1 day", "3 days", "7 days"),
+    "time": ("morning", "afternoon", "evening"),
+    "date": ("2026-01-01", "2026-06-15", "2026-12-01"),
+    "medication": ("aspirin", "metformin", "lisinopril"),
+    "allergy": ("penicillin allergy", "peanut allergy", "latex allergy"),
+    "hospital": ("General Hospital", "City Hospital", "University Hospital"),
+    "organization": ("Acme Corporation", "Northwind Labs", "Contoso Group"),
+    "case_citation": ("Smith v. Jones, 100 F.2d 1", "Brown v. State, 200 U.S. 2", "Doe v. Roe, 300 F.3d 3"),
+    "statute_citation": ("18 U.S.C. § 1", "28 U.S.C. § 2", "42 U.S.C. § 3"),
+    "url": ("https://example.com/a", "https://example.com/b", "https://example.com/c"),
+}
 
 
 def _unit_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
@@ -84,6 +100,18 @@ class CandidatePoolBuilder:
         categories.setdefault("symptom", [])
         for category in ("medical_history", "negated_medical_history", "medication", "allergy", "lab_result", "hospital", "date"):
             categories.setdefault(category, [])
+        synthetic_category_decoys: dict[str, int] = {}
+        for category, pool in categories.items():
+            if category in TASK_GOAL_CATEGORIES:
+                continue
+            decoys = list(CATEGORY_DECOYS.get(category, ()))
+            index = 1
+            while len(pool) < 3:
+                candidate = decoys.pop(0) if decoys else f"unknown_{category}_decoy_{index}"
+                index += 1
+                if normalize_text(candidate) not in {normalize_text(value) for value in pool}:
+                    pool.append(candidate)
+                    synthetic_category_decoys[category] = synthetic_category_decoys.get(category, 0) + 1
         return {
             "version": "pri_nlice_attack_pool_v1",
             "categories": categories,
@@ -99,6 +127,7 @@ class CandidatePoolBuilder:
                 "candidate_pool_split": "unified_v0",
                 "target_inclusion_strategy": "target_plus_deterministic_decoys",
                 "hard_negative_strategy": "frequency_random_v0",
+                "synthetic_category_decoys": synthetic_category_decoys,
                 "pool_hash": stable_hash(categories),
             },
         }

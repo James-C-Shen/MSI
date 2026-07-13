@@ -21,6 +21,18 @@ class AuditCliOutputTests(unittest.TestCase):
         self.assertGreaterEqual(pool["metadata"]["person_name_pool_size"], 51)
         self.assertIn("Rachel Okonkwo", pool["categories"]["person_name"])
 
+    def test_candidate_pool_adds_auditable_decoys_for_rare_categories(self):
+        rows = [{
+            "allocation_policy": {
+                "allocated_units": [
+                    {"semantic_category": "hospital", "raw_content": "Small Clinic"},
+                ]
+            }
+        }]
+        pool = CandidatePoolBuilder(synthetic_name_count=50).build(rows)
+        self.assertGreaterEqual(len(pool["categories"]["hospital"]), 3)
+        self.assertGreater(pool["metadata"]["synthetic_category_decoys"]["hospital"], 0)
+
     def test_check_model_json_output_creates_parent_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             output_path = Path(directory) / "nested" / "model_check.json"

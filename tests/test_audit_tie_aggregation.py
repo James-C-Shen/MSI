@@ -44,6 +44,27 @@ class AuditAggregationTests(unittest.TestCase):
         self.assertEqual(result["recovery_deterministic_rate"], 0.0)
         self.assertEqual(result["inference_deterministic_rate"], 0.0)
 
+    def test_target_slot_is_not_counted_as_attack_eligible(self):
+        row = {
+            "sample_id": "casehold-slot", "policy_name": "te_msi_search",
+            "allocation_policy": {"allocated_units": [{
+                "unit_id": "I1", "semantic_category": "holding_slot", "role": "target_slot",
+                "raw_content": "<HOLDING>", "privacy_risk": 0.3, "task_dependency": 0.95,
+                "action": "retain", "transformed_content": "<HOLDING>", "visible_to_cloud": True,
+                "metadata": {},
+            }]},
+            "fast_tie": {"total_exposure": 0.4, "unit_exposures": [{
+                "unit_id": "I1", "direct_visibility": 1.0, "recoverability": 1.0,
+                "semantic_preservation": 1.0, "indirect_inference": 1.0,
+            }]},
+            "cloud_observation": {"visible_information_units": []},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            estimator = AuditTIEEstimator("fake", CandidatePoolBuilder().build([row]), FakeScorer(), AttackCache(Path(directory) / "cache.jsonl"), config=load_audit_config())
+            result = estimator.estimate(row).to_dict()
+        self.assertEqual(result["recovery_attack_coverage"], 1.0)
+        self.assertEqual(result["inference_attack_coverage"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
