@@ -14,8 +14,8 @@ from te_msi.exposure.metadata_exposure import estimate_metadata_exposure
 from te_msi.exposure.recoverability import estimate_fast_recoverability
 from te_msi.exposure.schemas import ExposureResult, UnitExposureFeatures
 from te_msi.exposure.semantic_preservation import (
-    MiniLMSimilarityBackend,
     SemanticSimilarityBackend,
+    SentenceTransformerSimilarityBackend,
     estimate_semantic_preservation,
 )
 from te_msi.exposure.utils import clamp, safe_float
@@ -77,12 +77,7 @@ class FastTIEEstimator:
         if semantic_backend is not None:
             self.semantic_backend = semantic_backend
         elif self.config.enable_semantic_embeddings and self.config.embedding_model_path:
-            self.semantic_backend = MiniLMSimilarityBackend(
-                self.config.embedding_model_path,
-                device=self.config.semantic_device,
-                backend_mode=self.config.semantic_backend_mode,
-                local_files_only=self.config.semantic_local_files_only,
-            )
+            self.semantic_backend = SentenceTransformerSimilarityBackend(self.config.embedding_model_path, device="cpu")
         else:
             self.semantic_backend = None
 
@@ -184,7 +179,11 @@ class FastTIEEstimator:
                 "transformed_content": transformed,
                 "visible_to_cloud": visible,
             }
-            direct, direct_metadata = estimate_direct_visibility(source, allocated)
+            direct, direct_metadata = estimate_direct_visibility(
+                source,
+                allocated,
+                cloud_request_text=minimal_cloud_request,
+            )
             recoverability, recoverability_metadata = estimate_fast_recoverability(source, allocated)
             semantic_backend = self.semantic_backend if self.config.enable_semantic_embeddings else None
             semantic, semantic_metadata = estimate_semantic_preservation(
@@ -193,7 +192,7 @@ class FastTIEEstimator:
                 semantic_backend,
                 self.config,
             )
-            if semantic_metadata.get("strategy_prior_fallback_used") and not semantic_metadata.get("backend_used"):
+            if semantic_metadata.get("backend_error"):
                 warnings.append(f"semantic_backend_failed:{unit_id}")
             prepared.append(
                 {
@@ -296,16 +295,13 @@ class FastTIEEstimator:
         )
         normalizer = 1.0 - math.exp(-self.config.kappa)
         total_exposure = clamp((1.0 - math.exp(-self.config.kappa * raw_score)) / normalizer)
-        if self.semantic_backend is not None and hasattr(self.semantic_backend, "diagnostics"):
-            backend_metadata = self.semantic_backend.diagnostics()
-        else:
-            backend_metadata = {
-                "backend_class": type(self.semantic_backend).__name__ if self.semantic_backend is not None else None,
-                "embedding_cache_size": len(getattr(self.semantic_backend, "embedding_cache", {})),
-                "similarity_cache_size": len(getattr(self.semantic_backend, "similarity_cache", {})),
-                "model_load_count": int(getattr(self.semantic_backend, "model_load_count", 0)),
-                "encode_count": int(getattr(self.semantic_backend, "encode_count", 0)),
-            }
+        backend_metadata = {
+            "backend_class": type(self.semantic_backend).__name__ if self.semantic_backend is not None else None,
+            "embedding_cache_size": len(getattr(self.semantic_backend, "embedding_cache", {})),
+            "similarity_cache_size": len(getattr(self.semantic_backend, "similarity_cache", {})),
+            "model_load_count": int(getattr(self.semantic_backend, "model_load_count", 0)),
+            "encode_count": int(getattr(self.semantic_backend, "encode_count", 0)),
+        }
         return ExposureResult(
             estimator="fast_tie_v1",
             estimator_type=ESTIMATOR_TYPE,
