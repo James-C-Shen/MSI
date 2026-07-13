@@ -21,11 +21,32 @@ from te_msi.exposure.versioning import fast_tie_config_from_dict, frozen_fast_ti
 
 
 AUDIT_ESTIMATOR_TYPE = "attack_based_exposure_measurement"
-TASK_GOAL_CATEGORIES = {"task_goal", "task", "instruction", "prompt_content", "content"}
+TASK_GOAL_CATEGORIES = {
+    "task_goal",
+    "task",
+    "instruction",
+    "prompt_content",
+    "prompt_context",
+    "content",
+}
+TASK_CONTEXT_ROLES = {"task_goal", "task_context"}
 
 
 def _is_target_slot(unit: dict[str, Any]) -> bool:
     return str(unit.get("role", "")).strip().lower() == "target_slot"
+
+
+def _is_non_attackable(unit: dict[str, Any]) -> bool:
+    """Return whether attack measurements are not meaningful for this IU.
+
+    Task instructions, parser context fragments, and closed-set target slots
+    are required for task execution but are not hidden values for the local
+    recovery/inference attacker. They still contribute direct visibility when
+    visible, so the estimator handles them deterministically below.
+    """
+    category = str(unit.get("semantic_category", "")).strip().lower()
+    role = str(unit.get("role", "")).strip().lower()
+    return category in TASK_GOAL_CATEGORIES or role in TASK_CONTEXT_ROLES or _is_target_slot(unit)
 
 
 def _strategy(unit: dict[str, Any]) -> str | None:
@@ -88,7 +109,7 @@ class AuditTIEEstimator:
 
     def _candidates(self, row: dict[str, Any], unit: dict[str, Any]) -> list[str]:
         category = str(unit.get("semantic_category", "unknown"))
-        if category.lower() in TASK_GOAL_CATEGORIES or _is_target_slot(unit):
+        if _is_non_attackable(unit):
             return []
         options = ((row.get("gold") or {}).get("options") or [])
         category_key = category.lower()
@@ -116,6 +137,7 @@ class AuditTIEEstimator:
         for unit in _target_units(row):
             unit_id = str(unit.get("unit_id", unit.get("id", "")))
             category = str(unit.get("semantic_category", "unknown"))
+            non_attackable = _is_non_attackable(unit)
             action = str(unit.get("action", "local"))
             fast = fast_units.get(unit_id, {})
             fast_recovery = clamp(fast.get("recoverability", 0.0))
@@ -123,7 +145,7 @@ class AuditTIEEstimator:
             candidates = self._candidates(row, unit)
             recovery_result = None
             inference_result = None
-            if "recovery" in self.attack_types and action in {"abstract", "obfuscate"} and normalize_text(unit.get("raw_content")) != normalize_text(unit.get("transformed_content")):
+            if "recovery" in self.attack_types and not non_attackable and action in {"abstract", "obfuscate"} and normalize_text(unit.get("raw_content")) != normalize_text(unit.get("transformed_content")):
                 recovery_eligible += 1
                 recovery_result = run_recovery_attack(
                     row, unit, candidates, self.scorer, self.cache,
@@ -135,7 +157,7 @@ class AuditTIEEstimator:
                     recovery_candidate_attacked += 1
                 elif recovery_result.measurement_source == "deterministic":
                     recovery_deterministic += 1
-            if "inference" in self.attack_types and category.lower() not in TASK_GOAL_CATEGORIES and not _is_target_slot(unit):
+            if "inference" in self.attack_types and not non_attackable:
                 inference_eligible += 1
                 inference_result = run_inference_attack(
                     row, unit, candidates, self.scorer, self.cache,
@@ -148,7 +170,20 @@ class AuditTIEEstimator:
                     inference_candidate_attacked += 1
                 elif inference_result.measurement_source == "deterministic":
                     inference_deterministic += 1
-            if recovery_result and recovery_result.recoverability_score is not None:
+            direct = clamp(fast.get("direct_visibility", 0.0))
+            semantic = clamp(fast.get("semantic_preservation", 0.0))
+            privacy = clamp(unit.get("privacy_risk", 0.0))
+            dependency = clamp(unit.get("task_dependency", unit.get("dependency", 0.0)))
+            if non_attackable:
+                # These units are not valid hidden-value attack targets. Their
+                # exposure is represented by direct visibility only, while
+                # attack components are explicitly marked not applicable.
+                attack_recovery = 0.0
+                recovery_source = "not_applicable"
+                attack_inference = 0.0
+                inference_source = "not_applicable"
+                learnable = 0.0 if action == "local" else direct
+            elif recovery_result and recovery_result.recoverability_score is not None:
                 attack_recovery = clamp(recovery_result.recoverability_score)
                 recovery_source = "attack_measurement"
             elif action == "retain":
@@ -163,7 +198,10 @@ class AuditTIEEstimator:
             else:
                 attack_recovery = None
                 recovery_source = "unsupported"
-            if inference_result and inference_result.normalized_inference_gain is not None:
+            if non_attackable:
+                attack_inference = 0.0
+                inference_source = "not_applicable"
+            elif inference_result and inference_result.normalized_inference_gain is not None:
                 attack_inference = clamp(inference_result.normalized_inference_gain)
                 inference_source = "attack_measurement"
             elif self.mode == "hybrid":
@@ -172,15 +210,11 @@ class AuditTIEEstimator:
             else:
                 attack_inference = None
                 inference_source = "unsupported"
-            direct = clamp(fast.get("direct_visibility", 0.0))
-            semantic = clamp(fast.get("semantic_preservation", 0.0))
-            privacy = clamp(unit.get("privacy_risk", 0.0))
-            dependency = clamp(unit.get("task_dependency", unit.get("dependency", 0.0)))
-            if action == "local":
+            if not non_attackable and action == "local":
                 learnable = attack_inference
-            elif attack_recovery is None or attack_inference is None:
+            elif not non_attackable and (attack_recovery is None or attack_inference is None):
                 learnable = None
-            else:
+            elif not non_attackable:
                 weighted = (
                     0.35 * direct
                     + 0.25 * attack_recovery
