@@ -48,6 +48,29 @@ python scripts/run_operationalize_dm_budget_sweep.py \
   --strict
 ```
 
+For a visible validation run that checks the production Parser before the
+search and writes JSON, CSV, PNG, and HTML artifacts:
+
+```bash
+python scripts/run_te_msi_validation.py \
+  --input data/operationalize_dm_40.jsonl \
+  --output-dir outputs/te_msi_validation_40 \
+  --budgets 8 16 32 64 \
+  --cloud-model gpt-4.1-nano \
+  --embedding-model-path /home/shenchenxi/models/all-MiniLM-L6-v2 \
+  --local-model-path /home/shenchenxi/models/Qwen2.5-7B-Instruct \
+  --device cuda \
+  --torch-dtype bf16 \
+  --run-local-refine \
+  --visualize \
+  --strict
+```
+
+Use `--limit 1` for a smoke test. The parser preflight results are written to
+`parser_results.jsonl`; budget results are placed under `budget_sweep/`, and
+the visual report is `validation_report.html`. Use `--skip-parser-preflight`
+or `--skip-search` when inspecting an existing stage without rerunning it.
+
 This repository contains a runnable prototype for True-Exposure-aware Minimum Sufficient Information (TE-MSI) in cloud-edge LLM inference.
 
 ## Milestone 1 Status
