@@ -110,6 +110,29 @@ def test_operationalize_search_respects_evaluation_limit() -> None:
     assert policy.metadata["visited_states"] == 1
 
 
+def test_high_dependency_non_context_starts_from_abstract() -> None:
+    task = {"task_type": "open_ended_chat", "instruction": "answer"}
+    unit = {
+        "id": "I1",
+        "raw_content": "a travel location",
+        "semantic_category": "location",
+        "privacy_risk": 0.75,
+        "task_dependency": 0.70,
+        "metadata": {"baseline_entity": False},
+    }
+    candidates = ActionCandidateGenerator().generate([unit], task)
+    policy = OperationalizePriorityQueueSearcher(max_evaluations=1).search(
+        task=task,
+        units=[unit],
+        candidates=candidates,
+        exposure_estimator=PlaceholderExposureEstimator(),
+        utility_estimator=AnyAbstractUtility(),
+        utility_threshold=0.8,
+    )
+    assert policy.metadata["initial_action_map"] == {"I1": "abstract"}
+    assert policy.metadata["final_action_map"] == {"I1": "abstract"}
+
+
 def test_operationalize_search_queue_uses_measured_exposure() -> None:
     task = {"task_type": "open_ended_chat", "instruction": "answer"}
     units = [
