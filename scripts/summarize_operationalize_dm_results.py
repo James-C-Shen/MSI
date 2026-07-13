@@ -1,0 +1,108 @@
+"""Create per-dataset search and baseline metrics for Operationalize-DM experiments."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+from pathlib import Path
+from typing import Any
+
+
+def _mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+def _search_utility(row: dict[str, Any]) -> float | None:
+    utility = row.get("utility") or {}
+    value = utility.get("utility", utility.get("formal_utility_score"))
+    return float(value) if value is not None else None
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    return [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+
+def _baseline_lookup(path: Path | None) -> dict[str, tuple[float | None, float | None]]:
+    if path is None or not path.exists():
+        return {}
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    lookup: dict[str, tuple[float | None, float | None]] = {}
+    for dataset, policies in (summary.get("dataset_policy_summary") or {}).items():
+        retain = policies.get("all_retain") or {}
+        lookup[str(dataset)] = (
+            float(retain["mean_fast_tie"]) if retain.get("mean_fast_tie") is not None else None,
+            float(retain["mean_utility"]) if retain.get("mean_utility") is not None else None,
+        )
+    return lookup
+
+
+def _ratio(value: float | None, reference: float | None) -> float | None:
+    if value is None or reference in (None, 0.0):
+        return None
+    return value / reference
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--search-root", required=True, help="Directory containing budget_<N>/search_results.jsonl")
+    parser.add_argument("--baseline-summary", default=None, help="benchmark_summary.json from the baseline run")
+    parser.add_argument("--output-dir", required=True)
+    args = parser.parse_args()
+
+    search_root = Path(args.search_root)
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    baseline = _baseline_lookup(Path(args.baseline_summary) if args.baseline_summary else None)
+    records: list[dict[str, Any]] = []
+    for path in sorted(search_root.glob("budget_*/search_results.jsonl")):
+        budget = int(path.parent.name.split("_", 1)[1])
+        rows = _read_jsonl(path)
+        datasets = sorted({str(row.get("dataset", "unknown")) for row in rows})
+        for dataset in datasets:
+            subset = [row for row in rows if str(row.get("dataset", "unknown")) == dataset]
+            fast_values = [
+                float((row.get("fast_tie") or {}).get("total_exposure"))
+                for row in subset
+                if (row.get("fast_tie") or {}).get("total_exposure") is not None
+            ]
+            utility_values = [value for row in subset if (value := _search_utility(row)) is not None]
+            mean_fast = _mean(fast_values)
+            mean_utility = _mean(utility_values)
+            baseline_fast, baseline_utility = baseline.get(dataset, (None, None))
+            records.append({
+                "budget": budget,
+                "dataset": dataset,
+                "rows": len(subset),
+                "mean_fast_tie": mean_fast,
+                "mean_utility": mean_utility,
+                "utility_pass_rate": _mean([
+                    float(bool((row.get("utility") or {}).get("passed"))) for row in subset
+                ]),
+                "all_retain_mean_fast_tie": baseline_fast,
+                "all_retain_mean_utility": baseline_utility,
+                "exposure_reduction_vs_all_retain": (
+                    1.0 - mean_fast / baseline_fast
+                    if mean_fast is not None and baseline_fast not in (None, 0.0)
+                    else None
+                ),
+                "utility_retention_vs_all_retain": _ratio(mean_utility, baseline_utility),
+            })
+
+    json_path = output_dir / "dataset_budget_summary.json"
+    csv_path = output_dir / "dataset_budget_summary.csv"
+    json_path.write_text(json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    fieldnames = list(records[0]) if records else ["budget", "dataset"]
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(records)
+    print(json.dumps({"rows": len(records), "output_dir": str(output_dir)}, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
