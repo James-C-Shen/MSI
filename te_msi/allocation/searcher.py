@@ -277,7 +277,17 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         category = self._category(unit)
         dependency = float(unit.get("task_dependency", unit.get("dependency", 0.0)) or 0.0)
         role = str(unit.get("role", "") or "")
-        if category in {"task_goal", "holding_slot"} or role in {"task_goal", "target_slot"} or dependency >= 0.70:
+        if category == "prompt_context":
+            return ladder[-1]
+        if category == "holding_slot" or role == "target_slot":
+            return "retain" if "retain" in ladder else ladder[-1]
+        if category == "task_goal" or role == "task_goal":
+            if "abstract" in ladder:
+                return "abstract"
+            return ladder[-1]
+        if dependency >= 0.70:
+            if "abstract" in ladder:
+                return "abstract"
             return ladder[-1]
         if dependency >= 0.35 and "obfuscate" in ladder:
             return "obfuscate"
