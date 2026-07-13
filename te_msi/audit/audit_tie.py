@@ -145,7 +145,7 @@ class AuditTIEEstimator:
             candidates = self._candidates(row, unit)
             recovery_result = None
             inference_result = None
-            if "recovery" in self.attack_types and not non_attackable and action in {"abstract", "obfuscate"} and normalize_text(unit.get("raw_content")) != normalize_text(unit.get("transformed_content")):
+            if "recovery" in self.attack_types and not non_attackable and action in {"abstract", "obfuscate"}:
                 recovery_eligible += 1
                 recovery_result = run_recovery_attack(
                     row, unit, candidates, self.scorer, self.cache,
