@@ -69,6 +69,17 @@ def test_medqa_source_choice_is_converted_from_one_based() -> None:
     assert result["gold"]["source_choice_indexing"] == "one_based"
 
 
+def test_operationalize_policies_treat_parser_information_units_as_entities() -> None:
+    from te_msi.allocation.policy_library import OperationalizeAbstractPolicy, OperationalizeRedactPolicy
+
+    symptom = {"semantic_category": "symptom", "raw_content": "cough"}
+    task_goal = {"semantic_category": "task_goal", "raw_content": "diagnose"}
+    assert OperationalizeAbstractPolicy().select_action(symptom, {}) == "abstract"
+    assert OperationalizeRedactPolicy().select_action(symptom, {}) == "obfuscate"
+    assert OperationalizeAbstractPolicy().select_action(task_goal, {}) == "retain"
+    assert OperationalizeRedactPolicy().select_action(task_goal, {}) == "retain"
+
+
 def test_baseline_maps_override_transform_candidates() -> None:
     result = normalize_operationalize_record(_record(), "sharegpt")
     units = result["information_units"]
