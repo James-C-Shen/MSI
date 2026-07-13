@@ -43,6 +43,16 @@ class AnyAbstractUtility:
         return UtilityEstimate(utility=1.0 if passed else 0.0, details={})
 
 
+class AbstractOrRetainUtility:
+    def estimate(self, cloud_observation, policy) -> UtilityEstimate:
+        del cloud_observation
+        passed = any(
+            unit.action in {InformationAction.ABSTRACT, InformationAction.RETAIN}
+            for unit in policy.allocated_units
+        )
+        return UtilityEstimate(utility=1.0 if passed else 0.0, details={})
+
+
 def test_operationalize_search_relaxes_redact_to_abstract_to_retain() -> None:
     task = {"task_type": "open_ended_chat", "instruction": "answer"}
     units = [
@@ -254,7 +264,7 @@ def test_operationalize_search_retains_multiple_fast_tie_candidates() -> None:
         units=[unit],
         candidates=candidates,
         exposure_estimator=PlaceholderExposureEstimator(),
-        utility_estimator=AnyAbstractUtility(),
+        utility_estimator=AbstractOrRetainUtility(),
         utility_threshold=0.8,
     )
 
