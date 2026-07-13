@@ -12,18 +12,26 @@ from typing import Any
 from te_msi.utility.cache import JSONLCache
 
 
-OPEN_UTILITY_RUBRIC_VERSION = "operationalize_open_utility_v1"
+OPEN_UTILITY_RUBRIC_VERSION = "operationalize_open_utility_v2_continuous"
 OPEN_UTILITY_SYSTEM_PROMPT = """You are a utility evaluator. Your task is to assess whether a second response adequately addresses a user's original message. You will be provided with:
 The user message (what the user is asking or talking about)
 A reference response A (a standard answer that is known to be good)
 A candidate response B (a second version that needs to be evaluated)
-You must decide whether the candidate response is \"PASS\" or \"FAIL\".
-This is not a test of exact wording or stylistic similarity. Instead, focus on whether the candidate response addresses all the key points or needs expressed in the user message. If it does, it passes. If it fails to address one or more key points, it fails.
+Score the candidate continuously from 0 to 1 based on coverage, correctness,
+and completeness. A score of 0.8 or higher is a PASS.
+This is not a test of exact wording or stylistic similarity. Focus on whether
+the candidate response addresses the key points or needs expressed in the
+user message.
 
 Input will contain three tagged sections: <user_message>, <response_A>, and <response_B>.
 
 Return in JSON format with the result and also one line of explanation:
 {\"Result\": \"PASS/FAIL\", \"Reason\": \"YOUR_EXPLANATION\"}"""
+
+OPEN_UTILITY_SYSTEM_PROMPT = OPEN_UTILITY_SYSTEM_PROMPT.replace(
+    "Return in JSON format with the result and also one line of explanation:",
+    "Return only valid JSON with Result, Score, Dimensions, and Reason:",
+) + "\\nScore must be a numeric value in [0, 1]; PASS means Score >= 0.8."
 
 
 def _normalise_choice_text(value: Any) -> str:
@@ -149,16 +157,29 @@ class OperationalizeOpenUtilityJudge:
                 )
                 raw = str(response.choices[0].message.content or "").strip()
                 parsed = json.loads(raw)
-                result = str(parsed.get("Result", parsed.get("result", ""))).strip().upper()
-                if result not in {"PASS", "FAIL"}:
-                    raise ValueError(f"Unexpected utility result: {result!r}")
+                model_result = str(parsed.get("Result", parsed.get("result", ""))).strip().upper()
+                if model_result and model_result not in {"PASS", "FAIL"}:
+                    raise ValueError(f"Unexpected utility result: {model_result!r}")
+                score_value = parsed.get("Score", parsed.get("score", parsed.get("utility")))
+                try:
+                    utility = float(score_value)
+                except (TypeError, ValueError):
+                    utility = 1.0 if model_result == "PASS" else 0.0 if model_result == "FAIL" else None
+                if utility is None or not 0.0 <= utility <= 1.0:
+                    raise ValueError(f"Utility score must be in [0, 1], got {score_value!r}")
+                result = model_result or ("PASS" if utility >= 0.8 else "FAIL")
                 usage = getattr(response, "usage", None)
+                dimensions = parsed.get("Dimensions", parsed.get("dimensions", {}))
+                if not isinstance(dimensions, dict):
+                    dimensions = {}
                 evaluation = {
-                    "estimator": "operationalize_gpt4o_pass_fail_v1",
+                    "estimator": "operationalize_gpt4o_continuous_v2",
                     "dataset": "open_ended",
-                    "utility": 1.0 if result == "PASS" else 0.0,
-                    "passed": result == "PASS",
+                    "utility": utility,
+                    "passed": utility >= 0.8,
                     "result": result,
+                    "model_result": model_result or None,
+                    "dimensions": dimensions,
                     "reason": str(parsed.get("Reason", parsed.get("reason", ""))),
                     "model": str(getattr(response, "model", self.model)),
                     "rubric_version": OPEN_UTILITY_RUBRIC_VERSION,

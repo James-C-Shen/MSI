@@ -53,6 +53,22 @@ def test_normalizer_creates_context_and_mapped_units() -> None:
     assert all(unit["task_dependency"] == 1.0 for unit in result["information_units"] if unit["semantic_category"] == "prompt_context")
 
 
+def test_medqa_source_choice_is_converted_from_one_based() -> None:
+    result = normalize_operationalize_record(
+        {
+            "question_id": "50",
+            "original_message": "Which diagnosis is most likely?",
+            "choices": ["A", "B", "C", "D", "E"],
+            "correct_choice": 5,
+            "pii_dict": {},
+        },
+        "medqa",
+    )
+    assert result["gold"]["correct_choice"] == 4
+    assert result["gold"]["correct_answer"] == "E"
+    assert result["gold"]["source_choice_indexing"] == "one_based"
+
+
 def test_baseline_maps_override_transform_candidates() -> None:
     result = normalize_operationalize_record(_record(), "sharegpt")
     units = result["information_units"]
