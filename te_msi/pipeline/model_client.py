@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import hashlib
 import json
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -174,7 +175,9 @@ class OpenAIChatModelClient:
         base_url: str | None = None,
         max_tokens: int = 128,
         temperature: float = 0.0,
-        timeout: float = 120.0,
+        timeout: float = 180.0,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 2.0,
         client: Any | None = None,
         cache: Any | None = None,
     ) -> None:
@@ -195,10 +198,31 @@ class OpenAIChatModelClient:
         self.base_url = base_url
         self.max_tokens = int(max_tokens)
         self.temperature = float(temperature)
+        self.timeout = float(timeout)
+        self.max_retries = max(0, int(max_retries))
+        self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
         self.model_load_count = 0
         self.generate_count = 0
         self.api_calls = 0
         self.failures = 0
+        self.retry_count = 0
+
+    @staticmethod
+    def _is_retryable(exc: Exception) -> bool:
+        """Retry transient transport/provider failures, not malformed requests."""
+        name = exc.__class__.__name__
+        if name in {
+            "APITimeoutError",
+            "APIConnectionError",
+            "RateLimitError",
+            "InternalServerError",
+            "ServiceUnavailableError",
+        }:
+            return True
+        if isinstance(exc, (TimeoutError, ConnectionError)):
+            return True
+        status_code = getattr(exc, "status_code", None)
+        return status_code in {408, 429} or isinstance(status_code, int) and status_code >= 500
 
     def generate(self, prompt: str, system_prompt: str | None = None) -> str:
         messages: list[dict[str, str]] = []
@@ -223,22 +247,28 @@ class OpenAIChatModelClient:
             cached = self.cache.get(cache_key)
             if cached is not None and isinstance(cached.get("response"), str):
                 return cached["response"]
-        try:
-            self.api_calls += 1
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                temperature=self.temperature,
-                max_tokens=self.max_tokens,
-            )
-            self.generate_count += 1
-            content = str(response.choices[0].message.content or "").strip()
-            if self.cache is not None:
-                self.cache.put(cache_key, {"model": self.model, "response": content})
-            return content
-        except Exception:
-            self.failures += 1
-            raise
+        for attempt in range(self.max_retries + 1):
+            try:
+                self.api_calls += 1
+                response = self.client.chat.completions.create(
+                    model=self.model,
+                    messages=messages,
+                    temperature=self.temperature,
+                    max_tokens=self.max_tokens,
+                )
+                self.generate_count += 1
+                content = str(response.choices[0].message.content or "").strip()
+                if self.cache is not None:
+                    self.cache.put(cache_key, {"model": self.model, "response": content})
+                return content
+            except Exception as exc:
+                if attempt >= self.max_retries or not self._is_retryable(exc):
+                    self.failures += 1
+                    raise
+                self.retry_count += 1
+                delay = self.retry_backoff_seconds * (2**attempt)
+                if delay:
+                    time.sleep(delay)
 
     def diagnostics(self) -> dict[str, Any]:
         return {
@@ -247,6 +277,7 @@ class OpenAIChatModelClient:
             "base_url": self.base_url,
             "api_calls": self.api_calls,
             "failures": self.failures,
+            "retries": self.retry_count,
             "cache": self.cache.diagnostics() if self.cache is not None else None,
         }
 
