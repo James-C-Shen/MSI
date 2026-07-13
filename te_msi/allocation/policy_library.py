@@ -11,6 +11,9 @@ from te_msi.allocation.transforms import transform_information_unit
 
 
 IDENTITY_CATEGORIES = {"person_name", "name", "phone", "email", "id_doc", "address"}
+BASELINE_CONTEXT_CATEGORIES = {
+    "task_goal", "task", "instruction", "prompt_context", "content", "holding_slot",
+}
 
 
 def _category(unit: dict[str, Any]) -> str:
@@ -23,6 +26,14 @@ def _dependency(unit: dict[str, Any]) -> float:
 
 def _privacy(unit: dict[str, Any]) -> float:
     return float(unit.get("privacy_risk", 0.0) or 0.0)
+
+
+def _is_baseline_entity(unit: dict[str, Any]) -> bool:
+    """Use source baseline flags when present, otherwise classify parser IUs conservatively."""
+    metadata = unit.get("metadata") if isinstance(unit.get("metadata"), dict) else {}
+    if "baseline_entity" in metadata:
+        return bool(metadata["baseline_entity"])
+    return _category(unit).lower() not in BASELINE_CONTEXT_CATEGORIES
 
 
 @dataclass
@@ -140,7 +151,7 @@ class OperationalizeAbstractPolicy(BaseRulePolicy):
 
     def select_action(self, unit: dict[str, Any], task: dict[str, Any]) -> str:
         del task
-        if unit.get("metadata", {}).get("baseline_entity", False):
+        if _is_baseline_entity(unit):
             return "abstract"
         return "retain"
 
@@ -153,7 +164,7 @@ class OperationalizeRedactPolicy(BaseRulePolicy):
 
     def select_action(self, unit: dict[str, Any], task: dict[str, Any]) -> str:
         del task
-        if unit.get("metadata", {}).get("baseline_entity", False):
+        if _is_baseline_entity(unit):
             return "obfuscate"
         return "retain"
 
