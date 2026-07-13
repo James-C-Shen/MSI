@@ -137,6 +137,54 @@ class AuditAggregationTests(unittest.TestCase):
         self.assertEqual(result["unit_exposures"][0]["attack_indirect_inference"], 0.0)
         self.assertEqual(result["unit_exposures"][0]["inference_source"], "not_applicable")
 
+    def test_exact_obfuscation_is_deterministically_recoverable_in_strict_mode(self):
+        row = {
+            "sample_id": "strict-exact-obfuscation",
+            "policy_name": "te_msi_search",
+            "minimal_cloud_request": "Medical task with a severity attribute",
+            "cloud_observation": {
+                "task": {"domain": "medical", "task_type": "medical_diagnosis"},
+                "visible_information_units": [],
+            },
+            "allocation_policy": {"allocated_units": [{
+                "unit_id": "I1",
+                "semantic_category": "severity",
+                "raw_content": "mild",
+                "privacy_risk": 0.65,
+                "task_dependency": 0.6,
+                "action": "obfuscate",
+                "transformed_content": "mild",
+                "visible_to_cloud": True,
+                "metadata": {},
+            }]},
+            "fast_tie": {"unit_exposures": [{
+                "unit_id": "I1",
+                "direct_visibility": 1.0,
+                "recoverability": 1.0,
+                "semantic_preservation": 1.0,
+                "indirect_inference": 0.0,
+            }]},
+        }
+        config = load_audit_config()
+        config["fallback"]["mode"] = "strict"
+        with tempfile.TemporaryDirectory() as directory:
+            estimator = AuditTIEEstimator(
+                "fake",
+                CandidatePoolBuilder().build([row]),
+                FakeScorer(),
+                AttackCache(Path(directory) / "cache.jsonl"),
+                config=config,
+                mode="strict",
+            )
+            result = estimator.estimate(row).to_dict()
+
+        unit = result["unit_exposures"][0]
+        self.assertTrue(result["metadata"]["complete"])
+        self.assertIsNotNone(result["total_exposure"])
+        self.assertEqual(unit["attack_recoverability"], 1.0)
+        self.assertEqual(unit["recoverability_source"], "attack_measurement")
+        self.assertEqual(unit["recovery_attack"]["measurement_source"], "deterministic")
+
 
 if __name__ == "__main__":
     unittest.main()
