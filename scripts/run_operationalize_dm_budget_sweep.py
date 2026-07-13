@@ -129,6 +129,7 @@ def main() -> None:
                     "cloud_api_calls": summary.get("cloud_api_calls"),
                     "open_utility_api_calls": (summary.get("open_utility_judge") or {}).get("api_calls"),
                     "dependency_enrichment": summary.get("dependency_enrichment"),
+                    "optimality": summary.get("optimality"),
                 }
             )
             _write_sweep_summary(output_root, args, budgets, summaries, complete=False)
