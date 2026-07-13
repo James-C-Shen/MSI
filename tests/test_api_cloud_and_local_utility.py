@@ -18,6 +18,19 @@ class FakeCompletions:
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Option B"))])
 
 
+class FlakyCompletions(FakeCompletions):
+    def __init__(self) -> None:
+        super().__init__()
+        self.remaining_failures = 1
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.remaining_failures:
+            self.remaining_failures -= 1
+            raise TimeoutError("temporary timeout")
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Option B"))])
+
+
 class FakeOpenAI:
     def __init__(self) -> None:
         self.chat = SimpleNamespace(completions=FakeCompletions())
@@ -77,6 +90,21 @@ def test_openai_cloud_client_reuses_response_cache(tmp_path) -> None:
     assert model.generate("same request") == "Option B"
     assert len(client.chat.completions.calls) == 1
     assert model.diagnostics()["cache"]["hits"] == 1
+
+
+def test_openai_cloud_client_retries_transient_timeout() -> None:
+    client = FakeOpenAI()
+    client.chat.completions = FlakyCompletions()
+    model = OpenAIChatModelClient(
+        api_key="test",
+        client=client,
+        max_retries=1,
+        retry_backoff_seconds=0,
+    )
+    assert model.generate("temporary failure") == "Option B"
+    assert model.diagnostics()["api_calls"] == 2
+    assert model.diagnostics()["retries"] == 1
+    assert model.diagnostics()["failures"] == 0
 
 
 def test_search_utility_scores_local_refined_response() -> None:
