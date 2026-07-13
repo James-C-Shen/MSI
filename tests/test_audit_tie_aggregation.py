@@ -65,6 +65,78 @@ class AuditAggregationTests(unittest.TestCase):
         self.assertEqual(result["recovery_attack_coverage"], 1.0)
         self.assertEqual(result["inference_attack_coverage"], 1.0)
 
+    def test_non_attackable_units_are_complete_in_strict_mode(self):
+        row = {
+            "sample_id": "strict-non-attackable",
+            "policy_name": "te_msi_search",
+            "minimal_cloud_request": "Task goal: answer the question",
+            "cloud_observation": {
+                "task": {"domain": "medical", "task_type": "medical_diagnosis"},
+                "visible_information_units": [],
+            },
+            "allocation_policy": {"allocated_units": [
+                {
+                    "unit_id": "I1",
+                    "semantic_category": "task_goal",
+                    "role": "task_goal",
+                    "raw_content": "What is the likely diagnosis?",
+                    "privacy_risk": 0.1,
+                    "task_dependency": 0.95,
+                    "action": "abstract",
+                    "transformed_content": "What is the likely diagnosis?",
+                    "visible_to_cloud": True,
+                    "metadata": {},
+                },
+                {
+                    "unit_id": "I2",
+                    "semantic_category": "holding_slot",
+                    "role": "target_slot",
+                    "raw_content": "<HOLDING>",
+                    "privacy_risk": 0.3,
+                    "task_dependency": 0.95,
+                    "action": "retain",
+                    "transformed_content": "<HOLDING>",
+                    "visible_to_cloud": True,
+                    "metadata": {},
+                },
+            ]},
+            "fast_tie": {"unit_exposures": [
+                {
+                    "unit_id": "I1",
+                    "direct_visibility": 1.0,
+                    "recoverability": 1.0,
+                    "semantic_preservation": 1.0,
+                    "indirect_inference": 0.0,
+                },
+                {
+                    "unit_id": "I2",
+                    "direct_visibility": 1.0,
+                    "recoverability": 1.0,
+                    "semantic_preservation": 1.0,
+                    "indirect_inference": 0.0,
+                },
+            ]},
+        }
+        config = load_audit_config()
+        config["fallback"]["mode"] = "strict"
+        with tempfile.TemporaryDirectory() as directory:
+            estimator = AuditTIEEstimator(
+                "fake",
+                CandidatePoolBuilder().build([row]),
+                FakeScorer(),
+                AttackCache(Path(directory) / "cache.jsonl"),
+                config=config,
+                mode="strict",
+            )
+            result = estimator.estimate(row).to_dict()
+
+        self.assertIsNotNone(result["total_exposure"])
+        self.assertTrue(result["metadata"]["complete"])
+        self.assertNotIn("unsupported_audit_components:I1", result["warnings"])
+        self.assertNotIn("unsupported_audit_components:I2", result["warnings"])
+        self.assertEqual(result["unit_exposures"][0]["attack_indirect_inference"], 0.0)
+        self.assertEqual(result["unit_exposures"][0]["inference_source"], "not_applicable")
+
 
 if __name__ == "__main__":
     unittest.main()
