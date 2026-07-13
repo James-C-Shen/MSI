@@ -112,6 +112,8 @@ def main() -> None:
     parser.add_argument("--torch-dtype", default=os.getenv("MSI_TORCH_DTYPE", "bf16"))
     parser.add_argument("--max-new-tokens", type=int, default=env_int("MSI_MAX_NEW_TOKENS", 64))
     parser.add_argument("--max-evaluations", type=int, default=env_int("MSI_MAX_EVALUATIONS", 0), help="0 means unlimited state evaluations")
+    parser.add_argument("--optimality-check-max-units", type=int, default=0, help="Enumerate action states for rows with at most this many IUs; 0 disables")
+    parser.add_argument("--optimality-max-states", type=int, default=256)
     parser.add_argument("--utility-threshold", type=float, default=env_float("MSI_UTILITY_THRESHOLD", 0.8))
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--open-utility-model", default=os.getenv("OPENAI_UTILITY_JUDGE_MODEL", "gpt-4o"))
@@ -308,7 +310,8 @@ def main() -> None:
                             )
                             progress.refresh()
 
-                        policy = OperationalizePriorityQueueSearcher(search_limit).search(
+                        searcher = OperationalizePriorityQueueSearcher(search_limit)
+                        policy = searcher.search(
                             task=task,
                             units=units,
                             candidates=candidates,
@@ -317,6 +320,42 @@ def main() -> None:
                             utility_threshold=args.utility_threshold,
                             progress_callback=on_state_evaluated,
                         )
+                        optimality = None
+                        if args.optimality_check_max_units > 0 and len(units) <= args.optimality_check_max_units:
+                            exhaustive = searcher.exhaustive_best(
+                                task=task,
+                                units=units,
+                                candidates=candidates,
+                                exposure_estimator=exposure_estimator,
+                                utility_estimator=utility_estimator,
+                                utility_threshold=args.utility_threshold,
+                                max_states=args.optimality_max_states,
+                            )
+                            heuristic_exposure = float(policy.exposure.total_exposure)
+                            optimal_exposure = exhaustive.get("optimal_exposure")
+                            gap = (
+                                heuristic_exposure - float(optimal_exposure)
+                                if optimal_exposure is not None and exhaustive.get("complete")
+                                else None
+                            )
+                            optimality = {
+                                "checked": True,
+                                "complete": bool(exhaustive.get("complete")),
+                                "total_states": exhaustive.get("total_states"),
+                                "evaluated_states": exhaustive.get("evaluated_states"),
+                                "heuristic_exposure": heuristic_exposure,
+                                "heuristic_utility": float(policy.utility.utility) if policy.utility is not None else None,
+                                "optimal_feasible": bool(exhaustive.get("feasible")),
+                                "optimal_exposure": optimal_exposure,
+                                "optimal_utility": exhaustive.get("optimal_utility"),
+                                "exposure_gap": gap,
+                                "relative_exposure_gap": (
+                                    gap / float(optimal_exposure)
+                                    if gap is not None and optimal_exposure not in (None, 0.0)
+                                    else None
+                                ),
+                            }
+                            policy.metadata["optimality"] = optimality
                         observation = CloudObservationBuilder().build(task, policy.allocated_units)
                         utility_details = policy.utility.details if policy.utility is not None else {}
                         cloud_response = str(utility_details.get("cloud_response", ""))
@@ -383,6 +422,26 @@ def main() -> None:
         "mean_states_evaluated": _mean([
             float((result.get("search") or {}).get("evaluations", 0)) for result in results
         ]),
+        "optimality": {
+            "checked_samples": sum(
+                1 for result in results
+                if (result.get("search") or {}).get("optimality", {}).get("checked")
+            ),
+            "complete_samples": sum(
+                1 for result in results
+                if (result.get("search") or {}).get("optimality", {}).get("complete")
+            ),
+            "mean_exposure_gap": _mean([
+                float((result.get("search") or {}).get("optimality", {}).get("exposure_gap"))
+                for result in results
+                if (result.get("search") or {}).get("optimality", {}).get("exposure_gap") is not None
+            ]),
+            "max_exposure_gap": max([
+                float((result.get("search") or {}).get("optimality", {}).get("exposure_gap"))
+                for result in results
+                if (result.get("search") or {}).get("optimality", {}).get("exposure_gap") is not None
+            ], default=None),
+        },
         "cloud_model_load_count": cloud_client.model_load_count,
         "cloud_api_calls": cloud_client.api_calls,
         "cloud_backend": cloud_client.diagnostics(),

@@ -56,6 +56,8 @@ def main() -> None:
     parser.add_argument("--device", default=os.getenv("MSI_DEVICE", "cuda"))
     parser.add_argument("--torch-dtype", default=os.getenv("MSI_TORCH_DTYPE", "bf16"))
     parser.add_argument("--max-new-tokens", type=int, default=int(os.getenv("MSI_MAX_NEW_TOKENS", "128")))
+    parser.add_argument("--optimality-check-max-units", type=int, default=0)
+    parser.add_argument("--optimality-max-states", type=int, default=256)
     parser.add_argument("--dependency-mode", default=os.getenv("MSI_DEPENDENCY_MODE", "learned_or_prior"))
     parser.add_argument("--dependency-checkpoint-dir", default=os.getenv("MSI_DEPENDENCY_CHECKPOINT_DIR", "checkpoints"))
     parser.add_argument("--dependency-backbone-path", default=os.getenv("MSI_DEPENDENCY_BACKBONE_PATH", ""))
@@ -91,6 +93,8 @@ def main() -> None:
                 "--device", args.device,
                 "--torch-dtype", args.torch_dtype,
                 "--max-new-tokens", str(args.max_new_tokens),
+                "--optimality-check-max-units", str(args.optimality_check_max_units),
+                "--optimality-max-states", str(args.optimality_max_states),
                 "--max-evaluations", str(budget),
                 "--utility-threshold", str(args.utility_threshold),
                 "--dependency-mode", args.dependency_mode,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import heapq
 import itertools
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -247,6 +248,54 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             }
         )
         return selected
+
+    def exhaustive_best(
+        self,
+        task: dict[str, Any],
+        units: list[dict[str, Any]],
+        candidates: dict[str, list[ActionCandidate]],
+        exposure_estimator: BaseExposureEstimator,
+        utility_estimator: BaseUtilityEstimator,
+        utility_threshold: float,
+        max_states: int = 256,
+    ) -> dict[str, Any]:
+        """Enumerate a small action space to measure heuristic optimality.
+
+        This is intentionally bounded and is used as an evaluation oracle for
+        small IU sets. It does not replace the priority queue for production
+        search.
+        """
+        ladders = [self._action_ladder(unit) for unit in units]
+        total_states = math.prod(len(ladder) for ladder in ladders)
+        complete = total_states <= max_states
+        best_feasible: tuple[float, float, AllocationPolicy] | None = None
+        best_any: tuple[float, float, AllocationPolicy] | None = None
+        evaluated = 0
+        for state in itertools.islice(itertools.product(*ladders), max_states):
+            policy = self._build_policy(task, units, candidates, tuple(state))
+            observation = CloudObservationBuilder().build(task, policy.allocated_units)
+            policy.exposure = exposure_estimator.estimate(observation, policy)
+            policy.utility = utility_estimator.estimate(observation, policy)
+            exposure = float(policy.exposure.total_exposure)
+            utility = float(policy.utility.utility)
+            evaluated += 1
+            if best_any is None or (utility, -exposure) > (best_any[0], -best_any[1]):
+                best_any = (utility, exposure, policy)
+            if utility >= float(utility_threshold) and (
+                best_feasible is None
+                or (exposure, -utility) < (best_feasible[0], -best_feasible[1])
+            ):
+                best_feasible = (exposure, utility, policy)
+        selected = best_feasible[2] if best_feasible is not None else best_any[2] if best_any is not None else None
+        return {
+            "policy": selected,
+            "complete": complete,
+            "total_states": total_states,
+            "evaluated_states": evaluated,
+            "feasible": best_feasible is not None,
+            "optimal_exposure": best_feasible[0] if best_feasible is not None else None,
+            "optimal_utility": best_feasible[1] if best_feasible is not None else best_any[0] if best_any is not None else None,
+        }
 
     @staticmethod
     def _unit_id(unit: dict[str, Any]) -> str:
