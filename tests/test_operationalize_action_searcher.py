@@ -133,6 +133,31 @@ def test_high_dependency_non_context_starts_from_abstract() -> None:
     assert policy.metadata["final_action_map"] == {"I1": "abstract"}
 
 
+def test_exhaustive_best_reports_complete_small_space() -> None:
+    task = {"task_type": "open_ended_chat", "instruction": "answer"}
+    unit = {
+        "id": "I1",
+        "raw_content": "Alice",
+        "semantic_category": "person_name",
+        "privacy_risk": 0.95,
+        "task_dependency": 0.05,
+        "metadata": {"baseline_entity": True},
+    }
+    candidates = ActionCandidateGenerator().generate([unit], task)
+    result = OperationalizePriorityQueueSearcher(max_evaluations=2).exhaustive_best(
+        task=task,
+        units=[unit],
+        candidates=candidates,
+        exposure_estimator=PlaceholderExposureEstimator(),
+        utility_estimator=AnyAbstractUtility(),
+        utility_threshold=0.8,
+        max_states=4,
+    )
+    assert result["complete"] is True
+    assert result["total_states"] == 4
+    assert result["feasible"] is True
+
+
 def test_operationalize_search_queue_uses_measured_exposure() -> None:
     task = {"task_type": "open_ended_chat", "instruction": "answer"}
     units = [

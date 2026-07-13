@@ -31,7 +31,7 @@ Return in JSON format with the result and also one line of explanation:
 OPEN_UTILITY_SYSTEM_PROMPT = OPEN_UTILITY_SYSTEM_PROMPT.replace(
     "Return in JSON format with the result and also one line of explanation:",
     "Return only valid JSON with Result, Score, Dimensions, and Reason:",
-) + "\\nScore must be a numeric value in [0, 1]; PASS means Score >= 0.8."
+) + "\nScore must be a numeric value in [0, 1]; PASS means Score >= 0.8."
 
 
 def _normalise_choice_text(value: Any) -> str:

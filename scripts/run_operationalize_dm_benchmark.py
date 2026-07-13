@@ -11,6 +11,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from tqdm.auto import tqdm
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -22,6 +24,9 @@ from te_msi.pipeline.action_comparison import ActionComparisonRunner, identity_v
 from te_msi.pipeline.model_client import HFChatModelClient
 from te_msi.utility.cache import JSONLCache
 from te_msi.config.env import load_project_env
+from te_msi.dependency.runtime_enricher import RuntimeDependencyEnricher
+from te_msi.parser.ner_llm_parser import NERLLMInformationParser
+from te_msi.schemas import Task
 
 
 DEFAULT_POLICIES = [
@@ -72,6 +77,42 @@ def _mean(values: list[float]) -> float | None:
     return sum(values) / len(values) if values else None
 
 
+def _build_production_parser(args: argparse.Namespace) -> NERLLMInformationParser:
+    parser = NERLLMInformationParser(
+        gliner_model_name=args.gliner_model_path,
+        gliner_threshold=args.gliner_threshold,
+        gliner_device=args.gliner_device,
+        use_llm=False,
+        enable_gliner=args.enable_gliner,
+    )
+    parser.preload()
+    return parser
+
+
+def _parse_with_production_parser(
+    row: dict[str, Any],
+    iu_parser: NERLLMInformationParser,
+    dependency_enricher: RuntimeDependencyEnricher,
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    source_task = row["task"]
+    task = Task(
+        task_id=str(source_task.get("task_id", row.get("sample_id", "baseline"))),
+        task_type=str(source_task.get("task_type", "general_qa")),
+        instruction=str(source_task.get("instruction", row.get("instruction", "answer the user request"))),
+        domain=source_task.get("domain"),
+        utility_threshold=float(source_task.get("utility_threshold", 0.8)),
+        metadata=dict(source_task.get("metadata") or {}),
+    )
+    parsed_task, parsed_units = iu_parser.parse_with_task(str(row["prompt"]), task)
+    units, dependency_diagnostics = dependency_enricher.enrich(
+        parsed_task.to_dict(),
+        str(row["prompt"]),
+        [unit.to_dict() for unit in parsed_units],
+        dataset=str(row.get("dataset", "")).lower(),
+    )
+    return parsed_task.to_dict(), units, dependency_diagnostics
+
+
 def main() -> None:
     load_project_env()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -97,6 +138,16 @@ def main() -> None:
     parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--base-url-env", default="OPENAI_BASE_URL")
     parser.add_argument("--utility-cache", default=None)
+    parser.add_argument("--iu-source", choices=["baseline", "parser_fast"], default="baseline")
+    parser.add_argument("--dependency-mode", choices=["learned_or_prior", "learned", "prior"], default=os.getenv("MSI_DEPENDENCY_MODE", "learned_or_prior"))
+    parser.add_argument("--dependency-checkpoint-dir", default=os.getenv("MSI_DEPENDENCY_CHECKPOINT_DIR", "checkpoints"))
+    parser.add_argument("--dependency-backbone-path", default=os.getenv("MSI_DEPENDENCY_BACKBONE_PATH", ""))
+    parser.add_argument("--dependency-device", default=os.getenv("MSI_DEPENDENCY_DEVICE", "cpu"))
+    parser.add_argument("--enable-gliner", action="store_true")
+    parser.add_argument("--gliner-model-path", default=os.getenv("MSI_GLINER_MODEL_PATH", "urchade/gliner_multi-v2.1"))
+    parser.add_argument("--gliner-threshold", type=float, default=float(os.getenv("MSI_GLINER_THRESHOLD", "0.45")))
+    parser.add_argument("--gliner-device", default=os.getenv("MSI_GLINER_DEVICE", "auto"))
+    parser.add_argument("--no-progress", action="store_true")
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
     if args.max_new_tokens < 1:
@@ -107,6 +158,8 @@ def main() -> None:
         rows = rows[: args.limit]
     if not rows:
         raise ValueError("No benchmark rows found")
+    if args.iu_source == "parser_fast" and not args.embedding_model_path:
+        raise ValueError("--embedding-model-path is required when --iu-source=parser_fast")
     has_open_rows = any(str(row.get("dataset", "")).lower() in {"wildchat", "sharegpt"} for row in rows)
     if args.run_cloud and has_open_rows and "all_retain" not in args.policies:
         raise ValueError("Open-ended utility evaluation requires the all_retain reference policy")
@@ -160,28 +213,56 @@ def main() -> None:
             enable_semantic_embeddings=not args.disable_semantic_embeddings,
         )
         shared_fast_tie = FastTIEEstimator(config)
+    production_parser = _build_production_parser(args) if args.iu_source == "parser_fast" else None
+    dependency_enricher = (
+        RuntimeDependencyEnricher(
+            checkpoint_dir=args.dependency_checkpoint_dir,
+            backbone_path=args.dependency_backbone_path or args.embedding_model_path,
+            device=args.dependency_device,
+            mode=args.dependency_mode,
+        )
+        if args.iu_source == "parser_fast"
+        else None
+    )
     counts = defaultdict(int)
     utility_values: dict[str, list[float]] = defaultdict(list)
     exposure_values: dict[str, list[float]] = defaultdict(list)
+    dataset_utility_values: dict[tuple[str, str], list[float]] = defaultdict(list)
+    dataset_exposure_values: dict[tuple[str, str], list[float]] = defaultdict(list)
     written = 0
     failures = 0
     try:
         with output_path.open("w", encoding="utf-8") as handle:
-            for row in rows:
+            progress = tqdm(rows, desc="TE-MSI baselines", unit="sample", disable=args.no_progress)
+            for row in progress:
                 try:
+                    dependency_diagnostics = None
+                    if production_parser is not None and dependency_enricher is not None:
+                        parsed_task, parsed_units, dependency_diagnostics = _parse_with_production_parser(
+                            row, production_parser, dependency_enricher
+                        )
+                        parsed_input = {
+                            "task": parsed_task,
+                            "prompt": row["prompt"],
+                            "information_units": parsed_units,
+                            "dataset": row["dataset"],
+                            "gold": row["gold"],
+                        }
+                    else:
+                        parsed_input = {
+                            "task": row["task"],
+                            "prompt": row["prompt"],
+                            "information_units": row["information_units"],
+                            "dataset": row["dataset"],
+                            "gold": row["gold"],
+                        }
                     result = runner.run(
                         prompt=str(row["prompt"]),
                         task_type=str(row["task"]["task_type"]),
                         instruction=str(row["instruction"]),
                         domain=str(row["task"].get("domain") or "auto"),
                         policy_names=list(args.policies),
-                        parsed_input={
-                            "task": row["task"],
-                            "prompt": row["prompt"],
-                            "information_units": row["information_units"],
-                            "dataset": row["dataset"],
-                            "gold": row["gold"],
-                        },
+                        parsed_input=parsed_input,
                         shared_cloud_client=shared_cloud_client,
                         shared_fast_tie_estimator=shared_fast_tie,
                     )
@@ -226,14 +307,18 @@ def main() -> None:
                                 "dry_run": not args.run_cloud,
                                 "gpt_judge_deferred": not args.run_cloud,
                                 "baseline": "Operationalize-Data-Minimization",
+                                "iu_source": args.iu_source,
+                                "dependency_enrichment": dependency_diagnostics,
                             },
                         }
                         handle.write(json.dumps(output_row, ensure_ascii=False) + "\n")
                         counts[(row["dataset"], policy_name)] += 1
                         if isinstance(utility.get("local_utility_score"), (int, float)):
                             utility_values[policy_name].append(float(utility["local_utility_score"]))
+                            dataset_utility_values[(str(row["dataset"]), policy_name)].append(float(utility["local_utility_score"]))
                         if isinstance(exposure.get("total_exposure"), (int, float)):
                             exposure_values[policy_name].append(float(exposure["total_exposure"]))
+                            dataset_exposure_values[(str(row["dataset"]), policy_name)].append(float(exposure["total_exposure"]))
                         written += 1
                 except Exception as exc:
                     failures += 1
@@ -244,6 +329,30 @@ def main() -> None:
         if shared_cloud_client is not None:
             shared_cloud_client.unload()
 
+    dataset_policy_summary: dict[str, dict[str, dict[str, Any]]] = {}
+    for dataset in sorted({str(row.get("dataset")) for row in rows}):
+        dataset_policy_summary[dataset] = {}
+        retain_exposure = _mean(dataset_exposure_values[(dataset, "all_retain")])
+        retain_utility = _mean(dataset_utility_values[(dataset, "all_retain")])
+        for policy in args.policies:
+            mean_exposure = _mean(dataset_exposure_values[(dataset, policy)])
+            mean_utility = _mean(dataset_utility_values[(dataset, policy)])
+            dataset_policy_summary[dataset][policy] = {
+                "rows": len(dataset_utility_values[(dataset, policy)]),
+                "mean_fast_tie": mean_exposure,
+                "mean_utility": mean_utility,
+                "exposure_reduction_vs_all_retain": (
+                    1.0 - mean_exposure / retain_exposure
+                    if mean_exposure is not None and retain_exposure not in (None, 0.0)
+                    else None
+                ),
+                "utility_retention_vs_all_retain": (
+                    mean_utility / retain_utility
+                    if mean_utility is not None and retain_utility not in (None, 0.0)
+                    else None
+                ),
+            }
+
     summary = {
         "input": str(args.input),
         "rows": len(rows),
@@ -253,6 +362,15 @@ def main() -> None:
         "datasets": sorted({str(row.get("dataset")) for row in rows}),
         "dry_run": not args.run_cloud,
         "gpt_judge_deferred": not args.run_cloud,
+        "iu_source": args.iu_source,
+        "dataset_policy_summary": dataset_policy_summary,
+        "dependency_enrichment": {
+            "mode": args.dependency_mode,
+            "model_load_count": dependency_enricher.model_load_count if dependency_enricher is not None else 0,
+            "learned_domains": sorted(dependency_enricher.learned_domains) if dependency_enricher is not None else [],
+            "prior_domains": sorted(dependency_enricher.prior_domains) if dependency_enricher is not None else [],
+            "fallback_reasons": dependency_enricher.fallback_reasons if dependency_enricher is not None else [],
+        },
         "policy_summary": [
             {
                 "policy_name": policy,
