@@ -192,6 +192,19 @@ def _correct_answer(choices: list[str], correct_choice: Any) -> str:
     return choices[index] if 0 <= index < len(choices) else ""
 
 
+def _normalise_correct_choice(dataset: str, correct_choice: Any, choice_count: int) -> int | None:
+    """Convert source answer conventions to TE-MSI's zero-based index."""
+    try:
+        index = int(correct_choice)
+    except (TypeError, ValueError):
+        return None
+    # Operationalize MedQA stores answer numbers in the range 1..N;
+    # CaseHOLD already uses zero-based indices.
+    if dataset == "medqa":
+        index -= 1
+    return index if 0 <= index < choice_count else None
+
+
 def _sample_id(dataset: str, record: dict[str, Any], line_number: int) -> str:
     for key in ("question_id", "conversation_hash", "conversation_id", "index"):
         value = record.get(key)
@@ -303,7 +316,8 @@ def normalize_operationalize_record(
         )
 
     choices = [str(value) for value in record.get("choices", []) if value is not None]
-    correct_choice = record.get("correct_choice")
+    source_correct_choice = record.get("correct_choice")
+    correct_choice = _normalise_correct_choice(dataset, source_correct_choice, len(choices))
     reference = record.get("final_result")
     if isinstance(reference, (dict, list)):
         reference = json.dumps(reference, ensure_ascii=False)
@@ -330,6 +344,8 @@ def normalize_operationalize_record(
             "options": choices,
             "correct_choice": correct_choice,
             "correct_answer": _correct_answer(choices, correct_choice),
+            "source_correct_choice": source_correct_choice,
+            "source_choice_indexing": "one_based" if dataset == "medqa" else "zero_based",
             "reference_response": str(reference or ""),
         },
         "baseline": {

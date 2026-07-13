@@ -29,6 +29,20 @@ class FakeClient:
         self.chat = SimpleNamespace(completions=FakeCompletions())
 
 
+class ContinuousFakeCompletions(FakeCompletions):
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(
+            model="gpt-4o-test",
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({
+                "Score": 0.65,
+                "Dimensions": {"coverage": 0.7, "correctness": 0.6, "completeness": 0.65},
+                "Reason": "partially complete",
+            })))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=3, total_tokens=13),
+        )
+
+
 def test_open_utility_matches_baseline_prompt_and_uses_cache(tmp_path) -> None:
     client = FakeClient()
     judge = OperationalizeOpenUtilityJudge(
@@ -61,3 +75,15 @@ def test_closed_dataset_uses_official_choice_without_open_judge() -> None:
     assert result["estimator"] == "official_multiple_choice_accuracy_v1"
     assert result["passed"] is True
     assert result["utility"] == 1.0
+
+
+def test_open_utility_accepts_continuous_score() -> None:
+    judge = OperationalizeOpenUtilityJudge(
+        api_key="test",
+        client=SimpleNamespace(chat=SimpleNamespace(completions=ContinuousFakeCompletions())),
+        sleep_fn=lambda _: None,
+    )
+    result = judge.judge("user prompt", "reference answer", "partial answer")
+    assert result["utility"] == 0.65
+    assert result["passed"] is False
+    assert result["dimensions"]["coverage"] == 0.7
