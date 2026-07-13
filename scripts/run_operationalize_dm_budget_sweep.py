@@ -67,6 +67,20 @@ def main() -> None:
     parser.add_argument("--utility-cache", default=None)
     parser.add_argument("--limit", type=int, default=None, help="Optional smoke-test row limit")
     parser.add_argument("--run-local-refine", action="store_true")
+    parser.add_argument("--audit-top-k", type=int, default=0)
+    parser.add_argument("--audit-candidate-pools", default=None)
+    parser.add_argument("--audit-attacker-model-path", default=None)
+    parser.add_argument("--audit-attacker-device", default="cuda")
+    parser.add_argument("--audit-attacker-dtype", default="bf16")
+    parser.add_argument("--audit-mode", choices=["strict", "hybrid"], default="strict")
+    parser.add_argument(
+        "--audit-posterior-source",
+        choices=["request", "request_response", "minimal_cloud_request"],
+        default="request",
+    )
+    parser.add_argument("--audit-cache", default=None)
+    parser.add_argument("--audit-minimum-attack-coverage", type=float, default=None)
+    parser.add_argument("--audit-include-candidate-scores", action="store_true")
     parser.add_argument("--no-progress", action="store_true")
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
@@ -103,6 +117,24 @@ def main() -> None:
                 "--cloud-response-cache", cloud_response_cache,
                 "--utility-cache", utility_cache,
             ]
+            if args.audit_top_k:
+                command.extend(["--audit-top-k", str(args.audit_top_k)])
+            if args.audit_candidate_pools:
+                command.extend(["--audit-candidate-pools", args.audit_candidate_pools])
+            if args.audit_attacker_model_path:
+                command.extend(["--audit-attacker-model-path", args.audit_attacker_model_path])
+            command.extend([
+                "--audit-attacker-device", args.audit_attacker_device,
+                "--audit-attacker-dtype", args.audit_attacker_dtype,
+                "--audit-mode", args.audit_mode,
+                "--audit-posterior-source", args.audit_posterior_source,
+            ])
+            if args.audit_cache:
+                command.extend(["--audit-cache", args.audit_cache])
+            if args.audit_minimum_attack_coverage is not None:
+                command.extend(["--audit-minimum-attack-coverage", str(args.audit_minimum_attack_coverage)])
+            if args.audit_include_candidate_scores:
+                command.append("--audit-include-candidate-scores")
             if args.embedding_model_path:
                 command.extend(["--embedding-model-path", args.embedding_model_path])
             if args.local_model_path:
@@ -126,6 +158,7 @@ def main() -> None:
                     "utility_pass_rate": summary.get("utility_pass_rate"),
                     "mean_fast_tie": summary.get("mean_fast_tie"),
                     "mean_states_evaluated": summary.get("mean_states_evaluated"),
+                    "audit_rerank": summary.get("audit_rerank"),
                     "cloud_api_calls": summary.get("cloud_api_calls"),
                     "open_utility_api_calls": (summary.get("open_utility_judge") or {}).get("api_calls"),
                     "dependency_enrichment": summary.get("dependency_enrichment"),

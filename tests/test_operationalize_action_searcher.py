@@ -233,3 +233,34 @@ def test_operationalize_search_reports_state_progress() -> None:
     )
 
     assert [item["evaluations"] for item in states] == [1, 2]
+
+
+def test_operationalize_search_retains_multiple_fast_tie_candidates() -> None:
+    task = {"task_type": "open_ended_chat", "instruction": "answer"}
+    unit = {
+        "id": "I1",
+        "raw_content": "Alice",
+        "semantic_category": "person_name",
+        "privacy_risk": 0.95,
+        "task_dependency": 0.05,
+        "metadata": {"baseline_entity": True},
+    }
+    candidates = ActionCandidateGenerator().generate([unit], task)
+    policy = OperationalizePriorityQueueSearcher(
+        max_evaluations=None,
+        candidate_top_k=2,
+    ).search(
+        task=task,
+        units=[unit],
+        candidates=candidates,
+        exposure_estimator=PlaceholderExposureEstimator(),
+        utility_estimator=AnyAbstractUtility(),
+        utility_threshold=0.8,
+    )
+
+    assert policy.metadata["candidate_top_k"] == 2
+    assert policy.metadata["fast_tie_candidate_count"] == 2
+    assert [candidate["state"]["I1"] for candidate in policy.metadata["fast_tie_candidates"]] == [
+        "abstract",
+        "retain",
+    ]

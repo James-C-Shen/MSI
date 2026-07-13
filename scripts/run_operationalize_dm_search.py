@@ -19,6 +19,12 @@ if str(ROOT) not in sys.path:
 from te_msi.allocation.candidate_generator import ActionCandidateGenerator
 from te_msi.allocation.cloud_observation import CloudObservationBuilder
 from te_msi.allocation.searcher import OperationalizePriorityQueueSearcher
+from te_msi.audit.attack_cache import AttackCache
+from te_msi.audit.candidate_pools import CandidatePoolBuilder
+from te_msi.audit.config import load_audit_config
+from te_msi.audit.audit_tie import AuditTIEEstimator
+from te_msi.audit.logprob_scorer import CandidateLogProbScorer
+from te_msi.audit.reranker import AuditTIEReranker
 from te_msi.baseline.operationalize_search import (
     CloudSearchUtilityEstimator,
     FastTIESearchExposureEstimator,
@@ -98,6 +104,58 @@ def _refine_reference(
     )
 
 
+def _build_audit_reranker(
+    args: argparse.Namespace,
+    output_dir: Path,
+    local_client: HFChatModelClient | None,
+) -> AuditTIEReranker | None:
+    if args.audit_top_k <= 0:
+        return None
+    config = load_audit_config()
+    pool = CandidatePoolBuilder.load(args.audit_candidate_pools)
+    attacker = config["attacker"]
+    shared_model = None
+    shared_tokenizer = None
+    if (
+        local_client is not None
+        and Path(local_client.model_path).resolve() == Path(args.audit_attacker_model_path).resolve()
+        and local_client.model is not None
+        and local_client.tokenizer is not None
+        and str(local_client.device) == str(args.audit_attacker_device)
+    ):
+        # The local refinement model and the Audit-TIE attacker are often the
+        # same Qwen checkpoint. Reuse the loaded weights to avoid a second GPU
+        # copy during the two-stage pipeline.
+        shared_model = local_client.model
+        shared_tokenizer = local_client.tokenizer
+    scorer = CandidateLogProbScorer(
+        args.audit_attacker_model_path,
+        device=args.audit_attacker_device,
+        dtype=args.audit_attacker_dtype,
+        batch_size=int(attacker["batch_size"]),
+        max_prompt_length=int(attacker["max_prompt_length"]),
+        max_candidate_tokens=int(attacker["max_candidate_tokens"]),
+        temperature=float(attacker["candidate_temperature"]),
+        model=shared_model,
+        tokenizer=shared_tokenizer,
+    )
+    if shared_model is not None:
+        scorer.model_load_count = max(1, int(local_client.model_load_count))
+    audit_cache = args.audit_cache or str(output_dir / "audit_tie_cache.jsonl")
+    estimator = AuditTIEEstimator(
+        attacker_model_path=args.audit_attacker_model_path,
+        candidate_pool=pool,
+        scorer=scorer,
+        cache=AttackCache(audit_cache),
+        config=config,
+        mode=args.audit_mode,
+        posterior_source=args.audit_posterior_source,
+        include_candidate_scores=args.audit_include_candidate_scores,
+        minimum_attack_coverage=args.audit_minimum_attack_coverage,
+    )
+    return AuditTIEReranker(estimator, strict=args.audit_mode == "strict")
+
+
 def main() -> None:
     load_project_env()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -122,6 +180,25 @@ def main() -> None:
     parser.add_argument("--utility-cache", default=None)
     parser.add_argument("--cloud-response-cache", default=None)
     parser.add_argument("--run-local-refine", action="store_true")
+    parser.add_argument(
+        "--audit-top-k",
+        type=int,
+        default=0,
+        help="Audit and rerank this many Fast-TIE-feasible candidates; 0 keeps the legacy first-feasible behavior",
+    )
+    parser.add_argument("--audit-candidate-pools", default=None)
+    parser.add_argument("--audit-attacker-model-path", default=None)
+    parser.add_argument("--audit-attacker-device", default="cuda")
+    parser.add_argument("--audit-attacker-dtype", default="bf16")
+    parser.add_argument("--audit-mode", choices=["strict", "hybrid"], default="strict")
+    parser.add_argument(
+        "--audit-posterior-source",
+        choices=["request", "request_response", "minimal_cloud_request"],
+        default="request",
+    )
+    parser.add_argument("--audit-cache", default=None)
+    parser.add_argument("--audit-minimum-attack-coverage", type=float, default=None)
+    parser.add_argument("--audit-include-candidate-scores", action="store_true")
     parser.add_argument("--dependency-mode", choices=["learned_or_prior", "learned", "prior"], default=os.getenv("MSI_DEPENDENCY_MODE", "learned_or_prior"))
     parser.add_argument("--dependency-checkpoint-dir", default=os.getenv("MSI_DEPENDENCY_CHECKPOINT_DIR", "checkpoints"))
     parser.add_argument("--dependency-backbone-path", default=os.getenv("MSI_DEPENDENCY_BACKBONE_PATH", ""))
@@ -136,6 +213,12 @@ def main() -> None:
     args = parser.parse_args()
     if args.max_new_tokens < 1 or args.max_evaluations < 0:
         raise ValueError("Generation limit must be positive and search limit cannot be negative")
+    if args.audit_top_k < 0:
+        raise ValueError("--audit-top-k cannot be negative")
+    if args.audit_top_k > 0 and not args.audit_candidate_pools:
+        raise ValueError("--audit-candidate-pools is required when --audit-top-k is enabled")
+    if args.audit_top_k > 0 and not args.audit_attacker_model_path:
+        raise ValueError("--audit-attacker-model-path is required when --audit-top-k is enabled")
     if not 0.0 <= args.utility_threshold <= 1.0:
         raise ValueError("--utility-threshold must be in [0, 1]")
     if not args.embedding_model_path:
@@ -202,6 +285,13 @@ def main() -> None:
     if local_client is not None:
         print("[startup] loading local refinement model...", file=sys.stderr, flush=True)
         local_client.preload()
+    audit_reranker = _build_audit_reranker(args, output_dir, local_client)
+    if audit_reranker is not None:
+        print(
+            f"[startup] Audit-TIE reranker ready; retaining top-{args.audit_top_k} Fast-TIE candidates.",
+            file=sys.stderr,
+            flush=True,
+        )
     print(
         f"[startup] models ready; starting search over {len(rows)} samples.",
         file=sys.stderr,
@@ -310,7 +400,10 @@ def main() -> None:
                             )
                             progress.refresh()
 
-                        searcher = OperationalizePriorityQueueSearcher(search_limit)
+                        searcher = OperationalizePriorityQueueSearcher(
+                            search_limit,
+                            candidate_top_k=max(1, args.audit_top_k),
+                        )
                         policy = searcher.search(
                             task=task,
                             units=units,
@@ -356,11 +449,89 @@ def main() -> None:
                                 ),
                             }
                             policy.metadata["optimality"] = optimality
-                        observation = CloudObservationBuilder().build(task, policy.allocated_units)
-                        utility_details = policy.utility.details if policy.utility is not None else {}
-                        cloud_response = str(utility_details.get("cloud_response", ""))
-                        final_response = str(utility_details.get("final_response", cloud_response))
-                        exposure_details = policy.exposure.details if policy.exposure is not None else {}
+                        audit_rerank = None
+                        selected_snapshot = None
+                        if audit_reranker is not None:
+                            candidates_for_audit = list(policy.metadata.get("fast_tie_candidates") or [])
+                            if candidates_for_audit:
+                                audit_rerank = audit_reranker.rerank(
+                                    {
+                                        "sample_id": row["sample_id"],
+                                        "dataset": dataset,
+                                        "prompt": row["prompt"],
+                                        "task": task,
+                                        "gold": row.get("gold", {}),
+                                        "information_units": units,
+                                    },
+                                    candidates_for_audit,
+                                )
+                                selected_snapshot = audit_rerank["selected_candidate"]
+                            else:
+                                audit_rerank = {
+                                    "selected_candidate": None,
+                                    "selected_audit_tie": None,
+                                    "selected_fast_tie_rank": None,
+                                    "selected_audit_rank": None,
+                                    "candidate_count": 0,
+                                    "finite_candidate_count": 0,
+                                    "fallback": "no_fast_tie_feasible_candidate",
+                                    "candidate_evaluations": [],
+                                }
+                            if selected_snapshot is not None:
+                                selected_allocation = dict(selected_snapshot["allocation_policy"])
+                                selected_metadata = dict(selected_allocation.get("metadata") or {})
+                                selected_metadata["audit_rerank"] = {
+                                    "selected_fast_tie_rank": audit_rerank.get("selected_fast_tie_rank"),
+                                    "selected_audit_rank": audit_rerank.get("selected_audit_rank"),
+                                }
+                                selected_allocation["metadata"] = selected_metadata
+                                policy_dict = selected_allocation
+                                observation_dict = dict(selected_snapshot["cloud_observation"])
+                                cloud_response = str(selected_snapshot.get("cloud_response", ""))
+                                final_response = str(selected_snapshot.get("final_response", cloud_response))
+                                exposure_details = {"fast_tie": selected_snapshot.get("fast_tie")}
+                                utility_details = {"evaluation": selected_snapshot.get("utility")}
+                                selected_search = dict(policy.metadata)
+                                selected_search["final_action_map"] = {
+                                    str(unit.get("unit_id")): str(unit.get("action"))
+                                    for unit in (policy_dict.get("allocated_units") or [])
+                                }
+                                selected_search["audit_rerank"] = {
+                                    "enabled": True,
+                                    "top_k_requested": args.audit_top_k,
+                                    "candidate_count": audit_rerank.get("candidate_count"),
+                                    "finite_candidate_count": audit_rerank.get("finite_candidate_count"),
+                                    "selected_fast_tie_rank": audit_rerank.get("selected_fast_tie_rank"),
+                                    "selected_audit_rank": audit_rerank.get("selected_audit_rank"),
+                                    "fallback": audit_rerank.get("fallback"),
+                                    "candidate_evaluations": audit_rerank.get("candidate_evaluations", []),
+                                }
+                                search_metadata = selected_search
+                            else:
+                                policy_dict = policy.to_dict()
+                                observation = CloudObservationBuilder().build(task, policy.allocated_units)
+                                observation_dict = observation.to_dict()
+                                utility_details = policy.utility.details if policy.utility is not None else {}
+                                cloud_response = str(utility_details.get("cloud_response", ""))
+                                final_response = str(utility_details.get("final_response", cloud_response))
+                                exposure_details = policy.exposure.details if policy.exposure is not None else {}
+                                search_metadata = dict(policy.metadata)
+                                search_metadata["audit_rerank"] = {
+                                    "enabled": True,
+                                    "top_k_requested": args.audit_top_k,
+                                    "candidate_count": 0,
+                                    "finite_candidate_count": 0,
+                                    "fallback": "no_fast_tie_feasible_candidate",
+                                }
+                        else:
+                            policy_dict = policy.to_dict()
+                            observation = CloudObservationBuilder().build(task, policy.allocated_units)
+                            observation_dict = observation.to_dict()
+                            utility_details = policy.utility.details if policy.utility is not None else {}
+                            cloud_response = str(utility_details.get("cloud_response", ""))
+                            final_response = str(utility_details.get("final_response", cloud_response))
+                            exposure_details = policy.exposure.details if policy.exposure is not None else {}
+                            search_metadata = policy.metadata
                         result = {
                             "status": "ok",
                             "sample_id": row["sample_id"],
@@ -370,22 +541,35 @@ def main() -> None:
                             "task": task,
                             "gold": row.get("gold", {}),
                             "information_units": units,
-                            "allocation_policy": policy.to_dict(),
-                            "cloud_observation": observation.to_dict(),
+                            "allocation_policy": policy_dict,
+                            "cloud_observation": observation_dict,
                             "minimal_cloud_request": utility_details.get("minimal_cloud_request"),
                             "cloud_response": cloud_response,
                             "final_response": final_response,
                             "fast_tie": exposure_details.get("fast_tie"),
                             "utility": utility_details.get("evaluation"),
-                            "search": policy.metadata,
+                            "search": search_metadata,
                             "reference_response": reference_response if dataset in OPEN_DATASETS else None,
                             "diagnostics": {
                                 "exposure_calls": exposure_estimator.calls,
                                 "utility": utility_estimator.diagnostics(),
                                 "local_refine": local_client is not None,
                                 "dependency_enrichment": dependency_diagnostics,
+                                "audit_rerank": (
+                                    {
+                                        "enabled": audit_reranker is not None,
+                                        "candidate_count": audit_rerank.get("candidate_count"),
+                                        "selected_fast_tie_rank": audit_rerank.get("selected_fast_tie_rank"),
+                                        "selected_audit_rank": audit_rerank.get("selected_audit_rank"),
+                                    }
+                                    if audit_rerank is not None
+                                    else {"enabled": False}
+                                ),
                             },
                         }
+                        if audit_rerank is not None:
+                            result["audit_tie"] = audit_rerank["selected_audit_tie"]
+                            result["audit_rerank"] = audit_rerank
                         handle.write(json.dumps(result, ensure_ascii=False) + "\n")
                         handle.flush()
                         results.append(result)
@@ -420,6 +604,32 @@ def main() -> None:
         "utility_pass_rate": _mean([
             float(bool((result.get("utility") or {}).get("passed"))) for result in results
         ]),
+        "audit_rerank": {
+            "enabled": audit_reranker is not None,
+            "mean_audit_tie": _mean([
+                float((result.get("audit_tie") or {}).get("total_exposure"))
+                for result in results
+                if (result.get("audit_tie") or {}).get("total_exposure") is not None
+            ]),
+            "audit_selection_rate": _mean([
+                float(bool(result.get("audit_tie"))) for result in results
+            ]) if audit_reranker is not None else None,
+            "mean_candidates_evaluated": _mean([
+                float((result.get("audit_rerank") or {}).get("candidate_count", 0))
+                for result in results
+                if result.get("audit_rerank") is not None
+            ]),
+            "mean_selected_fast_tie_rank": _mean([
+                float((result.get("audit_rerank") or {}).get("selected_fast_tie_rank"))
+                for result in results
+                if (result.get("audit_rerank") or {}).get("selected_fast_tie_rank") is not None
+            ]),
+            "attacker": (
+                audit_reranker.estimator.scorer.diagnostics()
+                if audit_reranker is not None
+                else None
+            ),
+        },
         "mean_states_evaluated": _mean([
             float((result.get("search") or {}).get("evaluations", 0)) for result in results
         ]),

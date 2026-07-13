@@ -128,10 +128,13 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
     one unit toward a less transformed action.
     """
 
-    def __init__(self, max_evaluations: int | None = 128) -> None:
+    def __init__(self, max_evaluations: int | None = 128, candidate_top_k: int = 1) -> None:
         if max_evaluations is not None and max_evaluations < 1:
             raise ValueError("max_evaluations must be positive")
+        if candidate_top_k < 1:
+            raise ValueError("candidate_top_k must be positive")
         self.max_evaluations = int(max_evaluations) if max_evaluations is not None else None
+        self.candidate_top_k = int(candidate_top_k)
 
     def search(
         self,
@@ -171,6 +174,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         evaluations: list[dict[str, Any]] = []
         best: tuple[float, float, AllocationPolicy] | None = None
         satisfied_policy: AllocationPolicy | None = None
+        feasible_candidates: list[tuple[AllocationPolicy, Any, tuple[str, ...]]] = []
 
         while queue and (
             self.max_evaluations is None or len(evaluations) < self.max_evaluations
@@ -204,8 +208,15 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             if best is None or (utility, -exposure) > (best[0], -best[1]):
                 best = (utility, exposure, policy)
             if utility >= float(utility_threshold):
-                satisfied_policy = policy
-                break
+                if satisfied_policy is None:
+                    satisfied_policy = policy
+                feasible_candidates.append((policy, observation, state))
+                # The original search returns at the first feasible state.
+                # A larger candidate_top_k deliberately keeps searching so a
+                # later Audit-TIE stage can rerank several Fast-TIE-feasible
+                # states.
+                if len(feasible_candidates) >= self.candidate_top_k:
+                    break
 
             for index, unit in enumerate(units):
                 ladder = ladders[self._unit_id(unit)]
@@ -222,6 +233,29 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 heapq.heappush(queue, (priority, steps + 1, next(counter), next_state_tuple))
 
         selected = satisfied_policy or (best[2] if best is not None else self._build_policy(task, units, candidates, initial))
+        candidate_snapshots: list[dict[str, Any]] = []
+        for rank, (candidate_policy, candidate_observation, candidate_state) in enumerate(
+            feasible_candidates, start=1
+        ):
+            allocation = candidate_policy.to_dict()
+            candidate_metadata = dict(allocation.get("metadata") or {})
+            candidate_metadata.pop("fast_tie_candidates", None)
+            allocation["metadata"] = candidate_metadata
+            exposure_details = candidate_policy.exposure.details if candidate_policy.exposure else {}
+            utility_details = candidate_policy.utility.details if candidate_policy.utility else {}
+            candidate_snapshots.append(
+                {
+                    "fast_tie_rank": rank,
+                    "state": self._state_map(units, candidate_state),
+                    "allocation_policy": allocation,
+                    "cloud_observation": candidate_observation.to_dict(),
+                    "minimal_cloud_request": exposure_details.get("minimal_cloud_request"),
+                    "cloud_response": utility_details.get("cloud_response", ""),
+                    "final_response": utility_details.get("final_response", ""),
+                    "fast_tie": exposure_details.get("fast_tie"),
+                    "utility": utility_details.get("evaluation"),
+                }
+            )
         selected.metadata.update(
             {
                 "search_algorithm": "operationalize_priority_queue_v1",
@@ -230,6 +264,9 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                     selected.utility is not None and selected.utility.utility >= float(utility_threshold)
                 ),
                 "max_evaluations": self.max_evaluations,
+                "candidate_top_k": self.candidate_top_k,
+                "fast_tie_candidate_count": len(candidate_snapshots),
+                "fast_tie_candidates": candidate_snapshots,
                 "evaluations": len(evaluations),
                 "exposure_evaluations": len(prepared),
                 "visited_states": len(visited),
