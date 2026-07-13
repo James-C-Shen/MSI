@@ -32,6 +32,12 @@ VALID_ACTIONS = {
 }
 
 
+# Stable behavior contract for the request-boundary-aware estimator. Bumping
+# this value requires a corresponding acceptance review; it is intentionally
+# independent of the broader Fast-TIE estimator version.
+DIRECT_VISIBILITY_ESTIMATOR_VERSION = "direct_visibility_v2"
+
+
 ACTION_ALIASES = {
     "0": "local",
     "1": "abstract",
@@ -656,6 +662,7 @@ def estimate_direct_visibility(
             reason = prior_source
 
     return clamp(score), {
+        "estimator_version": DIRECT_VISIBILITY_ESTIMATOR_VERSION,
         "reason": reason,
 
         "action": action,

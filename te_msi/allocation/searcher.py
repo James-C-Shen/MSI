@@ -23,6 +23,19 @@ IDENTITY_CATEGORIES = {
 }
 
 
+# Search expansion order only. It does not define a total privacy ordering.
+# In particular, ABSTRACT and OBFUSCATE may have either ordering depending on
+# category, transform strategy, and transformed content.
+ACTION_EXPANSION_ORDER = ("local", "obfuscate", "abstract", "retain")
+
+# Deprecated compatibility alias. New code must use ACTION_EXPANSION_ORDER and
+# must not infer exposure from an action's position in this tuple.
+ACTION_LADDER = ACTION_EXPANSION_ORDER
+
+NEIGHBOR_MODES = frozenset({"ordered_forward", "all_actions"})
+TRANSFORMED_ACTIONS = frozenset({"abstract", "obfuscate"})
+
+
 class BaseConstrainedActionSearcher:
     def search(
         self,
@@ -131,17 +144,35 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
     redact/abstract transformation and relaxes one entity at a time when the
     transformed answer fails the utility check. Here the same state search is
     expressed over MSI's four actions and its estimator interfaces. A state is
-    an action assignment for all information units; neighboring states advance
-    one unit toward a less transformed action.
+    an action assignment for all information units. By default, neighboring
+    states move one unit to the next action in a heuristic expansion order.
+    Queue priority always comes from actual Fast-TIE exposure; action position
+    does not imply monotonic exposure.
     """
 
-    def __init__(self, max_evaluations: int | None = 128, candidate_top_k: int = 1) -> None:
+    def __init__(
+        self,
+        max_evaluations: int | None = 128,
+        candidate_top_k: int = 1,
+        neighbor_mode: str = "ordered_forward",
+        max_generated_states: int | None = None,
+    ) -> None:
         if max_evaluations is not None and max_evaluations < 1:
             raise ValueError("max_evaluations must be positive")
         if candidate_top_k < 1:
             raise ValueError("candidate_top_k must be positive")
+        if neighbor_mode not in NEIGHBOR_MODES:
+            raise ValueError(
+                f"neighbor_mode must be one of {sorted(NEIGHBOR_MODES)}"
+            )
+        if max_generated_states is not None and max_generated_states < 1:
+            raise ValueError("max_generated_states must be positive")
         self.max_evaluations = int(max_evaluations) if max_evaluations is not None else None
         self.candidate_top_k = int(candidate_top_k)
+        self.neighbor_mode = neighbor_mode
+        self.max_generated_states = (
+            int(max_generated_states) if max_generated_states is not None else None
+        )
 
     def search(
         self,
@@ -153,17 +184,18 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         utility_threshold: float,
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> AllocationPolicy:
-        ladders = {
-            self._unit_id(unit): self._action_ladder(unit)
+        action_orders = {
+            self._unit_id(unit): self._action_expansion_order(unit)
             for unit in units
         }
         initial = tuple(
-            self._initial_action(unit, ladders[self._unit_id(unit)])
+            self._initial_action(unit, action_orders[self._unit_id(unit)])
             for unit in units
         )
         queue: list[tuple[float, int, int, tuple[str, ...]]] = []
         counter = itertools.count()
         prepared: dict[tuple[str, ...], tuple[AllocationPolicy, Any]] = {}
+        state_origins: dict[tuple[str, ...], dict[str, Any]] = {}
 
         def prepare_state(state: tuple[str, ...]) -> tuple[AllocationPolicy, Any]:
             cached = prepared.get(state)
@@ -194,14 +226,32 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             policy.utility = utility_estimator.estimate(observation, policy)
             utility = float(policy.utility.utility)
             exposure = float(policy.exposure.total_exposure)
-            evaluations.append(
-                {
-                    "state": self._state_map(units, state),
-                    "utility": utility,
-                    "exposure": exposure,
-                    "utility_constraint_satisfied": utility >= float(utility_threshold),
-                }
+            trace_item: dict[str, Any] = {
+                "state": self._state_map(units, state),
+                "utility": utility,
+                "exposure": exposure,
+                "utility_constraint_satisfied": utility >= float(utility_threshold),
+            }
+            origin = state_origins.get(state)
+            if origin is not None:
+                trace_item.update(origin)
+            fast_tie_details = (
+                policy.exposure.details.get("fast_tie")
+                if policy.exposure is not None
+                and isinstance(policy.exposure.details, dict)
+                else None
             )
+            if isinstance(fast_tie_details, dict):
+                direct_visibility_by_unit = {
+                    str(unit.get("unit_id")): float(unit["direct_visibility"])
+                    for unit in fast_tie_details.get("unit_exposures", [])
+                    if isinstance(unit, dict)
+                    and unit.get("unit_id") is not None
+                    and unit.get("direct_visibility") is not None
+                }
+                if direct_visibility_by_unit:
+                    trace_item["direct_visibility_by_unit"] = direct_visibility_by_unit
+            evaluations.append(trace_item)
             if progress_callback is not None:
                 progress_callback(
                     {
@@ -225,18 +275,30 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 if len(feasible_candidates) >= self.candidate_top_k:
                     break
 
-            for index, unit in enumerate(units):
-                ladder = ladders[self._unit_id(unit)]
-                current_index = ladder.index(state[index])
-                if current_index + 1 >= len(ladder):
-                    continue
-                next_state = list(state)
-                next_state[index] = ladder[current_index + 1]
-                next_state_tuple = tuple(next_state)
+            ordered_action_values = tuple(
+                action_orders[self._unit_id(unit)] for unit in units
+            )
+            for next_state_tuple, index, old_action, new_action in self._generate_neighbors(
+                state,
+                ordered_action_values,
+            ):
                 if next_state_tuple in visited or next_state_tuple in prepared:
                     continue
+                if (
+                    self.max_generated_states is not None
+                    and len(prepared) >= self.max_generated_states
+                ):
+                    break
                 next_policy, _ = prepare_state(next_state_tuple)
                 priority = float(next_policy.exposure.total_exposure)
+                state_origins[next_state_tuple] = {
+                    "parent_state": self._state_map(units, state),
+                    "parent_exposure": exposure,
+                    "changed_unit_id": self._unit_id(units[index]),
+                    "old_action": old_action,
+                    "new_action": new_action,
+                    "transition_type": self._transition_type(old_action, new_action),
+                }
                 heapq.heappush(queue, (priority, steps + 1, next(counter), next_state_tuple))
 
         selected = satisfied_policy or (best[2] if best is not None else self._build_policy(task, units, candidates, initial))
@@ -271,13 +333,22 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                     selected.utility is not None and selected.utility.utility >= float(utility_threshold)
                 ),
                 "max_evaluations": self.max_evaluations,
+                "max_generated_states": self.max_generated_states,
                 "candidate_top_k": self.candidate_top_k,
                 "fast_tie_candidate_count": len(candidate_snapshots),
                 "fast_tie_candidates": candidate_snapshots,
                 "evaluations": len(evaluations),
                 "exposure_evaluations": len(prepared),
                 "visited_states": len(visited),
+                "generated_states": len(prepared),
                 "queue_priority": "actual_exposure_estimator",
+                "neighbor_mode": self.neighbor_mode,
+                "action_expansion_order": list(ACTION_EXPANSION_ORDER),
+                "action_expansion_orders": {
+                    unit_id: list(order) for unit_id, order in action_orders.items()
+                },
+                "assumes_monotonic_exposure": False,
+                "optimality_guarantee": False,
                 "initial_action_map": self._state_map(units, initial),
                 "final_action_map": self._state_map(
                     units,
@@ -309,13 +380,13 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         small IU sets. It does not replace the priority queue for production
         search.
         """
-        ladders = [self._action_ladder(unit) for unit in units]
-        total_states = math.prod(len(ladder) for ladder in ladders)
+        action_orders = [self._action_expansion_order(unit) for unit in units]
+        total_states = math.prod(len(order) for order in action_orders)
         complete = total_states <= max_states
         best_feasible: tuple[float, float, AllocationPolicy] | None = None
         best_any: tuple[float, float, AllocationPolicy] | None = None
         evaluated = 0
-        for state in itertools.islice(itertools.product(*ladders), max_states):
+        for state in itertools.islice(itertools.product(*action_orders), max_states):
             policy = self._build_policy(task, units, candidates, tuple(state))
             observation = CloudObservationBuilder().build(task, policy.allocated_units)
             policy.exposure = exposure_estimator.estimate(observation, policy)
@@ -352,42 +423,103 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             text=str(unit.get("raw_content", unit.get("text", "")) or ""),
         )
 
-    def _action_ladder(self, unit: dict[str, Any]) -> tuple[str, ...]:
+    def _action_expansion_order(self, unit: dict[str, Any]) -> tuple[str, ...]:
         metadata = unit.get("metadata") if isinstance(unit.get("metadata"), dict) else {}
-        configured = metadata.get("action_ladder")
+        configured = metadata.get("action_expansion_order")
+        if configured is None:
+            # Backward-compatible configuration key. It defines candidate
+            # expansion only and carries no monotonic exposure semantics.
+            configured = metadata.get("action_ladder")
         if isinstance(configured, list) and configured:
-            ladder = tuple(str(action) for action in configured)
+            action_order = tuple(str(action).strip().lower() for action in configured)
         elif metadata.get("baseline_frozen"):
-            ladder = ("retain",)
+            action_order = ("retain",)
         else:
-            ladder = ("local", "obfuscate", "abstract", "retain")
-        invalid = set(ladder) - {action.value for action in InformationAction}
+            action_order = ACTION_EXPANSION_ORDER
+        invalid = set(action_order) - {action.value for action in InformationAction}
         if invalid:
-            raise ValueError(f"Unsupported action ladder values: {sorted(invalid)}")
-        return ladder
+            raise ValueError(f"Unsupported action expansion values: {sorted(invalid)}")
+        if len(set(action_order)) != len(action_order):
+            raise ValueError("Action expansion order cannot contain duplicates")
+        return action_order
 
-    def _initial_action(self, unit: dict[str, Any], ladder: tuple[str, ...]) -> str:
+    def _action_ladder(self, unit: dict[str, Any]) -> tuple[str, ...]:
+        """Deprecated compatibility wrapper for the old internal method name."""
+
+        return self._action_expansion_order(unit)
+
+    def _initial_action(self, unit: dict[str, Any], action_order: tuple[str, ...]) -> str:
         metadata = unit.get("metadata") if isinstance(unit.get("metadata"), dict) else {}
-        if metadata.get("baseline_entity") and "obfuscate" in ladder:
+        if metadata.get("baseline_entity") and "obfuscate" in action_order:
             return "obfuscate"
         category = self._category(unit)
         dependency = float(unit.get("task_dependency", unit.get("dependency", 0.0)) or 0.0)
         role = str(unit.get("role", "") or "")
         if category == "prompt_context":
-            return ladder[-1]
+            return action_order[-1]
         if category == "holding_slot" or role == "target_slot":
-            return "retain" if "retain" in ladder else ladder[-1]
+            return "retain" if "retain" in action_order else action_order[-1]
         if category == "task_goal" or role == "task_goal":
-            if "abstract" in ladder:
+            if "abstract" in action_order:
                 return "abstract"
-            return ladder[-1]
+            return action_order[-1]
         if dependency >= 0.70:
-            if "abstract" in ladder:
+            if "abstract" in action_order:
                 return "abstract"
-            return ladder[-1]
-        if dependency >= 0.35 and "obfuscate" in ladder:
+            return action_order[-1]
+        if dependency >= 0.35 and "obfuscate" in action_order:
             return "obfuscate"
-        return ladder[0]
+        return action_order[0]
+
+    def _generate_neighbors(
+        self,
+        state: tuple[str, ...],
+        action_orders: tuple[tuple[str, ...], ...],
+    ) -> list[tuple[tuple[str, ...], int, str, str]]:
+        """Generate unique one-unit action changes for the configured mode."""
+
+        neighbors: list[tuple[tuple[str, ...], int, str, str]] = []
+        seen: set[tuple[str, ...]] = set()
+        for index, action_order in enumerate(action_orders):
+            current_action = state[index]
+            if current_action not in action_order:
+                raise ValueError(
+                    f"Current action {current_action!r} is absent from its expansion order"
+                )
+            if self.neighbor_mode == "ordered_forward":
+                current_index = action_order.index(current_action)
+                candidate_actions = action_order[current_index + 1:current_index + 2]
+            else:
+                candidate_actions = tuple(
+                    action for action in action_order if action != current_action
+                )
+            for candidate_action in candidate_actions:
+                next_state = list(state)
+                next_state[index] = candidate_action
+                next_state_tuple = tuple(next_state)
+                if next_state_tuple == state or next_state_tuple in seen:
+                    continue
+                seen.add(next_state_tuple)
+                neighbors.append(
+                    (next_state_tuple, index, current_action, candidate_action)
+                )
+        return neighbors
+
+    @staticmethod
+    def _transition_type(old_action: str, new_action: str) -> str:
+        if old_action == new_action:
+            return "same"
+        if new_action == "retain":
+            return "to_retain"
+        if old_action == "retain":
+            return "from_retain"
+        if old_action == "local" and new_action in TRANSFORMED_ACTIONS:
+            return "local_to_transformed"
+        if old_action in TRANSFORMED_ACTIONS and new_action == "local":
+            return "transformed_to_local"
+        if old_action in TRANSFORMED_ACTIONS and new_action in TRANSFORMED_ACTIONS:
+            return "between_transforms"
+        return "unknown"
 
     def _build_policy(
         self,
