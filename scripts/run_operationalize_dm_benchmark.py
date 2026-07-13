@@ -22,6 +22,7 @@ from te_msi.exposure.versioning import fast_tie_config_from_dict, load_fast_tie_
 from te_msi.baseline.operationalize_utility import OperationalizeOpenUtilityJudge, evaluate_dataset_utility
 from te_msi.pipeline.action_comparison import ActionComparisonRunner, identity_visible_to_cloud
 from te_msi.pipeline.model_client import HFChatModelClient
+from te_msi.pipeline.model_client import OpenAIChatModelClient
 from te_msi.utility.cache import JSONLCache
 from te_msi.config.env import load_project_env
 from te_msi.dependency.runtime_enricher import RuntimeDependencyEnricher
@@ -120,7 +121,10 @@ def main() -> None:
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--checkpoint-dir", default="checkpoints")
     parser.add_argument("--backbone-path", default="")
-    parser.add_argument("--cloud-model-path", required=True)
+    parser.add_argument("--cloud-model-path", default="")
+    parser.add_argument("--cloud-model", default=None)
+    parser.add_argument("--cloud-api-key-env", default="OPENAI_API_KEY")
+    parser.add_argument("--cloud-base-url-env", default="OPENAI_BASE_URL")
     parser.add_argument("--embedding-model-path", default=None)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--torch-dtype", default="bf16")
@@ -138,6 +142,7 @@ def main() -> None:
     parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--base-url-env", default="OPENAI_BASE_URL")
     parser.add_argument("--utility-cache", default=None)
+    parser.add_argument("--cloud-response-cache", default=None)
     parser.add_argument("--iu-source", choices=["baseline", "parser_fast"], default="baseline")
     parser.add_argument("--dependency-mode", choices=["learned_or_prior", "learned", "prior"], default=os.getenv("MSI_DEPENDENCY_MODE", "learned_or_prior"))
     parser.add_argument("--dependency-checkpoint-dir", default=os.getenv("MSI_DEPENDENCY_CHECKPOINT_DIR", "checkpoints"))
@@ -152,6 +157,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.max_new_tokens < 1:
         raise ValueError("--max-new-tokens must be positive")
+    if args.run_cloud and not args.cloud_model and not args.cloud_model_path:
+        raise ValueError("Pass --cloud-model for an OpenAI-compatible API or --cloud-model-path for a local model")
 
     rows = _read_jsonl(Path(args.input))
     if args.limit is not None:
@@ -194,16 +201,25 @@ def main() -> None:
         embedding_model_path=args.embedding_model_path,
         enable_exposure_embeddings=not args.disable_semantic_embeddings,
     )
-    shared_cloud_client = (
-        HFChatModelClient(
+    shared_cloud_client = None
+    if args.run_cloud and args.cloud_model:
+        api_key = os.getenv(args.cloud_api_key_env, "")
+        if not api_key:
+            raise ValueError(f"{args.cloud_api_key_env} is required for --cloud-model")
+        shared_cloud_client = OpenAIChatModelClient(
+            api_key=api_key,
+            model=args.cloud_model,
+            base_url=os.getenv(args.cloud_base_url_env) or None,
+            max_tokens=args.max_new_tokens,
+            cache=JSONLCache(args.cloud_response_cache) if args.cloud_response_cache else None,
+        )
+    elif args.run_cloud:
+        shared_cloud_client = HFChatModelClient(
             args.cloud_model_path,
             device=args.device,
             torch_dtype=args.torch_dtype,
             max_new_tokens=args.max_new_tokens,
         )
-        if args.run_cloud
-        else None
-    )
     shared_fast_tie = None
     if not args.disable_semantic_embeddings or args.embedding_model_path:
         config_data = load_fast_tie_config()
@@ -381,6 +397,7 @@ def main() -> None:
             for policy in args.policies
         ],
         "open_utility_judge": open_judge.diagnostics() if open_judge is not None else None,
+        "cloud_backend": shared_cloud_client.diagnostics() if shared_cloud_client is not None else None,
         "semantic_backend": {
             "backend_class": type(getattr(shared_fast_tie, "semantic_backend", None)).__name__
             if shared_fast_tie is not None and getattr(shared_fast_tie, "semantic_backend", None) is not None
