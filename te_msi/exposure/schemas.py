@@ -23,6 +23,15 @@ class UnitExposureFeatures:
     learnable_exposure: float
     sensitive_exposure: float
     avoidable_exposure: float
+    recoverability_legacy_proxy: float | None = None
+    prior_recoverability: float | None = None
+    target_channel_recoverability: float | None = None
+    observation_recoverability: float | None = None
+    contextual_recovery_gain: float | None = None
+    normalized_contextual_gain: float | None = None
+    recovery_gain_over_prior: float | None = None
+    residual_over_direct: float | None = None
+    recoverability_metadata: dict[str, Any] = field(default_factory=dict)
     mention_id: str | None = None
     entity_group_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -41,6 +50,15 @@ class UnitExposureFeatures:
             "visible_to_cloud": bool(self.visible_to_cloud),
             "direct_visibility": float(self.direct_visibility),
             "recoverability": float(self.recoverability),
+            "recoverability_legacy_proxy": self.recoverability_legacy_proxy,
+            "prior_recoverability": self.prior_recoverability,
+            "target_channel_recoverability": self.target_channel_recoverability,
+            "observation_recoverability": self.observation_recoverability,
+            "contextual_recovery_gain": self.contextual_recovery_gain,
+            "normalized_contextual_gain": self.normalized_contextual_gain,
+            "recovery_gain_over_prior": self.recovery_gain_over_prior,
+            "residual_over_direct": self.residual_over_direct,
+            "recoverability_metadata": dict(self.recoverability_metadata),
             "semantic_preservation": float(self.semantic_preservation),
             "indirect_inference": float(self.indirect_inference),
             "learnable_exposure": float(self.learnable_exposure),

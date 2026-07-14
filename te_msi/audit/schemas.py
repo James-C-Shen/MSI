@@ -18,6 +18,8 @@ class CandidateScore:
     probability: float
     rank: int
     is_target: bool
+    raw_softmax_probability: float | None = None
+    calibrated_probability: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return json_safe(self.__dict__)
@@ -43,6 +45,19 @@ class RecoveryAttackResult:
     semantic_match: float | None
     recoverability_score: float | None
     candidate_count: int
+    prior_closed_set_probability: float | None = None
+    target_closed_set_probability: float | None = None
+    observation_closed_set_probability: float | None = None
+    prior_rank: int | None = None
+    target_channel_rank: int | None = None
+    observation_rank: int | None = None
+    prior_top1_success: bool | None = None
+    target_channel_top1_success: bool | None = None
+    observation_top1_success: bool | None = None
+    target_injected: bool = False
+    prompt_hashes: dict[str, str] = field(default_factory=dict)
+    scorer_version: str | None = None
+    attacker_profile_id: str | None = None
     candidate_scores: list[CandidateScore] = field(default_factory=list)
     cache_hit: bool = False
     leakage_guard_passed: bool = False

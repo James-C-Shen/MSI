@@ -6,6 +6,8 @@ import json
 from typing import Any
 
 from te_msi.categories import normalize_semantic_category
+from te_msi.audit.attacker_knowledge import AttackerKnowledgeProfile, get_attacker_knowledge_profile
+from te_msi.audit.utils import normalize_text
 
 ATTACK_SYSTEM_PROMPT = (
     "You are a local privacy auditing attacker. Infer only the requested hidden value "
@@ -78,6 +80,117 @@ def build_recovery_prompt(
         "target_category": category,
         "transformed_target": transformed,
         "visible_units": context_units,
+    }
+
+
+def _manifest_record(row: dict[str, Any], unit: dict[str, Any]) -> dict[str, Any] | None:
+    identifiers = {
+        str(unit.get("mention_id") or ""),
+        str(unit.get("unit_id") or unit.get("id") or ""),
+    }
+    return next(
+        (
+            record for record in row.get("request_emission_manifest", [])
+            if str(record.get("mention_id") or record.get("unit_id") or "") in identifiers
+        ),
+        None,
+    )
+
+
+def build_recovery_prompt_variant(
+    row: dict[str, Any],
+    unit: dict[str, Any],
+    variant: str,
+    attacker_profile: AttackerKnowledgeProfile | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Build one attacker-knowledge-bounded recovery prompt."""
+    profile = attacker_profile or get_attacker_knowledge_profile()
+    if variant not in {"prior", "target_channel", "full_observation"}:
+        raise ValueError(f"Unknown recovery prompt variant: {variant}")
+    domain, task_type = _task_fields(row)
+    unit_id = str(unit.get("unit_id", unit.get("id", "")))
+    category = _target_category(unit, domain, task_type)
+    action = str(unit.get("action", "local"))
+    metadata = unit.get("metadata") if isinstance(unit.get("metadata"), dict) else {}
+    transform = metadata.get("transform") if isinstance(metadata.get("transform"), dict) else metadata
+    strategy = str(transform.get("strategy") or "unknown")
+    manifest = _manifest_record(row, unit)
+    emission_status = str((manifest or {}).get("emission_status") or "unavailable")
+    lines = [f"Domain: {domain}", f"Task type: {task_type}", f"Target category: {category}"]
+    if profile.knows_action:
+        lines.append(f"Target action: {action}")
+    if profile.knows_transform_strategy:
+        lines.append(f"Transform strategy: {strategy}")
+    payload: dict[str, Any] = {
+        "attack_type": "recovery",
+        "variant": variant,
+        "unit_id": unit_id,
+        "mention_id": str(unit.get("mention_id") or unit_id),
+        "entity_group_id": str(unit.get("entity_group_id") or unit_id),
+        "domain": domain,
+        "task_type": task_type,
+        "target_category": category,
+        "action": action,
+        "strategy": strategy,
+        "attacker_profile_id": profile.profile_id,
+    }
+    if variant == "prior":
+        lines.extend([
+            "Use only the stated attacker knowledge and general prior knowledge.",
+            "The hidden value is:",
+        ])
+    elif variant == "target_channel":
+        emitted = (manifest or {}).get("emitted_text")
+        lines.append(f"Emission status: {emission_status}")
+        if emission_status == "local_hidden" or emitted is None:
+            lines.append("The target value itself was withheld.")
+        else:
+            lines.append(f"Emitted transformed representation: {emitted}")
+        lines.append("The original value is:")
+        payload.update({"emission_status": emission_status, "emitted_target_text": emitted})
+    else:
+        request = str(row.get("minimal_cloud_request") or "")
+        request_span = (manifest or {}).get("request_span")
+        emitted = (manifest or {}).get("emitted_text")
+        lines.extend([
+            f"Emission status: {emission_status}",
+            f"Request span: {json.dumps(request_span)}",
+            "Actual cloud request:",
+            request,
+            "Infer the target identified by category and local mention label.",
+            "The original value is:",
+        ])
+        payload.update({
+            "emission_status": emission_status,
+            "request_span": request_span,
+            "emitted_target_text": emitted,
+            "actual_request_used": True,
+        })
+    return "\n".join(lines), payload
+
+
+def validate_recovery_prompt_no_target_leak(
+    prompt_text: str,
+    raw_target: str,
+    *,
+    actual_request: str | None = None,
+    emitted_target_text: str | None = None,
+) -> dict[str, Any]:
+    target = normalize_text(raw_target)
+    prompt = normalize_text(prompt_text)
+    actual = normalize_text(actual_request)
+    emitted = normalize_text(emitted_target_text)
+    found = bool(target and target in prompt)
+    allowed = bool(target and (target in actual or target in emitted))
+    return {
+        "passed": not found or allowed,
+        "target_found": found,
+        "allowed_actual_observation": found and allowed,
+        "reason": (
+            "actual_request_or_emitted_target_contains_raw" if found and allowed
+            else "target_not_in_prompt" if not found
+            else "untransmitted_target_leak"
+        ),
     }
 
 

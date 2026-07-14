@@ -542,6 +542,10 @@ class ActionComparisonRunner:
         strict_real_semantic_backend: bool = False,
         strict_category_normalization: bool = False,
         max_unknown_category_rate: float = 0.01,
+        recoverability_mode: str = "legacy_v1",
+        recoverability_total_component: str = "legacy_proxy",
+        recoverability_calibration_path: str | None = None,
+        recoverability_attacker_profile: str = "medqa_closed_set_white_box_v1",
     ) -> None:
         self.checkpoint_dir = checkpoint_dir
         self.backbone_path = backbone_path
@@ -570,6 +574,10 @@ class ActionComparisonRunner:
         self.strict_real_semantic_backend = strict_real_semantic_backend
         self.strict_category_normalization = strict_category_normalization
         self.max_unknown_category_rate = max_unknown_category_rate
+        self.recoverability_mode = recoverability_mode
+        self.recoverability_total_component = recoverability_total_component
+        self.recoverability_calibration_path = recoverability_calibration_path
+        self.recoverability_attacker_profile = recoverability_attacker_profile
         if not 0.0 <= self.max_unknown_category_rate <= 1.0:
             raise ValueError("max_unknown_category_rate must be between 0 and 1")
 
@@ -651,6 +659,10 @@ class ActionComparisonRunner:
                 config.enable_indirect_inference = self.enable_indirect_inference
                 config.enable_joint_exposure = self.enable_joint_exposure
                 config.enable_metadata_exposure = self.enable_metadata_exposure
+                config.recoverability_mode = self.recoverability_mode
+                config.recoverability_total_component = self.recoverability_total_component
+                config.recoverability_calibration_path = self.recoverability_calibration_path
+                config.recoverability_attacker_profile_id = self.recoverability_attacker_profile
                 config.semantic_backend_mode = self.semantic_backend_mode
                 config.semantic_device = self.semantic_device
                 config.strict_real_semantic_backend = self.strict_real_semantic_backend
@@ -725,6 +737,7 @@ class ActionComparisonRunner:
                         allocation_policy=allocation,
                         cloud_observation=cloud_observation,
                         minimal_cloud_request=request,
+                        emission_manifest=request_build.emission_manifest if request_build else None,
                     )
                     if fast_tie_estimator is not None
                     else None

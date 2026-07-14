@@ -14,10 +14,12 @@ from te_msi.categories import (
 from te_msi.exposure.config import FastTIEConfig
 from te_msi.exposure.direct_visibility import estimate_direct_visibility
 from te_msi.exposure.entity_direct import aggregate_entity_direct_exposure, compare_mention_entity_exposure
+from te_msi.exposure.entity_recoverability import aggregate_entity_recoverability
+from te_msi.exposure.fast_recoverability_calibration import load_fast_recoverability_calibration
 from te_msi.exposure.indirect_inference import estimate_indirect_inference
 from te_msi.exposure.joint_exposure import estimate_joint_exposure
 from te_msi.exposure.metadata_exposure import estimate_metadata_exposure
-from te_msi.exposure.recoverability import estimate_fast_recoverability
+from te_msi.exposure.recoverability import estimate_fast_recoverability_v2
 from te_msi.exposure.schemas import ExposureResult, UnitExposureFeatures
 from te_msi.exposure.semantic_preservation import (
     SemanticSimilarityBackend,
@@ -26,6 +28,7 @@ from te_msi.exposure.semantic_preservation import (
 )
 from te_msi.exposure.utils import clamp, safe_float
 from te_msi.parser.entity_grouping import assign_entity_groups
+from te_msi.audit.attacker_knowledge import get_attacker_knowledge_profile
 
 
 VALID_ACTIONS = {"local", "abstract", "obfuscate", "retain"}
@@ -84,6 +87,12 @@ class FastTIEEstimator:
     ) -> None:
         self.config = config or FastTIEConfig()
         self.config.validate()
+        self.recoverability_calibration = load_fast_recoverability_calibration(
+            self.config.recoverability_calibration_path
+        )
+        self.attacker_knowledge = get_attacker_knowledge_profile(
+            self.config.recoverability_attacker_profile_id
+        )
         if semantic_backend is not None:
             self.semantic_backend = semantic_backend
         elif self.config.enable_semantic_embeddings and self.config.embedding_model_path:
@@ -113,6 +122,7 @@ class FastTIEEstimator:
         allocation_policy: dict[str, Any] | AllocationPolicy,
         cloud_observation: dict[str, Any] | CloudObservation,
         minimal_cloud_request: str,
+        emission_manifest: list[dict[str, Any]] | None = None,
     ) -> ExposureResult:
         allocation = _allocation_dict(allocation_policy)
         requested_aggregation_level = self.config.exposure_aggregation_level
@@ -137,9 +147,24 @@ class FastTIEEstimator:
             task_type=task.get("task_type"),
         )
         allocated_by_id = {str(unit.get("unit_id", unit.get("id", ""))): dict(unit) for unit in allocated_list}
+        manifest_by_id = {
+            str(record.get("mention_id") or record.get("unit_id") or ""): record
+            for record in (emission_manifest or [])
+        }
+        entity_allocated: dict[str, list[dict[str, Any]]] = {}
+        for allocated_unit in allocated_list:
+            entity_allocated.setdefault(
+                str(allocated_unit.get("entity_group_id") or allocated_unit.get("unit_id") or ""), []
+            ).append(allocated_unit)
         ordered_ids = list(source_by_id)
         ordered_ids.extend(unit_id for unit_id in allocated_by_id if unit_id not in source_by_id)
         warnings: list[str] = []
+        if (
+            self.config.recoverability_mode == "request_aware_v2"
+            and self.config.recoverability_total_component == "observation_absolute"
+            and self.config.alpha_inference > 0
+        ):
+            warnings.append("possible_recoverability_inference_double_count")
         if requested_aggregation_level == "entity":
             warnings.append("entity_total_aggregation_not_implemented_using_mention")
         prepared: list[dict[str, Any]] = []
@@ -218,7 +243,33 @@ class FastTIEEstimator:
                 allocated,
                 cloud_request_text=minimal_cloud_request,
             )
-            recoverability, recoverability_metadata = estimate_fast_recoverability(source, allocated)
+            mention_id = str(allocated.get("mention_id") or unit_id)
+            rec_estimate = estimate_fast_recoverability_v2(
+                source, allocated, task=task, cloud_request_text=minimal_cloud_request,
+                cloud_observation=observation,
+                emission_record=manifest_by_id.get(mention_id) or manifest_by_id.get(unit_id),
+                all_units=normalized_units, all_allocated_units=allocated_list,
+                entity_mentions=entity_allocated.get(str(allocated.get("entity_group_id") or unit_id), []),
+                direct_visibility=direct, attacker_knowledge=self.attacker_knowledge,
+                calibration=self.recoverability_calibration, config=self.config, mode="final",
+            )
+            if self.config.recoverability_mode == "request_aware_v2":
+                recoverability = rec_estimate.observation_probability
+                if recoverability is None:
+                    recoverability = rec_estimate.legacy_proxy or 0.0
+                    warnings.append(f"recoverability_observation_unavailable:{unit_id}")
+            else:
+                recoverability = rec_estimate.legacy_proxy or 0.0
+            if self.config.recoverability_total_component == "observation_absolute":
+                total_recoverability = rec_estimate.observation_probability or 0.0
+            elif self.config.recoverability_total_component == "residual_over_direct":
+                total_recoverability = rec_estimate.residual_over_direct or 0.0
+            else:
+                # legacy_proxy and diagnostic_only both preserve the historical
+                # aggregation path, including indirect-feature contributors.
+                total_recoverability = rec_estimate.legacy_proxy or 0.0
+            recoverability_metadata = rec_estimate.to_dict()
+            warnings.extend(f"recoverability:{unit_id}:{value}" for value in rec_estimate.warnings)
             semantic_backend = self.semantic_backend if self.config.enable_semantic_embeddings else None
             semantic, semantic_metadata = estimate_semantic_preservation(
                 source,
@@ -235,6 +286,8 @@ class FastTIEEstimator:
                     "allocated": allocated,
                     "direct_visibility": direct,
                     "recoverability": recoverability,
+                    "recoverability_estimate": rec_estimate,
+                    "total_recoverability": total_recoverability,
                     "semantic_preservation": semantic,
                     "feature_metadata": {
                         "direct_visibility": direct_metadata,
@@ -249,7 +302,7 @@ class FastTIEEstimator:
                     "semantic_category": _category(source),
                     "visible_to_cloud": visible,
                     "direct_visibility": direct,
-                    "recoverability": recoverability,
+                    "recoverability": total_recoverability,
                     "semantic_preservation": semantic,
                 }
             )
@@ -270,7 +323,7 @@ class FastTIEEstimator:
             learnable = combine_unit_exposure(
                 action=allocated["action"],
                 direct_visibility=record["direct_visibility"],
-                recoverability=record["recoverability"],
+                recoverability=record["total_recoverability"],
                 semantic_preservation=record["semantic_preservation"],
                 indirect_inference=indirect,
                 config=self.config,
@@ -301,6 +354,15 @@ class FastTIEEstimator:
                     learnable_exposure=learnable,
                     sensitive_exposure=sensitive,
                     avoidable_exposure=avoidable,
+                    recoverability_legacy_proxy=record["recoverability_estimate"].legacy_proxy,
+                    prior_recoverability=record["recoverability_estimate"].prior_probability,
+                    target_channel_recoverability=record["recoverability_estimate"].target_channel_probability,
+                    observation_recoverability=record["recoverability_estimate"].observation_probability,
+                    contextual_recovery_gain=record["recoverability_estimate"].contextual_recovery_gain,
+                    normalized_contextual_gain=record["recoverability_estimate"].normalized_contextual_gain,
+                    recovery_gain_over_prior=record["recoverability_estimate"].recovery_gain_over_prior,
+                    residual_over_direct=record["recoverability_estimate"].residual_over_direct,
+                    recoverability_metadata=record["recoverability_estimate"].to_dict(),
                     mention_id=str(allocated.get("mention_id") or record["unit_id"]),
                     entity_group_id=str(allocated.get("entity_group_id") or record["unit_id"]),
                     metadata=metadata,
@@ -342,6 +404,11 @@ class FastTIEEstimator:
             "encode_count": int(getattr(self.semantic_backend, "encode_count", 0)),
         }
         entity_exposures = aggregate_entity_direct_exposure(unit_features)
+        entity_recoverability = {
+            record["entity_group_id"]: record for record in aggregate_entity_recoverability(unit_features)
+        }
+        for entity in entity_exposures:
+            entity.update(entity_recoverability.get(entity["entity_group_id"], {}))
         entity_comparison = compare_mention_entity_exposure(unit_features)
         return ExposureResult(
             estimator="fast_tie_v1",
@@ -378,6 +445,13 @@ class FastTIEEstimator:
                 "exposure_aggregation_level": "mention",
                 "entity_total_aggregation_implemented": False,
                 "entity_direct_visibility_summary": entity_comparison,
+                "recoverability_mode": self.config.recoverability_mode,
+                "recoverability_total_component": self.config.recoverability_total_component,
+                "recoverability_version": self.config.recoverability_version,
+                "attacker_profile_id": self.attacker_knowledge.profile_id,
+                "recoverability_calibration_version": (
+                    self.recoverability_calibration or {}
+                ).get("version"),
                 "entity_risk_aggregation": "max",
                 "entity_dependency_aggregation": "max",
                 "category_normalization_summary": category_summary,
@@ -416,12 +490,22 @@ class FastTIEEstimator:
                     "metadata": candidate.get("metadata", {}),
                 }
                 direct, direct_metadata = estimate_direct_visibility(source, allocated)
-                recoverability, recoverability_metadata = estimate_fast_recoverability(source, allocated)
+                rec_estimate = estimate_fast_recoverability_v2(
+                    source, allocated, attacker_knowledge=self.attacker_knowledge,
+                    calibration=self.recoverability_calibration, config=self.config,
+                    mode="candidate_precompute",
+                )
+                recoverability = rec_estimate.legacy_proxy or 0.0
+                recoverability_metadata = rec_estimate.to_dict()
                 backend = self.semantic_backend if self.config.enable_semantic_embeddings else None
                 semantic, semantic_metadata = estimate_semantic_preservation(source, allocated, backend, self.config)
                 output[str(unit_id)][action] = {
                     "direct_visibility": direct,
                     "recoverability": recoverability,
+                    "recoverability_legacy_proxy": rec_estimate.legacy_proxy,
+                    "prior_recoverability": rec_estimate.prior_probability,
+                    "target_channel_recoverability": rec_estimate.target_channel_probability,
+                    "observation_recoverability": rec_estimate.observation_probability,
                     "semantic_preservation": semantic,
                     "metadata": {
                         "direct_visibility": direct_metadata,

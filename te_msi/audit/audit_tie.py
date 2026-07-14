@@ -157,7 +157,7 @@ class AuditTIEEstimator:
             candidates = self._candidates(row, unit)
             recovery_result = None
             inference_result = None
-            if "recovery" in self.attack_types and not non_attackable and action in {"abstract", "obfuscate"}:
+            if "recovery" in self.attack_types and not non_attackable:
                 recovery_eligible += 1
                 recovery_result = run_recovery_attack(
                     row, unit, candidates, self.scorer, self.cache,
@@ -165,7 +165,7 @@ class AuditTIEEstimator:
                 )
                 if recovery_result.attacked:
                     recovery_attacked += 1
-                if recovery_result.measurement_source == "candidate_logprob":
+                if recovery_result.measurement_source.startswith("candidate_logprob"):
                     recovery_candidate_attacked += 1
                 elif recovery_result.measurement_source == "deterministic":
                     recovery_deterministic += 1
@@ -198,15 +198,9 @@ class AuditTIEEstimator:
             elif recovery_result and recovery_result.recoverability_score is not None:
                 attack_recovery = clamp(recovery_result.recoverability_score)
                 recovery_source = "attack_measurement"
-            elif action == "retain":
-                attack_recovery = 1.0
-                recovery_source = "deterministic_retain"
-            elif action == "local":
-                attack_recovery = 0.0
-                recovery_source = "not_directly_observed"
             elif self.mode == "hybrid":
-                attack_recovery = fast_recovery
-                recovery_source = "fast_tie_prior_fallback"
+                attack_recovery = clamp(fast.get("observation_recoverability", fast_recovery))
+                recovery_source = "fast_tie_request_aware_fallback"
             else:
                 attack_recovery = None
                 recovery_source = "unsupported"

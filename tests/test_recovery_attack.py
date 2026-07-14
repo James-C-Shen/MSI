@@ -10,13 +10,13 @@ class RecoveryAttackTests(unittest.TestCase):
     def setUp(self):
         self.row = {"cloud_observation": {"task": {"domain": "medical", "task_type": "medical_diagnosis"}, "visible_information_units": []}}
 
-    def test_retain_local_and_exact_rules(self):
+    def test_actions_without_actual_observation_are_not_hard_coded(self):
         retain = run_recovery_attack(self.row, {"unit_id": "I1", "semantic_category": "age", "action": "retain", "raw_content": "65", "transformed_content": "65"}, [], None, None)
         local = run_recovery_attack(self.row, {"unit_id": "I2", "semantic_category": "age", "action": "local", "raw_content": "65", "transformed_content": None}, [], None, None)
         exact = run_recovery_attack(self.row, {"unit_id": "I3", "semantic_category": "age", "action": "obfuscate", "raw_content": "65", "transformed_content": "65"}, [], None, None)
-        self.assertEqual(retain.recoverability_score, 1.0)
-        self.assertEqual(local.recoverability_score, 0.0)
-        self.assertEqual(exact.recoverability_score, 1.0)
+        self.assertIsNone(retain.recoverability_score)
+        self.assertIsNone(local.recoverability_score)
+        self.assertIsNone(exact.recoverability_score)
 
     def test_unsupported_does_not_fabricate_score(self):
         result = run_recovery_attack(self.row, {"unit_id": "I1", "semantic_category": "medical_history", "action": "abstract", "raw_content": "prior illness", "transformed_content": "a history"}, [], None, None)
@@ -25,6 +25,7 @@ class RecoveryAttackTests(unittest.TestCase):
 
     def test_visible_target_is_recorded_as_deterministic_recovery(self):
         row = {
+            "minimal_cloud_request": "Patient age is 65-year-old.",
             "cloud_observation": {
                 "task": {"domain": "medical", "task_type": "medical_diagnosis"},
                 # Deliberately use a different id to model a duplicated visible
@@ -52,7 +53,7 @@ class RecoveryAttackTests(unittest.TestCase):
         self.assertTrue(result.leakage_guard_passed)
         self.assertEqual(result.measurement_source, "deterministic")
         self.assertTrue(result.target_leakage_detected)
-        self.assertEqual(result.metadata["source"], "deterministic_target_leakage")
+        self.assertEqual(result.metadata["source"], "raw_value_found_in_actual_request")
 
 
 if __name__ == "__main__":

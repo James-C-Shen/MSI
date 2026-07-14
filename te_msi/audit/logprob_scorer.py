@@ -8,6 +8,10 @@ from typing import Any
 from te_msi.audit.schemas import CandidateScore
 from te_msi.audit.utils import clamp, normalize_text
 
+SCORER_VERSION = "candidate_logprob_v2"
+PROMPT_TEMPLATE_VERSION = "recoverability_prompt_v2"
+CONTINUATION_FORMAT_VERSION = "leading_space_v1"
+
 
 class CandidateLogProbScorer:
     """Score candidate continuations without invoking causal-LM generation."""
@@ -101,7 +105,8 @@ class CandidateLogProbScorer:
         starts: list[int] = []
         warnings: list[list[str]] = []
         for candidate in candidates:
-            full_ids = self._tokenize(prompt_text + candidate)
+            continuation = " " + str(candidate).strip()
+            full_ids = self._tokenize(prompt_text + continuation)
             prompt_ids = self._tokenize(prompt_text)
             common = 0
             for left, right in zip(prompt_ids, full_ids):
@@ -200,6 +205,8 @@ class CandidateLogProbScorer:
                     probability=clamp(probabilities[index], 0.0, 1.0),
                     rank=rank_by_index[index],
                     is_target=normalize_text(candidate) == target_key,
+                    raw_softmax_probability=clamp(probabilities[index], 0.0, 1.0),
+                    calibrated_probability=None,
                 )
             )
         self.scored_candidate_count += len(output)
@@ -215,4 +222,7 @@ class CandidateLogProbScorer:
             "dtype": self.dtype_name,
             "warnings": list(self.warnings),
             "generate_called": False,
+            "scorer_version": SCORER_VERSION,
+            "prompt_template_version": PROMPT_TEMPLATE_VERSION,
+            "continuation_format_version": CONTINUATION_FORMAT_VERSION,
         }

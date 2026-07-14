@@ -5,12 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 from te_msi.audit.attack_cache import AttackCache
-from te_msi.audit.logprob_scorer import CandidateLogProbScorer
+from te_msi.audit.logprob_scorer import (
+    CONTINUATION_FORMAT_VERSION,
+    PROMPT_TEMPLATE_VERSION,
+    SCORER_VERSION,
+    CandidateLogProbScorer,
+)
 from te_msi.audit.schemas import CandidateScore
 from te_msi.audit.utils import normalize_text, stable_hash
-
-
-PROMPT_TEMPLATE_VERSION = "audit_tie_prompt_v1"
 
 
 def _candidate_from_dict(value: dict[str, Any]) -> CandidateScore:
@@ -23,6 +25,8 @@ def _candidate_from_dict(value: dict[str, Any]) -> CandidateScore:
         probability=float(value.get("probability", 0.0)),
         rank=int(value.get("rank", 0)),
         is_target=bool(value.get("is_target", False)),
+        raw_softmax_probability=value.get("raw_softmax_probability", value.get("probability")),
+        calibrated_probability=value.get("calibrated_probability"),
     )
 
 
@@ -34,6 +38,7 @@ def score_with_cache(
     target: str,
     attack_type: str,
     target_category: str,
+    attacker_profile_id: str = "unspecified",
 ) -> tuple[list[CandidateScore], bool, str]:
     config_hash = stable_hash({
         "temperature": scorer.temperature,
@@ -47,6 +52,10 @@ def score_with_cache(
         "attacker_revision": scorer.model_path,
         "attack_type": attack_type,
         "prompt_template_version": PROMPT_TEMPLATE_VERSION,
+        "scorer_version": SCORER_VERSION,
+        "continuation_format_version": CONTINUATION_FORMAT_VERSION,
+        "attacker_profile_id": attacker_profile_id,
+        "tokenizer_class": type(getattr(scorer, "tokenizer", None)).__name__ if getattr(scorer, "tokenizer", None) is not None else "unloaded",
         "target_category": normalize_text(target_category),
         "normalized_context": normalize_text(prompt_text),
         "candidate_pool_hash": candidate_hash,

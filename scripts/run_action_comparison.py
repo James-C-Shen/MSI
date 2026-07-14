@@ -47,7 +47,7 @@ def main() -> None:
     parser.add_argument("--run-cloud", action="store_true")
     parser.add_argument("--skip-local-refine", action="store_true")
     parser.add_argument("--run-local-refine", action="store_true")
-    parser.add_argument("--request-format", choices=["minimal", "readable"], default="minimal")
+    parser.add_argument("--request-format", choices=["minimal", "readable", "source_reconstructed"], default="minimal")
     parser.add_argument(
         "--exposure-estimator",
         choices=["fast_tie_v1", "simple", "both", "none"],
@@ -61,6 +61,10 @@ def main() -> None:
     parser.add_argument("--disable-indirect-inference", action="store_true")
     parser.add_argument("--disable-joint-exposure", action="store_true")
     parser.add_argument("--disable-metadata-exposure", action="store_true")
+    parser.add_argument("--recoverability-mode", choices=["legacy_v1", "request_aware_v2"], default="legacy_v1")
+    parser.add_argument("--recoverability-total-component", choices=["legacy_proxy", "observation_absolute", "residual_over_direct", "diagnostic_only"], default="legacy_proxy")
+    parser.add_argument("--recoverability-calibration-path")
+    parser.add_argument("--recoverability-attacker-profile", default="medqa_closed_set_white_box_v1")
     parser.add_argument(
         "--semantic-backend",
         choices=["auto", "sentence_transformers", "transformers"],
@@ -114,6 +118,10 @@ def main() -> None:
         strict_real_semantic_backend=args.require_real_semantic_backend,
         strict_category_normalization=args.strict_category_normalization,
         max_unknown_category_rate=args.max_unknown_category_rate,
+        recoverability_mode=args.recoverability_mode,
+        recoverability_total_component=args.recoverability_total_component,
+        recoverability_calibration_path=args.recoverability_calibration_path,
+        recoverability_attacker_profile=args.recoverability_attacker_profile,
     )
     result = runner.run(
         prompt=args.prompt,
