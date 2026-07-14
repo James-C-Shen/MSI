@@ -91,6 +91,7 @@ def run_recovery_attack(
     attacker_profile: AttackerKnowledgeProfile | None = None,
     calibration: dict[str, Any] | None = None,
     configured_max_candidates: int | None = None,
+    candidate_pool_metadata: dict[str, Any] | None = None,
 ) -> RecoveryAttackResult:
     del instruction  # v2 prompts are bounded by K and actual observation only
     profile = attacker_profile or get_attacker_knowledge_profile()
@@ -105,8 +106,12 @@ def run_recovery_attack(
     strategy = _strategy(unit)
     source_candidates = canonical_candidate_set(list(candidates))
     target_key = normalize_text(target)
-    target_was_in_pool = bool(target_key and target_key in {normalize_text(value) for value in source_candidates})
-    target_injected = bool(target and not target_was_in_pool)
+    if candidate_pool_metadata is not None:
+        target_was_in_pool = bool(candidate_pool_metadata.get("target_was_in_pool_before_injection"))
+        target_injected = bool(candidate_pool_metadata.get("target_injected_for_evaluation"))
+    else:
+        target_was_in_pool = bool(target_key and target_key in {normalize_text(value) for value in source_candidates})
+        target_injected = bool(target and not target_was_in_pool)
     effective_candidates = canonical_candidate_set(
         source_candidates + ([target] if target_injected else []), target=target,
     )
@@ -349,6 +354,9 @@ def run_recovery_attack(
             "candidate_set_hash_consistent": len({candidate_set_hash(effective_candidates) for variant in variants}) == 1,
             "target_injected_for_evaluation": target_injected,
             "target_was_in_pool_before_injection": target_was_in_pool,
+            "target_injection_reason": (
+                candidate_pool_metadata or {}
+            ).get("target_injection_reason") or ("target_not_in_calibration_pool" if target_injected else None),
             "locator_validation": locator_guard,
             "request_hash": stable_hash(actual_request),
             "probabilities_calibrated": {

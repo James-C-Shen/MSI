@@ -132,20 +132,22 @@ class AuditTIEEstimator:
         if self.mode not in {"strict", "hybrid"}:
             raise ValueError("Audit-TIE mode must be strict or hybrid")
 
-    def _candidates(self, row: dict[str, Any], unit: dict[str, Any]) -> list[str]:
+    def _candidates(self, row: dict[str, Any], unit: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
         category = normalize_semantic_category(
             unit.get("semantic_category", "unknown"),
             text=str(unit.get("raw_content", "") or ""),
         )
         if _is_non_attackable(unit):
-            return []
+            return [], {}
         options = ((row.get("gold") or {}).get("options") or [])
         category_key = category
         pool_key = category_key
         pool_values = list(self.candidate_pool.get("categories", {}).get(pool_key, []))
         if category_key not in {"age", "gender", "symptom", "person_name", "diagnosis", "suspected_diagnosis"} and len(pool_values) < 3:
-            return []
-        candidates = CandidatePoolBuilder(seed=int(self.candidate_pool.get("metadata", {}).get("seed", 42))).candidates_for(
+            return [], {}
+        candidates, pool_metadata = CandidatePoolBuilder(
+            seed=int(self.candidate_pool.get("metadata", {}).get("seed", 42))
+        ).candidates_for_with_metadata(
             self.candidate_pool,
             category,
             str(unit.get("raw_content") or ""),
@@ -157,7 +159,9 @@ class AuditTIEEstimator:
             ),
             max_candidates=self.max_candidates,
         )
-        return candidates if category_key in {"age", "gender", "symptom", "person_name", "diagnosis", "suspected_diagnosis"} or len(candidates) >= 3 else []
+        if category_key in {"age", "gender", "symptom", "person_name", "diagnosis", "suspected_diagnosis"} or len(candidates) >= 3:
+            return candidates, pool_metadata
+        return [], pool_metadata
 
     def estimate(self, row: dict[str, Any]) -> AuditTIEResult:
         fast_units = _fast_unit_map(row)
@@ -180,7 +184,7 @@ class AuditTIEEstimator:
             fast = fast_units.get(unit_id, {})
             fast_recovery = clamp(fast.get("recoverability", 0.0))
             fast_inference = clamp(fast.get("indirect_inference", 0.0))
-            candidates = self._candidates(row, unit)
+            candidates, candidate_pool_metadata = self._candidates(row, unit)
             recovery_result = None
             inference_result = None
             if "recovery" in self.attack_types and not non_attackable:
@@ -191,6 +195,7 @@ class AuditTIEEstimator:
                     attacker_profile=self.attacker_profile,
                     calibration=self.recovery_calibration,
                     configured_max_candidates=self.max_candidates,
+                    candidate_pool_metadata=candidate_pool_metadata,
                 )
                 if recovery_result.attacked:
                     recovery_attacked += 1
@@ -292,6 +297,8 @@ class AuditTIEEstimator:
                         "candidate_count": len(candidates),
                         "configured_max_candidates": self.max_candidates,
                         "actual_candidate_count": len(candidates),
+                        "target_injected_for_evaluation": candidate_pool_metadata.get("target_injected_for_evaluation"),
+                        "target_was_in_pool_before_injection": candidate_pool_metadata.get("target_was_in_pool_before_injection"),
                         "attacker_profile_id": self.attacker_profile.profile_id,
                         "resolved_split": self.split,
                         "knows_answer_options": self.attacker_profile.knows_answer_options,

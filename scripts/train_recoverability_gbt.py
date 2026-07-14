@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import gzip
 import json
 from pathlib import Path
 import platform
@@ -48,8 +49,16 @@ SEARCH_CONFIGS = [
 
 
 def _rows(path: str) -> list[dict]:
-    with Path(path).open(encoding="utf-8") as handle:
-        return [json.loads(line) for line in handle if line.strip()]
+    source = Path(path)
+    paths = sorted(source.rglob("shard_*.features.jsonl.gz")) if source.is_dir() else [source]
+    if not paths:
+        raise ValueError(f"No compact feature shards below {source}")
+    rows = []
+    for item in paths:
+        opener = gzip.open if item.suffix == ".gz" else open
+        with opener(item, "rt", encoding="utf-8") as handle:
+            rows.extend(json.loads(line) for line in handle if line.strip())
+    return rows
 
 
 def _eligible(rows, channel):
@@ -116,12 +125,18 @@ def main() -> int:
     parser.add_argument("--scorer-version", default="candidate_logprob_v2")
     parser.add_argument("--candidate-count", type=int, default=16)
     parser.add_argument("--smoke", action="store_true", help="label the artifact as plumbing smoke, never formal")
+    parser.add_argument(
+        "--defer-test", action="store_true",
+        help="freeze after validation without reading or evaluating student_test",
+    )
     parser.add_argument("--no-progress", action="store_true")
     args = parser.parse_args()
     rows = _rows(args.input)
     partitions = {name: [row for row in rows if row["partition"] == name] for name in ("student_train", "student_validation", "student_test")}
-    if any(not value for value in partitions.values()):
-        raise ValueError("student_train, student_validation, and student_test must all be non-empty")
+    if not partitions["student_train"] or not partitions["student_validation"]:
+        raise ValueError("student_train and student_validation must both be non-empty")
+    if not args.defer_test and not partitions["student_test"]:
+        raise ValueError("student_test must be non-empty unless --defer-test is used")
     selected, trials = {}, {}
     for channel in CHANNELS:
         best, channel_trials = _select(channel, partitions["student_train"], partitions["student_validation"], not args.no_progress)
@@ -148,21 +163,25 @@ def main() -> int:
     )
     estimator = GBTRecoverabilityEstimator.fit(partitions["student_train"], metadata=metadata, hyperparameters=selected)
     validation_predictions = _predict_rows(estimator, partitions["student_validation"])
-    test_predictions = _predict_rows(estimator, partitions["student_test"])
     metadata.validation_metrics = _channel_metrics(partitions["student_validation"], validation_predictions)
-    metadata.test_metrics = _channel_metrics(partitions["student_test"], test_predictions)
-    means = global_mean_baseline(partitions["student_train"])
-    baseline = {
-        channel: regression_metrics(
-            [row[f"label_p_{'obs' if channel == 'observation' else channel}"] for row in partitions["student_test"]],
-            [means[channel]] * len(partitions["student_test"]),
-        ) for channel in CHANNELS
-    }
-    dataset_coverage = {dataset: sum(row["dataset"] == dataset for row in partitions["student_test"]) for dataset in ("medqa", "casehold", "sharegpt", "wildchat")}
-    beats_global = metadata.test_metrics["observation"]["mae"] < baseline["observation"]["mae"]
+    baseline = {}
+    dataset_coverage = {dataset: 0 for dataset in ("medqa", "casehold", "sharegpt", "wildchat")}
+    beats_global = False
+    if not args.defer_test:
+        test_predictions = _predict_rows(estimator, partitions["student_test"])
+        metadata.test_metrics = _channel_metrics(partitions["student_test"], test_predictions)
+        means = global_mean_baseline(partitions["student_train"])
+        baseline = {
+            channel: regression_metrics(
+                [row[f"label_p_{'obs' if channel == 'observation' else channel}"] for row in partitions["student_test"]],
+                [means[channel]] * len(partitions["student_test"]),
+            ) for channel in CHANNELS
+        }
+        dataset_coverage = {dataset: sum(row["dataset"] == dataset for row in partitions["student_test"]) for dataset in dataset_coverage}
+        beats_global = metadata.test_metrics["observation"]["mae"] < baseline["observation"]["mae"]
     metadata.status = (
         "recoverability_gbt_smoke_v1" if args.smoke else
-        "formal_candidate_pending_acceptance" if beats_global and all(dataset_coverage.values()) else
+        "formal_candidate_pending_acceptance" if args.defer_test or (beats_global and all(dataset_coverage.values())) else
         "experimental_failed_validation"
     )
     model_dir, output_dir = Path(args.model_dir), Path(args.output_dir)
@@ -182,9 +201,15 @@ def main() -> int:
         encoding="utf-8",
     )
     comparison = {"global_mean": baseline, "gbt": metadata.test_metrics, "gbt_beats_global_mean_observation": beats_global}
-    for name, value in (("validation_metrics.json", {"selected": selected, "trials": trials, "metrics": metadata.validation_metrics}), ("test_metrics.json", metadata.test_metrics), ("baseline_comparison.json", comparison), ("per_dataset_metrics.json", dataset_coverage)):
+    outputs = [("validation_metrics.json", {"selected": selected, "trials": trials, "metrics": metadata.validation_metrics})]
+    if not args.defer_test:
+        outputs.extend((("test_metrics.json", metadata.test_metrics), ("baseline_comparison.json", comparison), ("per_dataset_metrics.json", dataset_coverage)))
+    for name, value in outputs:
         (output_dir / name).write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    result = {"status": metadata.status, "artifact": str(artifact_path), "artifact_hash": digest, "dataset_test_targets": dataset_coverage, **comparison}
+    result = {
+        "status": metadata.status, "artifact": str(artifact_path), "artifact_hash": digest,
+        "test_deferred": args.defer_test, "dataset_test_targets": dataset_coverage, **comparison,
+    }
     print(json.dumps(result, indent=2, allow_nan=False))
     return 0 if args.smoke or metadata.status.startswith("formal") else 2
 

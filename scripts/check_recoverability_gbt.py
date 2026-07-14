@@ -7,6 +7,13 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.check_recovery_teacher_shards import check_root
 
 
 def _json(path: Path):
@@ -18,10 +25,39 @@ def main() -> int:
     parser.add_argument("--model-dir", required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--split", default="configs/recoverability_gbt_primary_split_v1.json")
+    parser.add_argument("--compact-root")
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
     model_dir, output_dir = Path(args.model_dir), Path(args.output_dir)
     failures = []
+    compact = None
+    if not args.compact_root:
+        failures.append("compact_teacher_root_required")
+    else:
+        compact = check_root(Path(args.compact_root), exclude_directories={"compact_smoke"})
+        if not compact["passed"]:
+            failures.append("compact_teacher_integrity_failed")
+        if compact["invalid_shards"]:
+            failures.append("compact_teacher_checksum_failure")
+        if compact["duplicate_row_ids"]:
+            failures.append("compact_teacher_duplicate_row_ids")
+        if compact["prompt_request_repeated_payload_count"]:
+            failures.append("compact_teacher_repeated_prompt_request")
+        if compact["token_level_full_run_payload_count"]:
+            failures.append("compact_teacher_full_token_debug_payload")
+        if compact["unsafe_safe_artifact_fields"]:
+            failures.append("compact_teacher_unsafe_metadata")
+        if compact["missing_label_shards"] or compact["invalid_label_shards"]:
+            failures.append("compact_teacher_labels_incomplete")
+        if compact["missing_feature_shards"] or compact["invalid_feature_shards"]:
+            failures.append("compact_teacher_features_incomplete")
+        if compact["configured_candidate_count_values"] != [16]:
+            failures.append("compact_teacher_candidate_count_not_16")
+        for partition in ("teacher_calibration", "student_train", "student_validation", "student_test"):
+            for dataset in ("medqa", "casehold", "sharegpt", "wildchat"):
+                entry = compact["coverage"].get(f"{partition}|{dataset}", {})
+                if int(entry.get("samples", 0)) <= 0 or int(entry.get("targets", 0)) <= 0:
+                    failures.append(f"compact_teacher_coverage_missing:{partition}:{dataset}")
     split = _json(Path(args.split))
     for dataset in ("medqa", "casehold", "sharegpt", "wildchat"):
         if int(split.get("per_dataset_counts", {}).get(dataset, {}).get("student_test", 0)) <= 0:
@@ -72,7 +108,12 @@ def main() -> int:
                 failures.append(f"nonzero_{name}")
         if int(counters.get("gbt_predict_calls", 0)) <= 0:
             failures.append("gbt_predict_calls_not_positive")
-    result = {"passed": not failures, "failures": failures, "status": "formal_v1" if not failures else "not_accepted"}
+    result = {
+        "passed": not failures,
+        "failures": failures,
+        "status": "formal_v1" if not failures else "not_accepted",
+        "compact_teacher": compact,
+    }
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "acceptance.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result, indent=2))
