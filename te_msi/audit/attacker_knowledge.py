@@ -60,10 +60,46 @@ MEDQA_MASKED_LOCATOR_WHITE_BOX_V2 = AttackerKnowledgeProfile(
     sees_masked_source_locator=True, locator_mode="masked_source",
 )
 
+# v3 names are intentionally separate from the v2 compatibility profiles.  A
+# calibration artifact must never be silently reused across profile versions,
+# even when their boolean knowledge flags happen to be equal.
+MEDQA_CALIBRATION_POOL_WHITE_BOX_V3 = AttackerKnowledgeProfile(
+    profile_id="medqa_calibration_pool_white_box_v3", version="attacker_knowledge_v3",
+    description=(
+        "White-box attacker with same-category decoys from the calibration split; "
+        "no answer-option augmentation and no masked source locator."
+    ),
+    sees_actual_cloud_request=True,
+    candidate_pool_source_split="calibration",
+)
+MEDQA_OPTION_AWARE_WHITE_BOX_V3 = AttackerKnowledgeProfile(
+    profile_id="medqa_option_aware_white_box_v3", version="attacker_knowledge_v3",
+    description=(
+        "Calibration-pool white-box attacker that also knows the answer options "
+        "actually present in the cloud request."
+    ),
+    knows_answer_options=True,
+    sees_actual_cloud_request=True,
+    candidate_pool_source_split="calibration",
+)
+MEDQA_MASKED_LOCATOR_WHITE_BOX_V3 = AttackerKnowledgeProfile(
+    profile_id="medqa_masked_locator_white_box_v3", version="attacker_knowledge_v3",
+    description=(
+        "Calibration-pool white-box attacker with a masked source locator that "
+        "contains no target raw value."
+    ),
+    sees_masked_source_locator=True,
+    locator_mode="masked_source",
+    sees_actual_cloud_request=True,
+    candidate_pool_source_split="calibration",
+)
+
 ATTACKER_KNOWLEDGE_PROFILES = {
     profile.profile_id: profile for profile in (
         MEDQA_CLOSED_SET_WHITE_BOX_V1, MEDQA_CALIBRATION_POOL_WHITE_BOX_V2,
         MEDQA_OPTION_AWARE_WHITE_BOX_V2, MEDQA_MASKED_LOCATOR_WHITE_BOX_V2,
+        MEDQA_CALIBRATION_POOL_WHITE_BOX_V3, MEDQA_OPTION_AWARE_WHITE_BOX_V3,
+        MEDQA_MASKED_LOCATOR_WHITE_BOX_V3,
     )
 }
 

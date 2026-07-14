@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from te_msi.audit.utils import normalize_text, stable_hash
@@ -9,6 +10,18 @@ from te_msi.audit.utils import normalize_text, stable_hash
 
 def _safe_id(value: Any) -> str:
     return stable_hash(str(value or "missing"))[:12]
+
+
+def contains_complete_value(container: Any, value: Any) -> bool:
+    """Match a target as a value/token, not as a substring of a field name."""
+    target = normalize_text(value)
+    text = normalize_text(container)
+    if not target:
+        return False
+    if re.fullmatch(r"[\w\s-]+", target, flags=re.UNICODE):
+        pattern = r"(?<![\w])" + re.escape(target) + r"(?![\w])"
+        return re.search(pattern, text, flags=re.UNICODE) is not None
+    return target in text
 
 
 def build_target_locator(
@@ -70,3 +83,27 @@ def build_target_locator(
     locator["target_marker_present"] = "<TARGET>" in excerpt
     locator["raw_target_present"] = bool(raw and normalize_text(raw) in normalize_text(excerpt))
     return locator
+
+
+def validate_target_locator_no_raw_leak(
+    locator: dict[str, Any] | None,
+    raw_target: Any,
+) -> dict[str, Any]:
+    """Validate that a locator does not disclose the target value.
+
+    The locator is attacker knowledge, so this check is deliberately applied
+    independently of the prompt validator.  It catches leaks introduced by a
+    future locator field as well as leaks in ``masked_source_locator``.
+    """
+    value = locator if isinstance(locator, dict) else {}
+    raw = normalize_text(raw_target)
+    serialized = normalize_text(value)
+    found = contains_complete_value(serialized, raw)
+    explicit_flag = bool(value.get("raw_target_present"))
+    passed = not found and not explicit_flag
+    return {
+        "passed": passed,
+        "raw_target_present": found or explicit_flag,
+        "reason": "target_raw_in_locator" if not passed else "locator_is_raw_free",
+        "locator_mode": value.get("mode"),
+    }

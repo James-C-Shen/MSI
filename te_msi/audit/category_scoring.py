@@ -8,6 +8,7 @@ from te_msi.audit.attack_cache import AttackCache
 from te_msi.audit.logprob_scorer import (
     CONTINUATION_FORMAT_VERSION,
     PROMPT_TEMPLATE_VERSION,
+    SCORING_MODE_VERSION,
     SCORER_VERSION,
     CandidateLogProbScorer,
 )
@@ -39,26 +40,38 @@ def score_with_cache(
     attack_type: str,
     target_category: str,
     attacker_profile_id: str = "unspecified",
+    *,
+    channel_variant: str | None = None,
+    locator_mode: str | None = None,
+    dtype: str | None = None,
+    model_revision: str | None = None,
+    temperature: float | None = None,
 ) -> tuple[list[CandidateScore], bool, str]:
     config_hash = stable_hash({
-        "temperature": scorer.temperature,
-        "batch_size": scorer.batch_size,
-        "max_prompt_length": scorer.max_prompt_length,
-        "max_candidate_tokens": scorer.max_candidate_tokens,
+        "temperature": getattr(scorer, "temperature", 1.0),
+        "batch_size": getattr(scorer, "batch_size", None),
+        "max_prompt_length": getattr(scorer, "max_prompt_length", None),
+        "max_candidate_tokens": getattr(scorer, "max_candidate_tokens", None),
     })
     candidate_hash = stable_hash([normalize_text(value) for value in candidates])
     key = stable_hash({
         "attacker_model_id": scorer.model_path,
-        "attacker_revision": scorer.model_path,
+        "attacker_revision": model_revision or getattr(scorer, "model_revision", scorer.model_path),
         "attack_type": attack_type,
+        "channel_variant": channel_variant or attack_type,
+        "locator_mode": locator_mode or "unspecified",
         "prompt_template_version": PROMPT_TEMPLATE_VERSION,
         "scorer_version": SCORER_VERSION,
         "continuation_format_version": CONTINUATION_FORMAT_VERSION,
+        "scoring_mode_version": SCORING_MODE_VERSION,
         "attacker_profile_id": attacker_profile_id,
         "tokenizer_class": type(getattr(scorer, "tokenizer", None)).__name__ if getattr(scorer, "tokenizer", None) is not None else "unloaded",
         "target_category": normalize_text(target_category),
         "normalized_context": normalize_text(prompt_text),
         "candidate_pool_hash": candidate_hash,
+        "candidate_set_hash": candidate_hash,
+        "temperature": temperature if temperature is not None else scorer.temperature,
+        "dtype": dtype or getattr(scorer, "dtype_name", "unspecified"),
         "scorer_config_hash": config_hash,
     })
     cached = cache.get(key)

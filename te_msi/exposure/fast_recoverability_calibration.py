@@ -17,8 +17,10 @@ def load_fast_recoverability_calibration(path: str | Path | None) -> dict[str, A
 
 
 def validate_fast_recoverability_calibration(value: dict[str, Any]) -> None:
-    if not isinstance(value, dict) or value.get("version") != "fast_recoverability_calibration_v2":
+    if not isinstance(value, dict) or value.get("version") not in {"fast_recoverability_calibration_v2", "fast_recoverability_calibration_v3"}:
         raise ValueError("Invalid fast Recoverability calibration artifact")
+    if value.get("version") == "fast_recoverability_calibration_v3" and value.get("source_probabilities_calibrated") is not True:
+        raise ValueError("Formal fast Recoverability calibration requires calibrated source probabilities")
     buckets = value.get("buckets")
     if not isinstance(buckets, dict):
         raise ValueError("Calibration artifact requires buckets")

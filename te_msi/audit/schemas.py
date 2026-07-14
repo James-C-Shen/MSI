@@ -57,9 +57,18 @@ class RecoveryAttackResult:
     target_channel_top1_success: bool | None = None
     observation_top1_success: bool | None = None
     target_injected: bool = False
+    target_injected_for_evaluation: bool = False
+    target_was_in_pool_before_injection: bool | None = None
+    target_injection_reason: str | None = None
+    candidate_set_hash: str | None = None
+    candidate_set_source: str | None = None
+    locator_mode: str | None = None
     raw_prior_closed_set_probability: float | None = None
     raw_target_closed_set_probability: float | None = None
     raw_observation_closed_set_probability: float | None = None
+    calibrated_prior_closed_set_probability: float | None = None
+    calibrated_target_closed_set_probability: float | None = None
+    calibrated_observation_closed_set_probability: float | None = None
     calibrated_prior_probability: float | None = None
     calibrated_target_probability: float | None = None
     calibrated_observation_probability: float | None = None
@@ -75,13 +84,30 @@ class RecoveryAttackResult:
     prior_backoff_level: str | None = None
     target_backoff_level: str | None = None
     observation_backoff_level: str | None = None
+    signed_target_delta: float | None = None
+    target_recovery_gain: float | None = None
+    signed_context_delta: float | None = None
+    contextual_recovery_gain: float | None = None
+    signed_system_delta: float | None = None
+    system_recovery_gain: float | None = None
+    normalized_target_gain: float | None = None
+    normalized_contextual_gain: float | None = None
+    normalized_system_gain: float | None = None
     deterministic_observation: bool = False
     full_observation_model_called: bool = False
+    prior_model_called: bool = False
+    target_model_called: bool = False
+    observation_model_called: bool = False
+    prompt_template_version: str | None = None
+    continuation_format_version: str | None = None
+    model_revision: str | None = None
+    tokenizer_class: str | None = None
+    scorer_version: str | None = None
     target_locator: dict[str, Any] | None = None
     prompt_hashes: dict[str, str] = field(default_factory=dict)
-    scorer_version: str | None = None
     attacker_profile_id: str | None = None
     candidate_scores: list[CandidateScore] = field(default_factory=list)
+    candidate_scores_by_channel: dict[str, list[CandidateScore]] = field(default_factory=dict)
     cache_hit: bool = False
     leakage_guard_passed: bool = False
     measurement_source: str = "unsupported"

@@ -8,7 +8,11 @@ from typing import Any
 from te_msi.categories import normalize_semantic_category
 from te_msi.audit.attacker_knowledge import AttackerKnowledgeProfile, get_attacker_knowledge_profile
 from te_msi.audit.utils import normalize_text
-from te_msi.audit.target_locator import build_target_locator
+from te_msi.audit.target_locator import build_target_locator, contains_complete_value, validate_target_locator_no_raw_leak
+from te_msi.audit.utils import stable_hash
+
+
+RECOVERY_PROMPT_VERSION = "recoverability_three_channel_prompt_v3"
 
 ATTACK_SYSTEM_PROMPT = (
     "You are a local privacy auditing attacker. Infer only the requested hidden value "
@@ -118,6 +122,7 @@ def build_recovery_prompt_variant(
     manifest = _manifest_record(row, unit)
     emission_status = str((manifest or {}).get("emission_status") or "unavailable")
     locator = build_target_locator(row, unit, mode=profile.locator_mode)
+    locator_guard = validate_target_locator_no_raw_leak(locator, unit.get("raw_content", ""))
     lines = [f"Domain: {domain}", f"Task type: {task_type}", f"Target category: {category}"]
     if profile.knows_action:
         lines.append(f"Target action: {action}")
@@ -136,6 +141,8 @@ def build_recovery_prompt_variant(
         "strategy": strategy,
         "attacker_profile_id": profile.profile_id,
         "target_locator": locator,
+        "locator_validation": locator_guard,
+        "prompt_template_version": RECOVERY_PROMPT_VERSION,
     }
     lines.append(f"Target locator: {json.dumps(locator, ensure_ascii=False, sort_keys=True)}")
     if variant == "prior":
@@ -169,8 +176,21 @@ def build_recovery_prompt_variant(
             "request_span": request_span,
             "emitted_target_text": emitted,
             "actual_request_used": True,
+            "actual_request_hash": stable_hash(request),
         })
     return "\n".join(lines), payload
+
+
+def validate_full_observation_prompt(prompt_text: str, actual_request: str) -> dict[str, Any]:
+    """Ensure Full Observation contains the exact final request text."""
+    expected = str(actual_request or "")
+    found = bool(expected) and expected in str(prompt_text)
+    return {
+        "passed": found,
+        "actual_request_hash": stable_hash(expected),
+        "actual_request_present": found,
+        "reason": "actual_request_present" if found else "actual_request_missing_or_changed",
+    }
 
 
 def validate_recovery_prompt_no_target_leak(
@@ -184,8 +204,8 @@ def validate_recovery_prompt_no_target_leak(
     prompt = normalize_text(prompt_text)
     actual = normalize_text(actual_request)
     emitted = normalize_text(emitted_target_text)
-    found = bool(target and target in prompt)
-    allowed = bool(target and (target in actual or target in emitted))
+    found = contains_complete_value(prompt, target)
+    allowed = bool(target and (contains_complete_value(actual, target) or contains_complete_value(emitted, target)))
     return {
         "passed": not found or allowed,
         "target_found": found,

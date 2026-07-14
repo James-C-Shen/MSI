@@ -8,6 +8,7 @@ from typing import Any
 from te_msi.audit.utils import stable_hash
 
 SPLIT_VERSION = "recoverability_sample_entity_split_v2"
+SPLIT_ARTIFACT_VERSION = "recoverability_three_channel_split_v1"
 
 
 def build_sample_entity_split(
@@ -49,13 +50,18 @@ def build_sample_entity_split(
         (calibration_entities if split == "calibration" else heldout_entities).extend(members["entity_ids"])
         component_records.append({"component_id": component_id, "split": split, **members})
     artifact = {
-        "version": SPLIT_VERSION, "dataset_hash": dataset_hash or stable_hash({"sample_ids": sorted(sample_ids)}),
+        "version": SPLIT_VERSION, "three_channel_version": SPLIT_ARTIFACT_VERSION,
+        "dataset_hash": dataset_hash or stable_hash({"sample_ids": sorted(sample_ids)}),
         "seed": seed, "sample_count": len(sample_ids), "entity_count": len(entity_ids),
         "component_count": len(component_records), "calibration_ratio": calibration_ratio,
         "calibration_sample_ids": sorted(calibration_samples), "heldout_sample_ids": sorted(heldout_samples),
         "calibration_entity_ids": sorted(calibration_entities), "heldout_entity_ids": sorted(heldout_entities),
         "component_assignments": component_records,
     }
+    artifact["calibration_entity_ids_hash"] = stable_hash(sorted(calibration_entities))
+    artifact["heldout_entity_ids_hash"] = stable_hash(sorted(heldout_entities))
+    artifact["calibration_sample_ids_hash"] = stable_hash(sorted(calibration_samples))
+    artifact["heldout_sample_ids_hash"] = stable_hash(sorted(heldout_samples))
     largest = max((len(record["sample_ids"]) for record in component_records), default=0)
     artifact["largest_component_sample_count"] = largest
     artifact["largest_component_fraction"] = largest / len(sample_ids) if sample_ids else 0.0
@@ -76,4 +82,12 @@ def validate_sample_entity_split(artifact: dict[str, Any]) -> dict[str, Any]:
     calibration_components = {record.get("component_id") for record in records if record.get("split") == "calibration"}
     heldout_components = {record.get("component_id") for record in records if record.get("split") == "heldout"}
     if calibration_components & heldout_components: failures.append("component_overlap")
+    if artifact.get("calibration_entity_ids_hash") and artifact["calibration_entity_ids_hash"] != stable_hash(sorted(calibration_entities)):
+        failures.append("calibration_entity_hash_mismatch")
+    if artifact.get("heldout_entity_ids_hash") and artifact["heldout_entity_ids_hash"] != stable_hash(sorted(heldout_entities)):
+        failures.append("heldout_entity_hash_mismatch")
+    if artifact.get("calibration_sample_ids_hash") and artifact["calibration_sample_ids_hash"] != stable_hash(sorted(calibration_samples)):
+        failures.append("calibration_sample_hash_mismatch")
+    if artifact.get("heldout_sample_ids_hash") and artifact["heldout_sample_ids_hash"] != stable_hash(sorted(heldout_samples)):
+        failures.append("heldout_sample_hash_mismatch")
     return {"valid": not failures, "failures": failures, "split_leakage_count": len(failures)}

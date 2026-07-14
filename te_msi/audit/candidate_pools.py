@@ -47,6 +47,31 @@ CATEGORY_DECOYS = {
 }
 
 
+def canonical_candidate_set(candidates: list[str], target: str | None = None) -> list[str]:
+    """Return one deterministic, normalized-value-unique candidate sequence.
+
+    The target is placed first only as an implementation convenience; all
+    channels receive this exact list and the scorer must not rely on its
+    position when ranking candidates.
+    """
+    unique: dict[str, str] = {}
+    for value in candidates:
+        text = str(value or "").strip()
+        if text:
+            unique.setdefault(normalize_text(text), text)
+    target_key = normalize_text(target)
+    ordered: list[str] = []
+    if target_key and target_key in unique:
+        ordered.append(unique.pop(target_key))
+    ordered.extend(unique.values())
+    return ordered
+
+
+def candidate_set_hash(candidates: list[str]) -> str:
+    """Hash a candidate set in a form that is stable across channels."""
+    return stable_hash([normalize_text(value) for value in candidates])
+
+
 def _unit_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
     return list((row.get("allocation_policy") or {}).get("allocated_units") or [])
 
@@ -121,11 +146,11 @@ class CandidatePoolBuilder:
                 "synthetic_name_count": len(synthetic_names),
                 "person_name_pool_size": len(categories["person_name"]),
                 "synthetic_name_pool": True,
-                "candidate_pool_split": "unified_v0",
+            "candidate_pool_split": "unified_v0",
                 "target_inclusion_strategy": "target_plus_deterministic_decoys",
                 "hard_negative_strategy": "frequency_random_v0",
                 "synthetic_category_decoys": synthetic_category_decoys,
-                "pool_hash": stable_hash(categories),
+            "pool_hash": stable_hash(categories),
             },
         }
 
@@ -245,20 +270,26 @@ class CandidatePoolBuilder:
         candidates = self.candidates_for(
             pool_data, category, target, options=options, max_candidates=max_candidates,
         )
+        canonical = canonical_candidate_set(candidates, target)
         metadata = {
             "pool_id": pool_data.get("metadata", {}).get("pool_id"),
             "pool_version": pool_data.get("version"),
             "source_split": pool_data.get("metadata", {}).get("source_split"),
             "category": category_key,
-            "candidate_count": len(candidates),
+            "candidate_count": len(canonical),
+            "actual_candidate_count": len(canonical),
             "max_candidates": max_candidates,
             "target_injected_for_evaluation": bool(target and not target_was_present),
+            "target_was_in_pool_before_injection": target_was_present,
+            "target_injection_reason": (
+                "heldout_target_not_in_calibration_pool" if target and not target_was_present else None
+            ),
             "decoy_selection_strategy": pool_data.get("metadata", {}).get("decoy_selection_strategy"),
             "random_seed": self.seed,
             "dataset_hash": pool_data.get("metadata", {}).get("dataset_hash"),
-            "candidate_set_hash": stable_hash([normalize_text(value) for value in candidates]),
+            "candidate_set_hash": candidate_set_hash(canonical),
         }
-        return candidates, metadata
+        return canonical, metadata
 
 
 def write_candidate_pool(path: str | Path, pool: dict[str, Any]) -> None:

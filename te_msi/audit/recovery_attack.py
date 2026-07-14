@@ -8,11 +8,20 @@ from te_msi.categories import normalize_semantic_category
 from te_msi.audit.attack_cache import AttackCache
 from te_msi.audit.attacker_knowledge import AttackerKnowledgeProfile, get_attacker_knowledge_profile
 from te_msi.audit.category_scoring import score_with_cache, target_score_stats
-from te_msi.audit.logprob_scorer import SCORER_VERSION
-from te_msi.audit.prompt_builder import build_recovery_prompt_variant, validate_recovery_prompt_no_target_leak
+from te_msi.audit.candidate_pools import canonical_candidate_set, candidate_set_hash
+from te_msi.audit.logprob_scorer import (
+    CONTINUATION_FORMAT_VERSION,
+    SCORER_VERSION,
+)
+from te_msi.audit.prompt_builder import (
+    RECOVERY_PROMPT_VERSION,
+    build_recovery_prompt_variant,
+    validate_full_observation_prompt,
+    validate_recovery_prompt_no_target_leak,
+)
 from te_msi.audit.recovery_calibration import apply_recovery_calibration
 from te_msi.audit.schemas import CandidateScore, RecoveryAttackResult
-from te_msi.audit.target_locator import build_target_locator
+from te_msi.audit.target_locator import build_target_locator, validate_target_locator_no_raw_leak
 from te_msi.audit.utils import clamp, normalize_text, stable_hash, token_f1
 from te_msi.exposure.direct_visibility import estimate_direct_visibility, normalize_action
 
@@ -94,14 +103,17 @@ def run_recovery_attack(
     target = str(unit.get("raw_content") or "")
     transformed = unit.get("transformed_content")
     strategy = _strategy(unit)
-    normalized_candidates = {normalize_text(value) for value in candidates}
-    target_injected = bool(target and normalize_text(target) not in normalized_candidates)
-    effective_candidates = list(candidates)
-    if target_injected:
-        effective_candidates.append(target)
+    source_candidates = canonical_candidate_set(list(candidates))
+    target_key = normalize_text(target)
+    target_was_in_pool = bool(target_key and target_key in {normalize_text(value) for value in source_candidates})
+    target_injected = bool(target and not target_was_in_pool)
+    effective_candidates = canonical_candidate_set(
+        source_candidates + ([target] if target_injected else []), target=target,
+    )
     configured_max = int(configured_max_candidates or profile.max_candidates)
-    actual_count = len({normalize_text(value) for value in effective_candidates if str(value).strip()})
+    actual_count = len(effective_candidates)
     locator = build_target_locator(row, unit, mode=profile.locator_mode)
+    locator_guard = validate_target_locator_no_raw_leak(locator, target)
     base = {
         "unit_id": unit_id,
         "semantic_category": category,
@@ -113,10 +125,24 @@ def run_recovery_attack(
         "configured_max_candidates": configured_max,
         "actual_candidate_count": actual_count or None,
         "target_injected": target_injected,
+        "target_injected_for_evaluation": target_injected,
+        "target_was_in_pool_before_injection": target_was_in_pool,
+        "target_injection_reason": (
+            "target_not_in_calibration_pool" if target_injected else None
+        ),
+        "candidate_set_hash": candidate_set_hash(effective_candidates),
+        "candidate_set_source": profile.candidate_pool_source_split,
+        "locator_mode": profile.locator_mode,
         "scorer_version": SCORER_VERSION,
+        "prompt_template_version": RECOVERY_PROMPT_VERSION,
+        "continuation_format_version": CONTINUATION_FORMAT_VERSION,
+        "model_revision": getattr(scorer, "model_revision", None) if scorer is not None else None,
+        "tokenizer_class": type(getattr(scorer, "tokenizer", None)).__name__ if scorer is not None and getattr(scorer, "tokenizer", None) is not None else None,
         "attacker_profile_id": profile.profile_id,
         "target_locator": locator,
     }
+    if strict_guard and not locator_guard["passed"]:
+        raise ValueError(f"Recovery target locator leakage: {locator_guard['reason']}")
     if action not in {"local", "abstract", "obfuscate", "retain"}:
         return RecoveryAttackResult(
             **base, supported=False, attacked=False, target_probability=None,
@@ -163,6 +189,12 @@ def run_recovery_attack(
                 actual_request=actual_request if variant == "full_observation" else None,
                 emitted_target_text=payload.get("emitted_target_text") if variant == "target_channel" else None,
             )
+            if variant == "full_observation":
+                guard = {
+                    **guard,
+                    "full_observation": validate_full_observation_prompt(prompt, actual_request),
+                }
+                guard["passed"] = bool(guard["passed"] and guard["full_observation"]["passed"])
             guards[variant] = guard
             if strict_guard and not guard["passed"]:
                 raise ValueError(f"Recovery prompt target leakage ({variant}): {guard['reason']}")
@@ -170,6 +202,10 @@ def run_recovery_attack(
             scores, cache_hit, _ = score_with_cache(
                 scorer, cache, prompt, effective_candidates, target,
                 f"recovery_{variant}", category, profile.profile_id,
+                channel_variant=variant,
+                locator_mode=profile.locator_mode,
+                dtype=getattr(scorer, "dtype_name", None),
+                model_revision=getattr(scorer, "model_revision", None),
             )
             variant_scores[variant] = scores
             cache_hits[variant] = cache_hit
@@ -201,6 +237,38 @@ def run_recovery_attack(
     raw_observation = observation.get("raw_probability")
     calibrated_observation = observation.get("calibrated_probability")
     selected_observation = calibrated_observation if observation.get("calibrated") else raw_observation
+    raw_prior = prior.get("raw_probability")
+    raw_target = target_channel.get("raw_probability")
+    calibrated_prior = prior.get("calibrated_probability") if prior.get("calibrated") else None
+    calibrated_target = target_channel.get("calibrated_probability") if target_channel.get("calibrated") else None
+    calibrated_obs = calibrated_observation if observation.get("calibrated") else None
+    signed_target_delta = (
+        calibrated_target - calibrated_prior
+        if calibrated_prior is not None and calibrated_target is not None else None
+    )
+    signed_context_delta = (
+        calibrated_obs - calibrated_target
+        if calibrated_obs is not None and calibrated_target is not None else None
+    )
+    signed_system_delta = (
+        calibrated_obs - calibrated_prior
+        if calibrated_obs is not None and calibrated_prior is not None else None
+    )
+    target_gain = max(0.0, signed_target_delta) if signed_target_delta is not None else None
+    contextual_gain = max(0.0, signed_context_delta) if signed_context_delta is not None else None
+    system_gain = max(0.0, signed_system_delta) if signed_system_delta is not None else None
+    normalized_target_gain = (
+        target_gain / max(1.0 - calibrated_prior, 1e-9)
+        if target_gain is not None and calibrated_prior is not None else None
+    )
+    normalized_contextual_gain = (
+        contextual_gain / max(1.0 - calibrated_target, 1e-9)
+        if contextual_gain is not None and calibrated_target is not None else None
+    )
+    normalized_system_gain = (
+        system_gain / max(1.0 - calibrated_prior, 1e-9)
+        if system_gain is not None and calibrated_prior is not None else None
+    )
     observation_rank = observation.get("rank")
     source = (
         "deterministic_actual_request_visibility"
@@ -219,15 +287,18 @@ def run_recovery_attack(
         token_f1=token_f1(target, predicted),
         semantic_match=token_f1(target, predicted),
         recoverability_score=clamp(selected_observation) if selected_observation is not None else None,
-        prior_closed_set_probability=(prior.get("calibrated_probability") if prior.get("calibrated") else prior.get("raw_probability")),
-        target_closed_set_probability=(target_channel.get("calibrated_probability") if target_channel.get("calibrated") else target_channel.get("raw_probability")),
+        prior_closed_set_probability=(calibrated_prior if calibrated_prior is not None else raw_prior),
+        target_closed_set_probability=(calibrated_target if calibrated_target is not None else raw_target),
         observation_closed_set_probability=selected_observation,
-        raw_prior_closed_set_probability=prior.get("raw_probability"),
-        raw_target_closed_set_probability=target_channel.get("raw_probability"),
+        raw_prior_closed_set_probability=raw_prior,
+        raw_target_closed_set_probability=raw_target,
         raw_observation_closed_set_probability=raw_observation,
-        calibrated_prior_probability=prior.get("calibrated_probability") if prior.get("calibrated") else None,
-        calibrated_target_probability=target_channel.get("calibrated_probability") if target_channel.get("calibrated") else None,
-        calibrated_observation_probability=calibrated_observation if observation.get("calibrated") else None,
+        calibrated_prior_closed_set_probability=calibrated_prior,
+        calibrated_target_closed_set_probability=calibrated_target,
+        calibrated_observation_closed_set_probability=calibrated_obs,
+        calibrated_prior_probability=calibrated_prior,
+        calibrated_target_probability=calibrated_target,
+        calibrated_observation_probability=calibrated_obs,
         prior_rank=prior.get("rank"),
         target_channel_rank=target_channel.get("rank"),
         observation_rank=observation_rank,
@@ -246,9 +317,22 @@ def run_recovery_attack(
         prior_backoff_level=prior.get("calibration_backoff"),
         target_backoff_level=target_channel.get("calibration_backoff"),
         observation_backoff_level=observation.get("calibration_backoff"),
+        signed_target_delta=signed_target_delta,
+        target_recovery_gain=target_gain,
+        signed_context_delta=signed_context_delta,
+        contextual_recovery_gain=contextual_gain,
+        signed_system_delta=signed_system_delta,
+        system_recovery_gain=system_gain,
+        normalized_target_gain=normalized_target_gain,
+        normalized_contextual_gain=normalized_contextual_gain,
+        normalized_system_gain=normalized_system_gain,
         deterministic_observation=deterministic_observation,
         full_observation_model_called="full_observation" in variant_scores,
+        prior_model_called="prior" in variant_scores,
+        target_model_called="target_channel" in variant_scores,
+        observation_model_called="full_observation" in variant_scores,
         candidate_scores=variant_scores.get("full_observation", []),
+        candidate_scores_by_channel=variant_scores,
         cache_hit=bool(cache_hits) and all(cache_hits.values()),
         leakage_guard_passed=all(value["passed"] for value in guards.values()),
         measurement_source=source,
@@ -258,6 +342,15 @@ def run_recovery_attack(
         metadata={
             "source": source,
             "closed_set": bool(actual_count),
+            "candidate_count": actual_count,
+            "configured_max_candidates": configured_max,
+            "actual_candidate_count": actual_count,
+            "candidate_set_hashes": {variant: candidate_set_hash(effective_candidates) for variant in variants},
+            "candidate_set_hash_consistent": len({candidate_set_hash(effective_candidates) for variant in variants}) == 1,
+            "target_injected_for_evaluation": target_injected,
+            "target_was_in_pool_before_injection": target_was_in_pool,
+            "locator_validation": locator_guard,
+            "request_hash": stable_hash(actual_request),
             "probabilities_calibrated": {
                 "prior": bool(prior.get("calibrated")),
                 "target_channel": bool(target_channel.get("calibrated")),
@@ -272,5 +365,8 @@ def run_recovery_attack(
             "attacker_profile_version": profile.version,
             "knowledge_summary": profile.knowledge_summary(),
             "full_observation_skip_reason": "raw_visible" if deterministic_observation else None,
+            "derived_probability_source": "calibrated_closed_set_probability" if all(
+                value is not None for value in (calibrated_prior, calibrated_target, calibrated_obs)
+            ) else "incomplete_calibration",
         },
     )

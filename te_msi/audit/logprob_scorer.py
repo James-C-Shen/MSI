@@ -11,6 +11,7 @@ from te_msi.audit.utils import clamp, normalize_text
 SCORER_VERSION = "candidate_logprob_v2"
 PROMPT_TEMPLATE_VERSION = "recoverability_prompt_v2"
 CONTINUATION_FORMAT_VERSION = "leading_space_v1"
+SCORING_MODE_VERSION = "scoring_mode_v1"
 
 
 class CandidateLogProbScorer:
@@ -25,6 +26,8 @@ class CandidateLogProbScorer:
         max_prompt_length: int = 1024,
         max_candidate_tokens: int = 32,
         temperature: float = 1.0,
+        scoring_mode: str = "mean_token_logprob",
+        model_revision: str | None = None,
         model: Any | None = None,
         tokenizer: Any | None = None,
     ) -> None:
@@ -37,6 +40,10 @@ class CandidateLogProbScorer:
         self.temperature = float(temperature)
         if self.temperature <= 0:
             raise ValueError("temperature must be positive")
+        if scoring_mode not in {"mean_token_logprob", "total_logprob"}:
+            raise ValueError("scoring_mode must be mean_token_logprob or total_logprob")
+        self.scoring_mode = scoring_mode
+        self.model_revision = str(model_revision or model_path)
         self.model = model
         self.tokenizer = tokenizer
         self.model_load_count = 0
@@ -184,14 +191,14 @@ class CandidateLogProbScorer:
             batch = values[offset : offset + self.batch_size]
             scored = self._score_batch(prompt_text, batch)
             raw_results.extend(zip(batch, scored))
-        finite_means = [result[1] for result in raw_results if math.isfinite(result[1][1])]
         temperature = self.temperature
-        logits = [result[1][1] / temperature if math.isfinite(result[1][1]) else -1e9 for result in raw_results]
+        score_index = 1 if self.scoring_mode == "mean_token_logprob" else 0
+        logits = [result[1][score_index] / temperature if math.isfinite(result[1][score_index]) else -1e9 for result in raw_results]
         max_logit = max(logits) if logits else 0.0
         exp_values = [math.exp(value - max_logit) for value in logits]
         denominator = sum(exp_values) or 1.0
         probabilities = [value / denominator for value in exp_values]
-        raw_logits = [result[1][1] if math.isfinite(result[1][1]) else -1e9 for result in raw_results]
+        raw_logits = [result[1][score_index] if math.isfinite(result[1][score_index]) else -1e9 for result in raw_results]
         raw_max = max(raw_logits) if raw_logits else 0.0
         raw_exp = [math.exp(value - raw_max) for value in raw_logits]
         raw_denominator = sum(raw_exp) or 1.0
@@ -225,6 +232,9 @@ class CandidateLogProbScorer:
             "scored_candidate_count": self.scored_candidate_count,
             "device": self.device,
             "dtype": self.dtype_name,
+            "model_revision": self.model_revision,
+            "scoring_mode": self.scoring_mode,
+            "scoring_mode_version": SCORING_MODE_VERSION,
             "warnings": list(self.warnings),
             "generate_called": False,
             "scorer_version": SCORER_VERSION,

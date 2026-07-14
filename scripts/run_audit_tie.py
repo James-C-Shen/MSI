@@ -77,7 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--attacker-dtype", default="bf16")
     parser.add_argument("--batch-size", type=int, default=None)
     parser.add_argument("--max-candidates", type=int, default=None)
-    parser.add_argument("--attacker-profile", default="medqa_calibration_pool_white_box_v2")
+    parser.add_argument("--attacker-profile", default="medqa_calibration_pool_white_box_v3")
     parser.add_argument("--split", choices=["calibration", "heldout"], default="heldout")
     parser.add_argument("--recovery-calibration")
     parser.add_argument("--limit", type=int)

@@ -49,10 +49,14 @@ def reliability_bins(confidences: list[float], correct: list[bool], bin_count: i
     for index in range(bin_count):
         lower, upper = index / bin_count, (index + 1) / bin_count
         indexes = [i for i, value in enumerate(confidences) if lower <= value <= upper if index == bin_count - 1 or value < upper]
+        mean_confidence = sum(confidences[i] for i in indexes) / len(indexes) if indexes else None
+        accuracy = sum(bool(correct[i]) for i in indexes) / len(indexes) if indexes else None
         output.append({
             "lower": lower, "upper": upper, "count": len(indexes),
-            "mean_confidence": sum(confidences[i] for i in indexes) / len(indexes) if indexes else None,
-            "accuracy": sum(bool(correct[i]) for i in indexes) / len(indexes) if indexes else None,
+            "lower_bound": lower, "upper_bound": upper, "support": len(indexes),
+            "mean_confidence": mean_confidence,
+            "accuracy": accuracy, "empirical_accuracy": accuracy,
+            "absolute_gap": abs(accuracy - mean_confidence) if accuracy is not None else None,
         })
     return output
 
@@ -109,15 +113,17 @@ def calibrate_recovery_channels(
     *, attacker_profile_id: str, model_revision: str, dataset_hash: str,
     split_hash: str, min_support: int = 20,
 ) -> dict[str, Any]:
-    channels = ("prior", "target_channel", "full_observation")
+    channels = ("prior", "target", "observation")
+    variant_for_channel = {"prior": "prior", "target": "target_channel", "observation": "full_observation"}
     temperatures: dict[str, float] = {}
     calibration_metrics: dict[str, Any] = {}
     heldout_metrics: dict[str, Any] = {}
     per_category_temperatures: dict[str, dict[str, float]] = {}
     per_category_support_counts: dict[str, dict[str, int]] = {}
     for channel in channels:
-        fit_rows = [row for row in calibration_rows if row.get("variant") == channel]
-        test_rows = [row for row in heldout_rows if row.get("variant") == channel]
+        variant = variant_for_channel[channel]
+        fit_rows = [row for row in calibration_rows if row.get("variant") in {variant, channel}]
+        test_rows = [row for row in heldout_rows if row.get("variant") in {variant, channel}]
         temperature = fit_temperature(fit_rows)
         temperatures[channel] = temperature
         calibration_metrics[channel] = closed_set_metrics(fit_rows, temperature)
@@ -149,6 +155,14 @@ def calibrate_recovery_channels(
         "split_hash": split_hash,
         "global_temperature": temperatures,
         "per_category_temperatures": per_category_temperatures,
+        # Explicit names make it impossible to mistake target-channel and
+        # full-observation temperatures while retaining the v2 map for readers.
+        "prior_global_temperature": temperatures.get("prior"),
+        "target_global_temperature": temperatures.get("target"),
+        "observation_global_temperature": temperatures.get("observation"),
+        "prior_per_category": per_category_temperatures.get("prior", {}),
+        "target_per_category": per_category_temperatures.get("target", {}),
+        "observation_per_category": per_category_temperatures.get("observation", {}),
         "per_category_support_counts": per_category_support_counts,
         "calibration_metrics": calibration_metrics,
         "heldout_metrics": heldout_metrics,
@@ -171,12 +185,13 @@ def apply_recovery_calibration(
     overwrite the model score.  Unsupported or stale artifacts back off to the
     raw probability and explicitly report ``calibrated=False``.
     """
+    channel = {"target_channel": "target", "full_observation": "observation"}.get(channel, channel)
     values = [float(value) for value in logits]
     raw = temperature_softmax(values, 1.0)
     raw_target = raw[target_index] if 0 <= target_index < len(raw) else None
     result = {
         "raw_probability": raw_target,
-        "calibrated_probability": raw_target,
+        "calibrated_probability": None,
         "calibrated": False,
         "calibration_key": None,
         "calibration_support": None,
@@ -218,3 +233,44 @@ def apply_recovery_calibration(
         "temperature": temperature,
     })
     return result
+
+
+def apply_recovery_temperature_calibration(
+    attack_result: dict[str, Any] | Any,
+    calibration_artifact: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Apply channel-specific calibration to a serialized attack result.
+
+    This helper is intentionally lossless: raw probabilities and candidate
+    scores remain untouched, while calibrated fields are populated only when
+    a compatible artifact is actually available.
+    """
+    def get(name: str, default: Any = None) -> Any:
+        return attack_result.get(name, default) if isinstance(attack_result, dict) else getattr(attack_result, name, default)
+
+    metadata = get("metadata", {}) or {}
+    channel_scores = metadata.get("variant_candidate_scores", {}) if isinstance(metadata, dict) else {}
+    category = str(get("semantic_category", "unknown"))
+    output: dict[str, Any] = {}
+    channel_map = {
+        "prior": "prior",
+        "target_channel": "target",
+        "full_observation": "observation",
+    }
+    for variant, channel in channel_map.items():
+        scores = channel_scores.get(variant) if isinstance(channel_scores, dict) else None
+        if not scores:
+            continue
+        logits = [float(score.get("mean_logprob", score.get("total_logprob", -1e9))) for score in scores]
+        target_index = next((index for index, score in enumerate(scores) if score.get("is_target")), -1)
+        result = apply_recovery_calibration(
+            logits, target_index=target_index, channel=channel,
+            semantic_category=category, artifact=calibration_artifact,
+        )
+        result["raw_vector"] = temperature_softmax(logits, 1.0)
+        result["calibrated_vector"] = (
+            temperature_softmax(logits, float(result["temperature"]))
+            if result.get("calibrated") else None
+        )
+        output[variant] = result
+    return output

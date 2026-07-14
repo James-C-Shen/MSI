@@ -1,4 +1,4 @@
-from te_msi.audit.target_locator import build_target_locator
+from te_msi.audit.target_locator import build_target_locator, validate_target_locator_no_raw_leak
 
 
 def test_masked_locator_hides_target_and_other_sensitive_span():
@@ -14,3 +14,7 @@ def test_masked_locator_hides_target_and_other_sensitive_span():
     assert "aspirin" not in text.lower()
     assert "Alice" not in text
     assert "<PRIVATE>" in text
+
+
+def test_locator_validation_fails_closed_when_raw_is_present():
+    assert not validate_target_locator_no_raw_leak({"mode": "request_only", "note": "aspirin"}, "aspirin")["passed"]

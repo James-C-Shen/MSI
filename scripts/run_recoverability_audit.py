@@ -39,7 +39,7 @@ def build_command(args: argparse.Namespace) -> list[str]:
 def main() -> int:
     parser=argparse.ArgumentParser(description="Run the three-channel local Recoverability audit")
     parser.add_argument("--input",required=True); parser.add_argument("--sample-ids",nargs="*"); parser.add_argument("--limit",type=int)
-    parser.add_argument("--attacker-profile",default="medqa_closed_set_white_box_v1"); parser.add_argument("--model-path",required=True)
+    parser.add_argument("--attacker-profile",default="medqa_calibration_pool_white_box_v3"); parser.add_argument("--model-path",required=True)
     parser.add_argument("--candidate-pool",required=True); parser.add_argument("--candidate-count",type=int,choices=[4,8,16,32],default=16)
     parser.add_argument("--split",choices=["calibration","heldout"],default="heldout"); parser.add_argument("--output-dir",required=True); parser.add_argument("--resume",action="store_true")
     parser.add_argument("--recovery-calibration")
