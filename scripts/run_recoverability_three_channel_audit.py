@@ -17,6 +17,8 @@ import sys
 import time
 from dataclasses import replace
 
+from tqdm.auto import tqdm
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -28,19 +30,24 @@ from te_msi.audit.candidate_pools import CandidatePoolBuilder, write_candidate_p
 from te_msi.audit.config import load_audit_config
 from te_msi.audit.logprob_scorer import CandidateLogProbScorer
 from te_msi.audit.recovery_split import validate_sample_entity_split
+from te_msi.audit.recoverability_gbt_split import PARTITIONS, validate_primary_split
 from te_msi.audit.schemas import CandidateScore
 from te_msi.audit.utils import stable_hash
 
 
-def _read_jsonl(path: Path) -> list[dict]:
+def _read_jsonl(path: Path, *, sample_ids: set[str] | None = None) -> list[dict]:
     rows = []
-    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.strip():
-            continue
-        try:
-            rows.append(json.loads(line))
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"Invalid JSONL line {line_number}: {exc}") from exc
+    with path.open(encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid JSONL line {line_number}: {exc}") from exc
+            if sample_ids is not None and str(row.get("sample_id")) not in sample_ids:
+                continue
+            rows.append(row)
     return rows
 
 
@@ -61,10 +68,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--model-path", required=True)
     parser.add_argument("--candidate-pools")
+    parser.add_argument("--split-artifact")
     parser.add_argument("--split-output", default="configs/recoverability_three_channel_split_v1.json")
     parser.add_argument("--attacker-profile", default="medqa_calibration_pool_white_box_v3")
     parser.add_argument("--locator-mode", choices=["request_only", "masked_source"], default=None)
-    parser.add_argument("--split", choices=["calibration", "heldout"], default="heldout")
+    parser.add_argument("--split", choices=["calibration", "heldout", *PARTITIONS], default="heldout")
     parser.add_argument("--candidate-count", type=int, choices=[4, 8, 16, 32], default=16)
     parser.add_argument("--sample-ids", nargs="*")
     parser.add_argument("--limit", type=int)
@@ -74,11 +82,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--strategies", nargs="*")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--dtype", default="bf16")
+    parser.add_argument("--attacker-batch-size", type=int)
     parser.add_argument("--scoring-mode", choices=["mean_token_logprob", "total_logprob"], default="mean_token_logprob")
     parser.add_argument("--recovery-calibration")
     parser.add_argument("--cache-dir", default=None)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--estimate-only", action="store_true", help="write target/runtime/disk estimates without loading the model")
     parser.add_argument("--no-progress", action="store_true")
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--allow-unavailable", action="store_true", help="write an environment/blocker report without running the model")
@@ -233,18 +243,33 @@ def main() -> int:
     environment = _environment(args.model_path, args.device, args.dtype, args.smoke_fake_scorer)
     _write(output / "environment.json", environment)
 
-    rows = _read_jsonl(Path(args.input))
     if args.candidate_pools:
         pool = CandidatePoolBuilder.load(args.candidate_pools)
-        split_artifact = (pool.get("metadata") or {}).get("split_artifact") or {}
+        split_artifact = (
+            json.loads(Path(args.split_artifact).read_text(encoding="utf-8"))
+            if args.split_artifact
+            else (pool.get("metadata") or {}).get("split_artifact") or {}
+        )
+        partition_ids = set(split_artifact.get(f"{args.split}_sample_ids", []))
+        if args.sample_ids:
+            requested_ids = set(args.sample_ids)
+            partition_ids = partition_ids & requested_ids if partition_ids else requested_ids
+        rows = _read_jsonl(Path(args.input), sample_ids=partition_ids or None)
     else:
+        if args.split in PARTITIONS:
+            raise SystemExit("Primary GBT partitions require --candidate-pools and --split-artifact")
+        rows = _read_jsonl(Path(args.input))
         builder = CandidatePoolBuilder(seed=args.seed)
         split_result = builder.build_split(rows, source_file=args.input)
         pool = split_result["calibration_pool"]
         split_artifact = split_result["split_artifact"]
         write_candidate_pool(output / "candidate_pool.json", pool)
         _write(Path(args.split_output), split_artifact)
-    split_validation = validate_sample_entity_split(split_artifact) if split_artifact else {
+    split_validation = (
+        validate_primary_split(split_artifact)
+        if split_artifact.get("version") == "recoverability_gbt_primary_split_v1"
+        else validate_sample_entity_split(split_artifact)
+    ) if split_artifact else {
         "valid": False, "failures": ["split_artifact_missing"]
     }
     _write(output / "split_validation.json", split_validation)
@@ -261,6 +286,7 @@ def main() -> int:
     if args.locator_mode:
         profile = replace(profile, locator_mode=args.locator_mode, sees_masked_source_locator=args.locator_mode == "masked_source")
     selected_rows = _filter_targets(rows, args, split_artifact)
+    config = load_audit_config()
     resolved = {
         "input": str(Path(args.input)),
         "output_dir": str(output),
@@ -273,6 +299,7 @@ def main() -> int:
         "resolved_policy_names": sorted({str(row.get("policy_name")) for row in selected_rows}),
         "resolved_device": args.device,
         "resolved_dtype": args.dtype,
+        "resolved_attacker_batch_size": args.attacker_batch_size or int(config["attacker"]["batch_size"]),
         "resolved_seed": args.seed,
         "candidate_set_protocol": "same_candidate_set_all_channels_v1",
         "attacker_backend": "DeterministicFakeScorer" if args.smoke_fake_scorer else "CandidateLogProbScorer",
@@ -282,6 +309,37 @@ def main() -> int:
         "cloud_api_called": False,
     }
     _write(output / "run_config.json", resolved)
+
+    if args.estimate_only:
+        target_count = sum(
+            str(unit.get("semantic_category", "")).lower() not in {"task_goal", "prompt_context"}
+            for row in selected_rows
+            for unit in ((row.get("allocation_policy") or {}).get("allocated_units") or [])
+        )
+        # Conservative scaling from the latest local c4 run (195 s / 987 targets,
+        # 106 MB / 987 targets). Score vectors and JSON overhead are deliberately
+        # overestimated for c16 so an execution is not started into a full disk.
+        candidate_scale = args.candidate_count / 4.0
+        plan = {
+            "status": "estimate_only",
+            "partition": args.split,
+            "samples": len({str(row.get("sample_id")) for row in selected_rows}),
+            "policy_rows": len(selected_rows),
+            "targets": target_count,
+            "maximum_channel_attacks": target_count * 3,
+            "configured_candidate_count": args.candidate_count,
+            "estimated_seconds_from_c4_reference": round(target_count * (195.0 / 987.0) * candidate_scale, 1),
+            "estimated_output_bytes_conservative": int(target_count * (106_324_084 / 987.0) * max(1.0, candidate_scale * 1.5)),
+            "disk_free_bytes": environment.get("disk_free_bytes"),
+            "assumptions": [
+                "runtime scales linearly with candidate count",
+                "deterministic observation skips are not subtracted",
+                "output estimate includes a 1.5x c16 score-vector safety factor",
+            ],
+        }
+        _write(output / "execution_plan.json", plan)
+        print(json.dumps(plan, ensure_ascii=False, indent=2))
+        return 0
 
     blocker = environment.get("blocker")
     if blocker and not args.allow_unavailable:
@@ -293,13 +351,12 @@ def main() -> int:
         _write(output / "cache_summary.json", {"status": "not_run"})
         return 0
 
-    config = load_audit_config()
     recovery_calibration = None
     if args.recovery_calibration:
         recovery_calibration = json.loads(Path(args.recovery_calibration).read_text(encoding="utf-8"))
     scorer = _DeterministicFakeScorer() if args.smoke_fake_scorer else CandidateLogProbScorer(
         args.model_path, device=args.device, dtype=args.dtype,
-        batch_size=int(config["attacker"]["batch_size"]),
+        batch_size=args.attacker_batch_size or int(config["attacker"]["batch_size"]),
         max_prompt_length=int(config["attacker"]["max_prompt_length"]),
         max_candidate_tokens=int(config["attacker"]["max_candidate_tokens"]),
         scoring_mode=args.scoring_mode,
@@ -319,30 +376,49 @@ def main() -> int:
     results: list[dict] = _read_jsonl(result_path) if args.resume and result_path.exists() else []
     existing_keys = {(str(row.get("sample_id")), str(row.get("policy_name"))) for row in results}
     started = time.time()
-    for row in selected_rows:
-        key = (str(row.get("sample_id")), str(row.get("policy_name")))
-        if key in existing_keys:
-            continue
-        try:
-            audit = estimator.estimate(row)
-            if not args.include_candidate_scores:
-                for unit in audit.unit_exposures:
-                    if unit.recovery_attack:
-                        unit.recovery_attack.candidate_scores = []
-                        unit.recovery_attack.candidate_scores_by_channel = {}
-                        metadata = unit.recovery_attack.metadata
-                        if isinstance(metadata, dict):
-                            metadata["variant_candidate_scores"] = {}
-            enriched = {"sample_id": row.get("sample_id"), "policy_name": row.get("policy_name"), "audit_tie": audit.to_dict()}
-            _append(result_path, enriched)
-            results.append(enriched)
-            existing_keys.add(key)
-        except Exception as exc:
-            failure = {"sample_id": row.get("sample_id"), "policy_name": row.get("policy_name"), "error_type": type(exc).__name__, "error": str(exc)}
-            failures.append(failure)
-            _append(output / "failures.jsonl", failure)
-            if args.strict:
-                raise
+    completed_rows = 0
+    failed_rows = 0
+    target_count = 0
+    with tqdm(
+        selected_rows,
+        desc=f"Recoverability ({args.split})",
+        unit="policy",
+        disable=args.no_progress,
+    ) as progress:
+        for row in progress:
+            key = (str(row.get("sample_id")), str(row.get("policy_name")))
+            if key in existing_keys:
+                progress.set_postfix(ok=completed_rows, failed=failed_rows, targets=target_count, status="cached")
+                continue
+            try:
+                audit = estimator.estimate(row)
+                if not args.include_candidate_scores:
+                    for unit in audit.unit_exposures:
+                        if unit.recovery_attack:
+                            unit.recovery_attack.candidate_scores = []
+                            unit.recovery_attack.candidate_scores_by_channel = {}
+                            metadata = unit.recovery_attack.metadata
+                            if isinstance(metadata, dict):
+                                metadata["variant_candidate_scores"] = {}
+                enriched = {"sample_id": row.get("sample_id"), "policy_name": row.get("policy_name"), "audit_tie": audit.to_dict()}
+                _append(result_path, enriched)
+                results.append(enriched)
+                existing_keys.add(key)
+                completed_rows += 1
+                target_count += sum(1 for unit in audit.unit_exposures if unit.recovery_attack)
+                progress.set_postfix(ok=completed_rows, failed=failed_rows, targets=target_count, status="ok")
+            except Exception as exc:
+                failure = {"sample_id": row.get("sample_id"), "policy_name": row.get("policy_name"), "error_type": type(exc).__name__, "error": str(exc)}
+                failures.append(failure)
+                failed_rows += 1
+                _append(output / "failures.jsonl", failure)
+                tqdm.write(
+                    f"[WARN] {row.get('sample_id')}:{row.get('policy_name')}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                progress.set_postfix(ok=completed_rows, failed=failed_rows, targets=target_count, status="failed")
+                if args.strict:
+                    raise
     summary = _summary(results)
     summary.update({"status": "complete", "elapsed_seconds": round(time.time() - started, 3), **resolved})
     _write(output / "attack_summary_raw.json", summary)

@@ -26,7 +26,7 @@ RECOVERABILITY_PRIORS = {
 ESTIMATE_KINDS = {
     "deterministic", "calibrated_closed_set", "uncalibrated_closed_set",
     "hierarchical_calibrated_proxy", "strategy_proxy", "copied_target_proxy",
-    "uniform_max_candidate_proxy", "unavailable",
+    "uniform_max_candidate_proxy", "learned_gbt", "unavailable",
 }
 
 

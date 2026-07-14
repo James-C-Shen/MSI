@@ -19,6 +19,7 @@ from te_msi.audit.recovery_calibration import (
     calibrate_recovery_channels,
 )
 from te_msi.audit.utils import stable_hash
+from te_msi.audit.recoverability_gbt_split import infer_dataset
 
 
 def _rows(path: str) -> list[dict]:
@@ -46,6 +47,8 @@ def _variant_rows(rows: list[dict]) -> list[dict]:
                     continue
                 expanded.append({
                     "sample_id": row.get("sample_id"),
+                    "dataset": row.get("dataset") or infer_dataset(row),
+                    "partition": row.get("partition"),
                     "policy_name": row.get("policy_name"),
                     "unit_id": unit.get("unit_id"),
                     "variant": variant,
@@ -93,7 +96,9 @@ def _apply_to_rows(rows: list[dict], artifact: dict) -> list[dict]:
                 attack = unit.get("recovery_attack")
                 if not isinstance(attack, dict):
                     continue
-                applied = apply_recovery_temperature_calibration(attack, artifact)
+                applied = apply_recovery_temperature_calibration(
+                    attack, artifact, dataset=value.get("dataset") or infer_dataset(value)
+                )
                 mapping = {
                     "prior": "prior",
                     "target_channel": "target",

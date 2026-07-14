@@ -11,3 +11,13 @@ def test_three_channel_cli_resolves_required_protocol_arguments():
     assert args.locator_mode == "masked_source"
     assert args.candidate_count == 8
     assert args.max_targets == 10
+
+
+def test_three_channel_cli_accepts_primary_gbt_partition_and_batch_size():
+    args = build_parser().parse_args([
+        "--input", "rows.jsonl", "--output-dir", "out", "--model-path", "model",
+        "--candidate-pools", "pool.json", "--split-artifact", "split.json",
+        "--split", "student_test", "--candidate-count", "16", "--attacker-batch-size", "1",
+    ])
+    assert args.split == "student_test"
+    assert args.attacker_batch_size == 1

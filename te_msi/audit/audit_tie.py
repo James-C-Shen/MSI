@@ -11,6 +11,7 @@ from te_msi.categories import normalize_information_units, normalize_semantic_ca
 from te_msi.audit.attack_cache import AttackCache
 from te_msi.audit.attacker_knowledge import AttackerKnowledgeProfile, get_attacker_knowledge_profile
 from te_msi.audit.candidate_pools import CandidatePoolBuilder
+from te_msi.audit.recoverability_gbt_split import PARTITIONS as GBT_PARTITIONS
 from te_msi.audit.config import audit_config_metadata, load_audit_config
 from te_msi.audit.inference_attack import run_inference_attack
 from te_msi.audit.recovery_attack import run_recovery_attack
@@ -123,8 +124,9 @@ class AuditTIEEstimator:
         if self.max_candidates <= 0:
             raise ValueError("max_candidates must be positive")
         self.attacker_profile = replace(profile, max_candidates=self.max_candidates)
-        if split not in {"calibration", "heldout"}:
-            raise ValueError("split must be 'calibration' or 'heldout'")
+        allowed_splits = {"calibration", "heldout", *GBT_PARTITIONS}
+        if split not in allowed_splits:
+            raise ValueError(f"split must be one of {sorted(allowed_splits)}")
         self.split = split
         self.recovery_calibration = recovery_calibration
         if self.mode not in {"strict", "hybrid"}:

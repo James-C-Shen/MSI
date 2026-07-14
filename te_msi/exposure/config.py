@@ -34,6 +34,10 @@ class FastTIEConfig:
     recoverability_unknown_strategy_policy: str = "warn"
     recoverability_attacker_profile_id: str = "medqa_closed_set_white_box_v1"
     recoverability_calibration_path: str | None = None
+    recoverability_gbt_artifact_path: str | None = None
+    recoverability_gbt_candidate_universe_path: str | None = None
+    recoverability_gbt_strict: bool = True
+    recoverability_gbt_fallback: str = "error"
     recoverability_version: str = "recoverability_v2"
     local_exposure_mode: str | None = None
 
@@ -81,8 +85,12 @@ class FastTIEConfig:
             )
         if self.exposure_aggregation_level not in {"mention", "entity"}:
             raise ValueError("exposure_aggregation_level must be 'mention' or 'entity'")
-        if self.recoverability_mode not in {"legacy_v1", "request_aware_v2"}:
-            raise ValueError("recoverability_mode must be 'legacy_v1' or 'request_aware_v2'")
+        if self.recoverability_mode not in {"legacy_v1", "request_aware_v2", "learned_gbt_v1"}:
+            raise ValueError("invalid recoverability_mode")
+        if self.recoverability_gbt_fallback not in {"error", "hierarchical_calibration", "legacy_v1"}:
+            raise ValueError("invalid recoverability_gbt_fallback")
+        if self.recoverability_mode == "learned_gbt_v1" and not self.recoverability_gbt_artifact_path:
+            raise ValueError("learned_gbt_v1 requires recoverability_gbt_artifact_path")
         if self.recoverability_total_component not in {
             "legacy_proxy", "observation_absolute", "residual_over_direct", "diagnostic_only",
         }:
@@ -97,4 +105,4 @@ class FastTIEConfig:
     def resolved_local_exposure_mode(self) -> str:
         if self.local_exposure_mode is not None:
             return self.local_exposure_mode
-        return "boundary_aware" if self.recoverability_mode == "request_aware_v2" else "legacy_indirect_only"
+        return "boundary_aware" if self.recoverability_mode in {"request_aware_v2", "learned_gbt_v1"} else "legacy_indirect_only"

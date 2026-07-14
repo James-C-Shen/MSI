@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 from typing import Any
 
 from te_msi.allocation.schemas import AllocationPolicy, CloudObservation
@@ -20,6 +22,9 @@ from te_msi.exposure.indirect_inference import estimate_indirect_inference
 from te_msi.exposure.joint_exposure import estimate_joint_exposure
 from te_msi.exposure.metadata_exposure import estimate_metadata_exposure
 from te_msi.exposure.recoverability import estimate_fast_recoverability_v2
+from te_msi.exposure.recoverability import RecoverabilityEstimate
+from te_msi.exposure.recoverability_features import extract_recoverability_features_from_runtime
+from te_msi.exposure.recoverability_gbt import GBTRecoverabilityEstimator
 from te_msi.exposure.schemas import ExposureResult, UnitExposureFeatures
 from te_msi.exposure.semantic_preservation import (
     SemanticSimilarityBackend,
@@ -99,6 +104,36 @@ class FastTIEEstimator:
         self.attacker_knowledge = get_attacker_knowledge_profile(
             self.config.recoverability_attacker_profile_id
         )
+        self.recoverability_gbt: GBTRecoverabilityEstimator | None = None
+        self.recoverability_candidate_universe: dict[str, Any] | None = None
+        self.recoverability_runtime_counters = {
+            "attack_model_calls": 0,
+            "candidate_scorer_calls": 0,
+            "cloud_api_calls": 0,
+            "gbt_predict_calls": 0,
+            "silent_fallback_count": 0,
+        }
+        if self.config.recoverability_mode == "learned_gbt_v1":
+            try:
+                self.recoverability_gbt = GBTRecoverabilityEstimator.load(
+                    str(self.config.recoverability_gbt_artifact_path),
+                    attacker_profile_id=self.config.recoverability_attacker_profile_id,
+                )
+                universe_path = self.config.recoverability_gbt_candidate_universe_path
+                if universe_path:
+                    self.recoverability_candidate_universe = json.loads(Path(universe_path).read_text(encoding="utf-8"))
+                    expected_count = self.recoverability_candidate_universe.get("configured_candidate_count")
+                    self.recoverability_gbt.assert_compatible(candidate_count_policy=expected_count)
+            except Exception:
+                if self.config.recoverability_gbt_strict or self.config.recoverability_gbt_fallback == "error":
+                    raise
+                # A fallback must be explicitly configured and remains visible
+                # in runtime metadata; it is never silently selected.
+                self.recoverability_runtime_counters["silent_fallback_count"] += 1
+                raise ValueError(
+                    "Recoverability GBT fallback was requested but automatic fallback is disabled; "
+                    "select the fallback recoverability_mode explicitly"
+                )
         if semantic_backend is not None:
             self.semantic_backend = semantic_backend
         elif self.config.enable_semantic_embeddings and self.config.embedding_model_path:
@@ -252,17 +287,62 @@ class FastTIEEstimator:
                 cloud_request_text=minimal_cloud_request,
             )
             mention_id = str(allocated.get("mention_id") or unit_id)
-            rec_estimate = estimate_fast_recoverability_v2(
-                source, allocated, task=task, cloud_request_text=minimal_cloud_request,
-                cloud_observation=observation,
-                emission_record=manifest_by_id.get(mention_id) or manifest_by_id.get(unit_id),
-                all_units=normalized_units, all_allocated_units=allocated_list,
-                entity_mentions=entity_allocated.get(str(allocated.get("entity_group_id") or unit_id), []),
-                direct_visibility=direct, attacker_knowledge=self.attacker_knowledge,
-                direct_visibility_metadata=direct_metadata,
-                calibration=self.recoverability_calibration, config=self.config, mode="final",
-            )
-            if self.config.recoverability_mode == "request_aware_v2":
+            if self.config.recoverability_mode == "learned_gbt_v1":
+                if self.recoverability_gbt is None:
+                    raise RuntimeError("learned_gbt_v1 estimator was not loaded")
+                feature_channels = extract_recoverability_features_from_runtime(
+                    task=task, source_unit=source, allocated_unit=allocated,
+                    minimal_cloud_request=minimal_cloud_request,
+                    emission_manifest=emission_manifest or [], all_source_units=normalized_units,
+                    all_allocated_units=allocated_list,
+                    candidate_universe=self.recoverability_candidate_universe,
+                    attacker_profile_id=self.config.recoverability_attacker_profile_id,
+                    dataset=task.get("dataset"), direct_visibility=direct,
+                    direct_visibility_metadata=direct_metadata,
+                )
+                before = self.recoverability_gbt.gbt_predict_calls
+                learned = self.recoverability_gbt.predict(
+                    prior_features=feature_channels["prior_features"],
+                    target_features=feature_channels["target_features"],
+                    observation_features=feature_channels["observation_features"],
+                    deterministic_evidence=feature_channels["deterministic_evidence"],
+                )
+                self.recoverability_runtime_counters["gbt_predict_calls"] += (
+                    self.recoverability_gbt.gbt_predict_calls - before
+                )
+                prior = learned.p_prior_hat
+                target = learned.p_target_hat
+                observation_probability = learned.p_obs_hat
+                rec_estimate = RecoverabilityEstimate(
+                    version="recoverability_gbt_student_v1", legacy_proxy=None,
+                    prior_probability=prior, target_channel_probability=target,
+                    observation_probability=observation_probability,
+                    signed_prior_delta=(target - prior) if target is not None and prior is not None else None,
+                    signed_context_delta=(observation_probability - target)
+                    if observation_probability is not None and target is not None else None,
+                    prior_estimate_kind="learned_gbt", target_estimate_kind="learned_gbt",
+                    observation_estimate_kind="learned_gbt" if observation_probability is not None else "unavailable",
+                    mode="final", source="learned_gbt_v1", closed_set=True,
+                    configured_max_candidates=learned.candidate_count_policy,
+                    actual_request_available=feature_channels["deterministic_evidence"]["final_observation_available"],
+                    target_exact_visible=feature_channels["deterministic_evidence"]["target_exact_emitted"],
+                    observation_exact_visible=feature_channels["deterministic_evidence"]["raw_in_actual_request"],
+                    same_entity_visible_elsewhere=feature_channels["deterministic_evidence"]["same_entity_visible_elsewhere"],
+                    attacker_profile_id=learned.attacker_profile_id,
+                    metadata={"learned_estimate": learned.to_dict(), "runtime_counters": dict(self.recoverability_runtime_counters)},
+                )
+            else:
+                rec_estimate = estimate_fast_recoverability_v2(
+                    source, allocated, task=task, cloud_request_text=minimal_cloud_request,
+                    cloud_observation=observation,
+                    emission_record=manifest_by_id.get(mention_id) or manifest_by_id.get(unit_id),
+                    all_units=normalized_units, all_allocated_units=allocated_list,
+                    entity_mentions=entity_allocated.get(str(allocated.get("entity_group_id") or unit_id), []),
+                    direct_visibility=direct, attacker_knowledge=self.attacker_knowledge,
+                    direct_visibility_metadata=direct_metadata,
+                    calibration=self.recoverability_calibration, config=self.config, mode="final",
+                )
+            if self.config.recoverability_mode in {"request_aware_v2", "learned_gbt_v1"}:
                 recoverability = rec_estimate.observation_probability
                 if recoverability is None:
                     recoverability = rec_estimate.legacy_proxy or 0.0
@@ -482,6 +562,7 @@ class FastTIEEstimator:
                 "entity_dependency_aggregation": "max",
                 "category_normalization_summary": category_summary,
                 "semantic_backend": backend_metadata,
+                "recoverability_runtime_counters": dict(self.recoverability_runtime_counters),
                 "components_enabled": {
                     "semantic_embeddings": self.config.enable_semantic_embeddings,
                     "indirect_inference": self.config.enable_indirect_inference,
@@ -520,12 +601,46 @@ class FastTIEEstimator:
                     "metadata": candidate.get("metadata", {}),
                 }
                 direct, direct_metadata = estimate_direct_visibility(source, allocated)
-                rec_estimate = estimate_fast_recoverability_v2(
-                    source, allocated, attacker_knowledge=self.attacker_knowledge,
-                    calibration=self.recoverability_calibration, config=self.config,
-                    mode="candidate_precompute",
-                )
-                recoverability = rec_estimate.legacy_proxy or 0.0
+                if self.config.recoverability_mode == "learned_gbt_v1":
+                    if self.recoverability_gbt is None:
+                        raise RuntimeError("learned_gbt_v1 estimator was not loaded")
+                    channels = extract_recoverability_features_from_runtime(
+                        task={}, source_unit=source, allocated_unit=allocated,
+                        minimal_cloud_request=None, emission_manifest=[],
+                        all_source_units=normalized_units, all_allocated_units=[allocated],
+                        candidate_universe=self.recoverability_candidate_universe,
+                        attacker_profile_id=self.config.recoverability_attacker_profile_id,
+                        direct_visibility=direct, direct_visibility_metadata=direct_metadata,
+                    )
+                    before = self.recoverability_gbt.gbt_predict_calls
+                    learned = self.recoverability_gbt.predict(
+                        prior_features=channels["prior_features"],
+                        target_features=channels["target_features"],
+                        observation_features=channels["observation_features"],
+                        deterministic_evidence=channels["deterministic_evidence"],
+                    )
+                    self.recoverability_runtime_counters["gbt_predict_calls"] += (
+                        self.recoverability_gbt.gbt_predict_calls - before
+                    )
+                    rec_estimate = RecoverabilityEstimate(
+                        version="recoverability_gbt_student_v1",
+                        prior_probability=learned.p_prior_hat,
+                        target_channel_probability=learned.p_target_hat,
+                        observation_probability=None,
+                        prior_estimate_kind="learned_gbt", target_estimate_kind="learned_gbt",
+                        observation_estimate_kind="unavailable", mode="candidate_precompute",
+                        source="learned_gbt_v1", closed_set=True, actual_request_available=False,
+                        attacker_profile_id=learned.attacker_profile_id,
+                        metadata={"learned_estimate": learned.to_dict()},
+                    )
+                    recoverability = learned.p_target_hat or 0.0
+                else:
+                    rec_estimate = estimate_fast_recoverability_v2(
+                        source, allocated, attacker_knowledge=self.attacker_knowledge,
+                        calibration=self.recoverability_calibration, config=self.config,
+                        mode="candidate_precompute",
+                    )
+                    recoverability = rec_estimate.legacy_proxy or 0.0
                 recoverability_metadata = rec_estimate.to_dict()
                 backend = self.semantic_backend if self.config.enable_semantic_embeddings else None
                 semantic, semantic_metadata = estimate_semantic_preservation(source, allocated, backend, self.config)

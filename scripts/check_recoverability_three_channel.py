@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from te_msi.audit.recovery_split import validate_sample_entity_split
+from te_msi.audit.recoverability_gbt_split import validate_primary_split
 
 
 CHANNELS = ("prior", "target_channel", "full_observation")
@@ -91,7 +92,12 @@ def check(results: list[dict], split_artifact: dict | None = None) -> dict:
                     order_cal = [score.get("candidate") for score in sorted(scores, key=lambda item: item.get("calibrated_probability", -1.0), reverse=True)]
                     if order_raw != order_cal:
                         failures.append({"id": identity, "reason": "calibration_changed_rank", "channel": channel})
-    split_result = validate_sample_entity_split(split_artifact) if split_artifact else {"valid": True, "failures": []}
+    split_result = (
+        validate_primary_split(split_artifact)
+        if split_artifact and split_artifact.get("version") == "recoverability_gbt_primary_split_v1"
+        else validate_sample_entity_split(split_artifact)
+        if split_artifact else {"valid": True, "failures": []}
+    )
     if not split_result["valid"]:
         failures.append({"reason": "split_leakage", "details": split_result["failures"]})
     return {"passed": not failures, "counts": counts, "failures": failures, "split_validation": split_result}
