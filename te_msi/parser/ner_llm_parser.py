@@ -160,6 +160,7 @@ class NERLLMInformationParser:
         fallback_parser: RuleInformationParser | None = None,
         gliner_model_name: str = DEFAULT_GLINER_MODEL,
         gliner_threshold: float = 0.45,
+        gliner_label_thresholds: dict[str, float] | None = None,
         gliner_device: str = "auto",
         use_llm: bool = True,
         use_few_shot: bool = True,
@@ -176,6 +177,7 @@ class NERLLMInformationParser:
         self.candidate_extractor = candidate_extractor or GLiNERCandidateExtractor(
             model_name=gliner_model_name,
             threshold=gliner_threshold,
+            label_thresholds=dict(gliner_label_thresholds or {}),
             device=gliner_device,
             fallback_parser=self.fallback_parser,
             include_fallback=False,

@@ -26,6 +26,7 @@ class FastTIEConfig:
     enable_joint_exposure: bool = True
     enable_metadata_exposure: bool = True
     embedding_model_path: str | None = None
+    exposure_aggregation_level: str = "mention"
 
     # --- New semantic backend controls ---
     semantic_backend_mode: str = "auto"
@@ -69,3 +70,5 @@ class FastTIEConfig:
                 f"semantic_backend_mode must be one of {sorted(self._VALID_BACKEND_MODES)}, "
                 f"got {self.semantic_backend_mode!r}"
             )
+        if self.exposure_aggregation_level not in {"mention", "entity"}:
+            raise ValueError("exposure_aggregation_level must be 'mention' or 'entity'")

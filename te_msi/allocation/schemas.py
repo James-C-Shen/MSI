@@ -44,11 +44,15 @@ class AllocatedInformationUnit:
     visible_to_cloud: bool
     span: tuple[int, int] | list[int] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    mention_id: str | None = None
+    entity_group_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         span = list(self.span) if self.span is not None else None
         return {
             "unit_id": self.unit_id,
+            "mention_id": self.mention_id or self.unit_id,
+            "entity_group_id": self.entity_group_id or self.metadata.get("entity_group_id") or self.unit_id,
             "raw_content": self.raw_content,
             "semantic_category": self.semantic_category,
             "privacy_risk": float(self.privacy_risk),

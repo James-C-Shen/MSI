@@ -224,12 +224,18 @@ def build_policy_from_rule(
                 visible_to_cloud=candidate.visible_to_cloud,
                 span=unit.get("span"),
                 metadata=metadata,
+                mention_id=str(unit.get("mention_id") or unit_id),
+                entity_group_id=str(unit.get("entity_group_id") or unit_id),
             )
         )
     return AllocationPolicy(
         name=policy.name,
         allocated_units=allocated_units,
-        metadata={"policy_type": "rule_based", "policy_name": policy.name},
+        metadata={
+            "policy_type": "rule_based",
+            "policy_name": policy.name,
+            "entity_action_conflicts": [],
+        },
     )
 
 

@@ -167,11 +167,11 @@ def test_source_reconstruction_composes_nested_retain_without_stale_offsets() ->
 
     assert "70-year-old" not in request
     assert "older adult" in request
-    assert "[gender hidden]" in request
+    assert "[private detail omitted]" in request
     assert request.count("Which medication improves overall survival?") == 1
-    assert units[0].metadata["request_reconstruction"]["status"] == "composed_by_overlap"
-    assert units[1].metadata["request_reconstruction"]["status"] == "applied"
-    assert units[2].metadata["request_reconstruction"]["status"] == "applied"
+    assert units[0].metadata["request_reconstruction"]["status"] == "suppressed_by_overlap_resolution"
+    assert units[1].metadata["request_reconstruction"]["status"] == "emitted"
+    assert units[2].metadata["request_reconstruction"]["status"] == "local_hidden"
 
 
 def test_source_reconstruction_resolves_changed_overlap_without_corrupting_later_retain() -> None:
@@ -196,6 +196,6 @@ def test_source_reconstruction_resolves_changed_overlap_without_corrupting_later
     assert "a headache" in request
     assert "What is the next step?" in request
     assert request.count("What is the next step?") == 1
-    assert units[0].metadata["request_reconstruction"]["status"] == "suppressed_by_overlap"
-    assert units[1].metadata["request_reconstruction"]["status"] == "applied"
-    assert units[2].metadata["request_reconstruction"]["status"] == "source_unchanged"
+    assert units[0].metadata["request_reconstruction"]["status"] == "suppressed_by_overlap_resolution"
+    assert units[1].metadata["request_reconstruction"]["status"] == "emitted"
+    assert units[2].metadata["request_reconstruction"]["status"] == "emitted"

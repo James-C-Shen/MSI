@@ -79,9 +79,13 @@ def _mean(values: list[float]) -> float | None:
 
 
 def _build_production_parser(args: argparse.Namespace) -> NERLLMInformationParser:
+    label_thresholds = {}
+    if args.gliner_threshold_config:
+        label_thresholds = json.loads(Path(args.gliner_threshold_config).read_text(encoding="utf-8"))
     parser = NERLLMInformationParser(
         gliner_model_name=args.gliner_model_path,
         gliner_threshold=args.gliner_threshold,
+        gliner_label_thresholds=label_thresholds,
         gliner_device=args.gliner_device,
         use_llm=False,
         enable_gliner=args.enable_gliner,
@@ -136,6 +140,9 @@ def main() -> None:
     )
     parser.add_argument("--policies", nargs="+", default=DEFAULT_POLICIES)
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--sample-ids", nargs="+", default=None)
+    parser.add_argument("--utility-threshold", type=float, default=None)
+    parser.add_argument("--evaluate-all-retain-anchor", action="store_true")
     parser.add_argument("--run-cloud", action="store_true", help="Run the real cloud model; default is dry-run")
     parser.add_argument("--disable-semantic-embeddings", action="store_true")
     parser.add_argument("--open-utility-model", default=os.getenv("OPENAI_UTILITY_JUDGE_MODEL", "gpt-4o"))
@@ -151,6 +158,7 @@ def main() -> None:
     parser.add_argument("--enable-gliner", action="store_true")
     parser.add_argument("--gliner-model-path", default=os.getenv("MSI_GLINER_MODEL_PATH", "urchade/gliner_multi-v2.1"))
     parser.add_argument("--gliner-threshold", type=float, default=float(os.getenv("MSI_GLINER_THRESHOLD", "0.45")))
+    parser.add_argument("--gliner-threshold-config", default=None)
     parser.add_argument("--gliner-device", default=os.getenv("MSI_GLINER_DEVICE", "auto"))
     parser.add_argument("--no-progress", action="store_true")
     parser.add_argument("--strict", action="store_true")
@@ -161,10 +169,20 @@ def main() -> None:
         raise ValueError("Pass --cloud-model for an OpenAI-compatible API or --cloud-model-path for a local model")
 
     rows = _read_jsonl(Path(args.input))
+    if args.sample_ids:
+        selected_ids = set(args.sample_ids)
+        rows = [row for row in rows if str(row.get("sample_id")) in selected_ids]
     if args.limit is not None:
         rows = rows[: args.limit]
     if not rows:
         raise ValueError("No benchmark rows found")
+    if args.utility_threshold is not None:
+        if not 0.0 <= args.utility_threshold <= 1.0:
+            raise ValueError("--utility-threshold must be between 0 and 1")
+        for row in rows:
+            row.setdefault("task", {})["utility_threshold"] = args.utility_threshold
+    if args.evaluate_all_retain_anchor:
+        args.policies = ["all_retain"]
     if args.iu_source == "parser_fast" and not args.embedding_model_path:
         raise ValueError("--embedding-model-path is required when --iu-source=parser_fast")
     has_open_rows = any(str(row.get("dataset", "")).lower() in {"wildchat", "sharegpt"} for row in rows)
@@ -310,6 +328,10 @@ def main() -> None:
                             "prompt": row["prompt"],
                             "task": row["task"],
                             "gold": row["gold"],
+                            "information_units": result.get("information_units", []),
+                            "parser_information_units": result.get(
+                                "parser_information_units", result.get("information_units", [])
+                            ),
                             "policy_name": policy_name,
                             "allocation_policy": policy_result["allocation_policy"],
                             "cloud_observation": policy_result["cloud_observation"],
@@ -317,6 +339,10 @@ def main() -> None:
                             "cloud_response": policy_result["cloud_response"],
                             "final_response": policy_result["final_response"],
                             "fast_tie": exposure,
+                            "request_emission_manifest": policy_result.get("request_emission_manifest", []),
+                            "request_emission_consistency": policy_result.get("request_emission_consistency"),
+                            "overlap_resolution": policy_result.get("overlap_resolution", {}),
+                            "local_exposure_causes": policy_result.get("local_exposure_causes", []),
                             "utility": utility,
                             "identity_visible_to_cloud": identity_visible_to_cloud(policy_result),
                             "metadata": {
@@ -325,6 +351,7 @@ def main() -> None:
                                 "baseline": "Operationalize-Data-Minimization",
                                 "iu_source": args.iu_source,
                                 "dependency_enrichment": dependency_diagnostics,
+                                "evaluate_all_retain_anchor": args.evaluate_all_retain_anchor,
                             },
                         }
                         handle.write(json.dumps(output_row, ensure_ascii=False) + "\n")

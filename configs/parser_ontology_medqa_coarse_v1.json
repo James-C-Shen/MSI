@@ -1,0 +1,12 @@
+{
+  "allergy": "medical_history",
+  "diagnosis": "medical_history",
+  "duration": "medical_history",
+  "imaging_result": "medical_history",
+  "lab_result": "medical_history",
+  "medication": "medical_history",
+  "negated_medical_history": "medical_history",
+  "severity": "medical_history",
+  "symptom": "medical_history",
+  "vital_sign": "medical_history"
+}

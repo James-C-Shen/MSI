@@ -23,11 +23,15 @@ class UnitExposureFeatures:
     learnable_exposure: float
     sensitive_exposure: float
     avoidable_exposure: float
+    mention_id: str | None = None
+    entity_group_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "unit_id": self.unit_id,
+            "mention_id": self.mention_id or self.unit_id,
+            "entity_group_id": self.entity_group_id or self.unit_id,
             "semantic_category": self.semantic_category,
             "action": self.action,
             "privacy_risk": float(self.privacy_risk),
@@ -81,6 +85,7 @@ class ExposureResult:
     joint_exposure: float
     metadata_exposure: float
     unit_exposures: list[UnitExposureFeatures]
+    entity_exposures: list[dict[str, Any]]
     joint_exposures: list[JointExposureRecord]
     metadata_exposure_details: dict[str, Any]
     weights: dict[str, float]
@@ -98,6 +103,7 @@ class ExposureResult:
             "joint_exposure": float(self.joint_exposure),
             "metadata_exposure": float(self.metadata_exposure),
             "unit_exposures": [unit.to_dict() for unit in self.unit_exposures],
+            "entity_exposures": [dict(entity) for entity in self.entity_exposures],
             "joint_exposures": [record.to_dict() for record in self.joint_exposures],
             "metadata_exposure_details": dict(self.metadata_exposure_details),
             "weights": {key: float(value) for key, value in self.weights.items()},

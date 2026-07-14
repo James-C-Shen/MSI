@@ -609,6 +609,12 @@ def estimate_direct_visibility(
         score = 1.0
         reason = "raw_value_found_in_cloud_request"
 
+    elif action not in VALID_ACTIONS:
+        # Unknown actions remain conservative even when a final request was
+        # supplied and neither the raw nor transformed value was found.
+        score = 1.0
+        reason = "unknown_action_conservative_fallback"
+
     elif request_supplied and not transformed_in_request:
         # Neither the raw value nor the selected transformed representation is
         # present in the final request. Therefore this IU did not contribute
@@ -619,11 +625,6 @@ def estimate_direct_visibility(
             reason = "local_or_not_visible_and_no_request_leak"
         else:
             reason = "allocated_value_not_found_in_cloud_request"
-
-    elif action not in VALID_ACTIONS:
-        # Unknown actions must not be treated as privacy-safe.
-        score = 1.0
-        reason = "unknown_action_conservative_fallback"
 
     elif not request_supplied and (
         action == "local"

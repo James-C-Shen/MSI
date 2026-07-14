@@ -13,6 +13,7 @@ from te_msi.categories import (
 )
 from te_msi.exposure.config import FastTIEConfig
 from te_msi.exposure.direct_visibility import estimate_direct_visibility
+from te_msi.exposure.entity_direct import aggregate_entity_direct_exposure, compare_mention_entity_exposure
 from te_msi.exposure.indirect_inference import estimate_indirect_inference
 from te_msi.exposure.joint_exposure import estimate_joint_exposure
 from te_msi.exposure.metadata_exposure import estimate_metadata_exposure
@@ -24,6 +25,7 @@ from te_msi.exposure.semantic_preservation import (
     estimate_semantic_preservation,
 )
 from te_msi.exposure.utils import clamp, safe_float
+from te_msi.parser.entity_grouping import assign_entity_groups
 
 
 VALID_ACTIONS = {"local", "abstract", "obfuscate", "retain"}
@@ -113,6 +115,7 @@ class FastTIEEstimator:
         minimal_cloud_request: str,
     ) -> ExposureResult:
         allocation = _allocation_dict(allocation_policy)
+        requested_aggregation_level = self.config.exposure_aggregation_level
         observation = _observation_dict(cloud_observation)
         normalized_units = normalize_information_units(
             information_units,
@@ -120,13 +123,25 @@ class FastTIEEstimator:
             task_type=task.get("task_type"),
             copy_units=True,
         )
+        assign_entity_groups(
+            normalized_units,
+            domain=task.get("domain"),
+            task_type=task.get("task_type"),
+        )
         category_summary = summarize_category_normalization(normalized_units)
         source_by_id = {_unit_id(unit): dict(unit) for unit in normalized_units}
         allocated_list = allocation.get("allocated_units", [])
+        assign_entity_groups(
+            allocated_list,
+            domain=task.get("domain"),
+            task_type=task.get("task_type"),
+        )
         allocated_by_id = {str(unit.get("unit_id", unit.get("id", ""))): dict(unit) for unit in allocated_list}
         ordered_ids = list(source_by_id)
         ordered_ids.extend(unit_id for unit_id in allocated_by_id if unit_id not in source_by_id)
         warnings: list[str] = []
+        if requested_aggregation_level == "entity":
+            warnings.append("entity_total_aggregation_not_implemented_using_mention")
         prepared: list[dict[str, Any]] = []
         base_features: list[dict[str, Any]] = []
 
@@ -182,6 +197,8 @@ class FastTIEEstimator:
                 "semantic_category": _category(source),
                 "privacy_risk": privacy_risk,
                 "task_dependency": task_dependency,
+                "mention_id": source.get("mention_id", unit_id),
+                "entity_group_id": source.get("entity_group_id", allocated.get("entity_group_id", unit_id)),
             }
             allocated = {
                 **allocated,
@@ -193,6 +210,8 @@ class FastTIEEstimator:
                 "action": action,
                 "transformed_content": transformed,
                 "visible_to_cloud": visible,
+                "mention_id": allocated.get("mention_id", source.get("mention_id", unit_id)),
+                "entity_group_id": allocated.get("entity_group_id", source.get("entity_group_id", unit_id)),
             }
             direct, direct_metadata = estimate_direct_visibility(
                 source,
@@ -282,6 +301,8 @@ class FastTIEEstimator:
                     learnable_exposure=learnable,
                     sensitive_exposure=sensitive,
                     avoidable_exposure=avoidable,
+                    mention_id=str(allocated.get("mention_id") or record["unit_id"]),
+                    entity_group_id=str(allocated.get("entity_group_id") or record["unit_id"]),
                     metadata=metadata,
                 )
             )
@@ -320,6 +341,8 @@ class FastTIEEstimator:
             "model_load_count": int(getattr(self.semantic_backend, "model_load_count", 0)),
             "encode_count": int(getattr(self.semantic_backend, "encode_count", 0)),
         }
+        entity_exposures = aggregate_entity_direct_exposure(unit_features)
+        entity_comparison = compare_mention_entity_exposure(unit_features)
         return ExposureResult(
             estimator="fast_tie_v1",
             estimator_type=ESTIMATOR_TYPE,
@@ -330,6 +353,7 @@ class FastTIEEstimator:
             joint_exposure=joint_exposure,
             metadata_exposure=metadata_exposure,
             unit_exposures=unit_features,
+            entity_exposures=entity_exposures,
             joint_exposures=joint_records,
             metadata_exposure_details=metadata_details,
             weights={
@@ -350,6 +374,12 @@ class FastTIEEstimator:
                 "estimator_type": ESTIMATOR_TYPE,
                 "domain": domain,
                 "risk_mass": risk_mass,
+                "requested_exposure_aggregation_level": requested_aggregation_level,
+                "exposure_aggregation_level": "mention",
+                "entity_total_aggregation_implemented": False,
+                "entity_direct_visibility_summary": entity_comparison,
+                "entity_risk_aggregation": "max",
+                "entity_dependency_aggregation": "max",
                 "category_normalization_summary": category_summary,
                 "semantic_backend": backend_metadata,
                 "components_enabled": {

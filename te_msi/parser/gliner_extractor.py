@@ -72,6 +72,7 @@ class GLiNERCandidateExtractor:
     model_name: str = DEFAULT_GLINER_MODEL
     labels: list[str] = field(default_factory=lambda: list(DEFAULT_GLINER_ENTITY_LABELS))
     threshold: float = 0.45
+    label_thresholds: dict[str, float] = field(default_factory=dict)
     device: str = "auto"
     model: GLiNERModel | None = None
     fallback_parser: RuleInformationParser = field(default_factory=RuleInformationParser)
@@ -101,7 +102,21 @@ class GLiNERCandidateExtractor:
 
     def _predict(self, prompt: str) -> list[dict[str, Any]]:
         model = self.model or self._load_model()
-        return model.predict_entities(prompt, self.labels, threshold=self.threshold)
+        candidate_threshold = min([self.threshold, *self.label_thresholds.values()]) if self.label_thresholds else self.threshold
+        entities = model.predict_entities(prompt, self.labels, threshold=candidate_threshold)
+        return [
+            entity for entity in entities
+            if float(entity.get("score", 1.0)) >= self.threshold_for_label(str(entity.get("label", "")))
+        ]
+
+    def threshold_for_label(self, label: str) -> float:
+        provider_token = normalize_category_token(label)
+        canonical = normalize_semantic_category(GLINER_CATEGORY_MAP.get(provider_token, provider_token))
+        if canonical in self.label_thresholds:
+            return float(self.label_thresholds[canonical])
+        if provider_token in self.label_thresholds:
+            return float(self.label_thresholds[provider_token])
+        return float(self.threshold)
 
     def _load_model(self) -> GLiNERModel:
         from gliner import GLiNER

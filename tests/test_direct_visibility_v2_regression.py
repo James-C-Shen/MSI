@@ -91,6 +91,16 @@ def test_unknown_action_is_conservative_and_not_silently_local() -> None:
     assert metadata["reason"] == "unknown_action_conservative_fallback"
 
 
+def test_unknown_action_remains_conservative_with_final_request() -> None:
+    score, metadata = estimate_direct_visibility(
+        {"raw_content": "secret", "semantic_category": "id_doc"},
+        _allocated("send_to_server", "masked", strategy="unknown"),
+        cloud_request_text="No allocated value appears here.",
+    )
+    assert score == 1.0
+    assert metadata["reason"] == "unknown_action_conservative_fallback"
+
+
 def test_partial_coverage_is_bounded_and_is_a_score_floor() -> None:
     score, metadata = estimate_direct_visibility(
         {"raw_content": "AB123456", "semantic_category": "id_doc"},
