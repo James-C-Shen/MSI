@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import re
 
+from te_msi.categories import normalize_semantic_category
+
 
 TRAVEL_PRIVACY_RISK_PRIORS: dict[str, float] = {
     "person_name": 0.95,
-    "phone": 1.00,
+    "phone_number": 1.00,
+    "email_address": 1.00,
+    "account_number": 1.00,
+    "username": 0.85,
     "id_doc": 1.00,
     "address": 0.95,
     "health_cond": 0.90,
@@ -22,14 +27,14 @@ TRAVEL_PRIVACY_RISK_PRIORS: dict[str, float] = {
     "route_destination": 0.35,
     "destination": 0.35,
     "city": 0.35,
-    "companions": 0.45,
+    "companion": 0.45,
     "task_goal": 0.10,
     "hotel_stars": 0.20,
     "hotel_feature": 0.20,
     "hotel_location_constraint": 0.30,
     "attraction_preference": 0.35,
     "cuisine_preference": 0.35,
-    "restaurant_request": 0.30,
+    "restaurant_requirement": 0.30,
     "transport_need": 0.35,
     "taxi_destination": 0.40,
     "avoidance_constraint": 0.55,
@@ -42,23 +47,22 @@ PRIVACY_RISK_PRIORS = TRAVEL_PRIVACY_RISK_PRIORS
 
 MEDICAL_PRIVACY_RISK_PRIORS: dict[str, float] = {
     "person_name": 0.95,
-    "phone": 1.00,
+    "phone_number": 1.00,
+    "email_address": 1.00,
+    "account_number": 1.00,
+    "username": 0.85,
     "id_doc": 1.00,
     "address": 0.95,
     "age": 0.45,
     "gender": 0.35,
-    "sex": 0.35,
     "symptom": 0.85,
     "diagnosis": 0.95,
-    "disease": 0.95,
-    "condition": 0.90,
     "medical_history": 0.90,
     "negated_medical_history": 0.60,
     "family_history": 0.80,
     "medication": 0.80,
     "allergy": 0.85,
     "lab_result": 0.90,
-    "lab_test": 0.90,
     "vital_sign": 0.80,
     "procedure": 0.80,
     "imaging": 0.85,
@@ -74,15 +78,12 @@ MEDICAL_PRIVACY_RISK_PRIORS: dict[str, float] = {
 UNAMBIGUOUS_MEDICAL_CATEGORIES = {
     "symptom",
     "diagnosis",
-    "disease",
-    "condition",
     "medical_history",
     "negated_medical_history",
     "family_history",
     "medication",
     "allergy",
     "lab_result",
-    "lab_test",
     "vital_sign",
     "procedure",
     "imaging",
@@ -117,6 +118,12 @@ def estimate_privacy_risk(
     domain: str | None = None,
 ) -> float:
     """Estimate privacy risk independently from task dependency."""
+    category = normalize_semantic_category(
+        category,
+        text=text,
+        task_type=task_type,
+        domain=domain,
+    )
     if domain == "medical" or task_type == "medical_diagnosis":
         risk = MEDICAL_PRIVACY_RISK_PRIORS.get(category, PRIVACY_RISK_PRIORS.get(category, 0.30))
     elif domain == "travel" or task_type == "travel_planning":

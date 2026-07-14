@@ -101,6 +101,7 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         self.response_cache: dict[str, tuple[str, str]] = {}
         self.cloud_calls = 0
         self.cache_hits = 0
+        self.response_cache_hits = 0
 
     def seed_response(self, policy: AllocationPolicy, response: str, request: str) -> None:
         self.response_cache[policy_state_key(policy)] = (response, request)
@@ -116,6 +117,7 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
             raise ValueError("Fast-TIE exposure evaluation must run before cloud utility evaluation")
         seeded = self.response_cache.get(key)
         if seeded is not None:
+            self.response_cache_hits += 1
             response, seeded_request = seeded
             request = seeded_request or request
         else:
@@ -158,6 +160,7 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
             "cloud_calls": self.cloud_calls,
             "local_refine_calls": self.local_client.generate_count if self.local_client is not None else 0,
             "cache_hits": self.cache_hits,
+            "response_cache_hits": self.response_cache_hits,
             "cache_entries": len(self.cache),
             "seeded_responses": len(self.response_cache),
         }

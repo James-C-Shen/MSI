@@ -137,7 +137,7 @@ class AuditAggregationTests(unittest.TestCase):
         self.assertEqual(result["unit_exposures"][0]["attack_indirect_inference"], 0.0)
         self.assertEqual(result["unit_exposures"][0]["inference_source"], "not_applicable")
 
-    def test_exact_obfuscation_is_deterministically_recoverable_in_strict_mode(self):
+    def test_exact_obfuscation_not_in_actual_request_is_scored_in_strict_mode(self):
         row = {
             "sample_id": "strict-exact-obfuscation",
             "policy_name": "te_msi_search",
@@ -181,9 +181,9 @@ class AuditAggregationTests(unittest.TestCase):
         unit = result["unit_exposures"][0]
         self.assertTrue(result["metadata"]["complete"])
         self.assertIsNotNone(result["total_exposure"])
-        self.assertEqual(unit["attack_recoverability"], 1.0)
+        self.assertEqual(unit["attack_recoverability"], 0.6)
         self.assertEqual(unit["recoverability_source"], "attack_measurement")
-        self.assertEqual(unit["recovery_attack"]["measurement_source"], "deterministic")
+        self.assertEqual(unit["recovery_attack"]["measurement_source"], "candidate_logprob_closed_set_v2")
 
 
 if __name__ == "__main__":

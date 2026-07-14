@@ -9,6 +9,7 @@ from pathlib import Path
 import torch
 from torch.utils.data import Dataset
 
+from te_msi.categories import normalize_information_units
 from te_msi.schemas import InformationUnit, Task
 
 
@@ -80,13 +81,20 @@ class DependencyDataset(Dataset):
                     InformationUnit(
                         uid=iu.get("uid", iu.get("id", f"u{idx+1}")),
                         text=iu.get("text", iu.get("raw_content", "")),
-                        category=iu.get("category", iu.get("semantic_category", "unknown")),
+                        category=iu.get("semantic_category", iu.get("category", iu.get("label", "unknown"))),
                         start=iu.get("start", iu.get("span", [None])[0] if isinstance(iu.get("span"), list) and len(iu.get("span", [])) > 0 else None),
                         end=iu.get("end", iu.get("span", [None, None])[1] if isinstance(iu.get("span"), list) and len(iu.get("span", [])) > 1 else None),
                         role=iu.get("role"),
+                        metadata=dict(iu.get("metadata") or {}),
                     )
                     for idx, iu in enumerate(obj["information_units"])
                 ]
+                ius = normalize_information_units(
+                    ius,
+                    domain=task.domain,
+                    task_type=task.task_type,
+                    copy_units=False,
+                )
                 labels = [float(v) for v in obj["dependency_labels"]]
                 records.append(
                     DatasetRecord(
@@ -114,13 +122,20 @@ class DependencyDataset(Dataset):
                 InformationUnit(
                     uid=iu.get("uid", iu.get("id", f"u{idx+1}")),
                     text=iu.get("text", iu.get("raw_content", "")),
-                    category=iu.get("category", iu.get("semantic_category", "unknown")),
+                    category=iu.get("semantic_category", iu.get("category", iu.get("label", "unknown"))),
                     start=iu.get("start"),
                     end=iu.get("end"),
                     role=iu.get("role"),
+                    metadata=dict(iu.get("metadata") or {}),
                 )
                 for idx, iu in enumerate(obj["information_units"])
             ]
+            ius = normalize_information_units(
+                ius,
+                domain=task.domain,
+                task_type=task.task_type,
+                copy_units=False,
+            )
             labels = [float(v) for v in obj["dependency_labels"]]
             records.append(
                 DatasetRecord(

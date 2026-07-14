@@ -31,13 +31,13 @@ MIXED_OPTIONAL_SLOTS: dict[str, float] = {
     "hotel_stars": 0.70,
     "hotel_feature": 0.60,
     "hotel_location_constraint": 0.70,
-    "companions": 0.55,
+    "companion": 0.55,
     "health_cond": 0.70,
     "health_negation": 0.20,
     "accessibility_need": 0.65,
     "attraction_preference": 0.60,
     "cuisine_preference": 0.55,
-    "restaurant_request": 0.55,
+    "restaurant_requirement": 0.55,
     "transport_need": 0.60,
     "taxi_destination": 0.55,
     "day_trip_destination": 0.45,
@@ -49,7 +49,8 @@ MIXED_OPTIONAL_SLOTS: dict[str, float] = {
 
 PRIVACY_SLOTS: dict[str, float] = {
     "person_name": 0.03,
-    "phone": 0.02,
+    "phone_number": 0.02,
+    "email_address": 0.02,
     "address": 0.05,
     "id_doc": 0.02,
 }

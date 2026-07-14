@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 
+from te_msi.categories import CATEGORY_ALIASES
 from te_msi.schemas import InformationUnit, Task
 
 
@@ -244,10 +245,9 @@ class RuleInformationParser:
     # Travel parser — canonical categories, route handling, cross-cat dedup
     # ==================================================================
 
-    CANONICAL_CATEGORY_MAP = {
-        "hotel_internet": "hotel_feature", "wifi": "hotel_feature",
-        "price": "budget", "date": "travel_date", "specific_time": "departure_time",
-    }
+    # Compatibility name. Canonicalization happens after parsing and this is
+    # the one shared alias mapping rather than a parser-owned table.
+    CANONICAL_CATEGORY_MAP = CATEGORY_ALIASES
 
     CATEGORY_PRIORITY = {
         "id_doc": 100, "address": 95, "person_name": 90,
@@ -562,11 +562,9 @@ class RuleInformationParser:
 
     def _dedupe_travel(self, matches: list[tuple[int, int, str, str]]) -> list[tuple[int, int, str, str]]:
         """Cross-category dedup with canonical remapping and priority."""
-        # Phase 1: remap canonical categories
-        remapped = []
-        for start, end, cat, text in matches:
-            cat = self.CANONICAL_CATEGORY_MAP.get(cat, cat)
-            remapped.append((start, end, cat, text))
+        # Keep provider labels intact here; the public pipeline boundary stores
+        # them as original_semantic_category before canonicalization.
+        remapped = list(matches)
 
         # Phase 2: group by (start, end) — same span, different cats → keep highest priority
         by_span: dict[tuple[int, int], list[tuple[int, int, str, str]]] = {}

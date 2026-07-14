@@ -127,6 +127,25 @@ class InformationUnit:
             "source": sources,
         }
 
+    def with_normalized_category(
+        self,
+        *,
+        domain: str | None = None,
+        task_type: str | None = None,
+        strict: bool = False,
+    ) -> InformationUnit:
+        """Return a normalized copy while preserving the dataclass interface."""
+
+        from te_msi.categories import normalize_information_unit_category
+
+        return normalize_information_unit_category(
+            self,
+            domain=domain,
+            task_type=task_type,
+            strict=strict,
+            copy_unit=True,
+        )
+
 
 @dataclass
 class ProcessedUnit:

@@ -10,6 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from te_msi.categories import normalize_semantic_category
 from te_msi.audit.utils import normalize_text, stable_hash
 
 
@@ -27,14 +28,13 @@ SYNTHETIC_NAMES = (
 )
 GENDER_POOL = ["male", "female", "man", "woman", "other", "unknown"]
 AGE_POOL = [str(value) for value in range(0, 101)]
-TASK_GOAL_CATEGORIES = {"task_goal", "task", "instruction", "prompt_content", "content"}
+TASK_GOAL_CATEGORIES = {"task_goal", "prompt_context"}
 CATEGORY_DECOYS = {
     "symptom": ("cough", "fever", "headache"),
     "diagnosis": ("pneumonia", "migraine", "asthma"),
     "location": ("London", "Paris", "Berlin"),
     "city": ("London", "Paris", "Berlin"),
     "duration": ("1 day", "3 days", "7 days"),
-    "time": ("morning", "afternoon", "evening"),
     "date": ("2026-01-01", "2026-06-15", "2026-12-01"),
     "medication": ("aspirin", "metformin", "lisinopril"),
     "allergy": ("penicillin allergy", "peanut allergy", "latex allergy"),
@@ -51,7 +51,7 @@ def _unit_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _category(value: Any) -> str:
-    return str(value or "unknown").strip().lower()
+    return normalize_semantic_category(value)
 
 
 class CandidatePoolBuilder:
@@ -93,10 +93,6 @@ class CandidatePoolBuilder:
                 ))[: self.max_global_per_category]
             else:
                 categories[category] = pool[: self.max_global_per_category]
-        if values.get("person"):
-            categories["person_name"] = list(dict.fromkeys(
-                categories.get("person_name", synthetic_names) + values["person"]
-            ))[: self.max_global_per_category]
         categories.setdefault("symptom", [])
         for category in ("medical_history", "negated_medical_history", "medication", "allergy", "lab_result", "hospital", "date"):
             categories.setdefault(category, [])
@@ -132,6 +128,75 @@ class CandidatePoolBuilder:
             },
         }
 
+    def build_split(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        calibration_ratio: float = 0.7,
+        dataset_hash: str | None = None,
+        source_file: str | None = None,
+    ) -> dict[str, Any]:
+        """Build decoys from calibration entities only, with stable entity splitting."""
+        if not 0.0 < calibration_ratio < 1.0:
+            raise ValueError("calibration_ratio must be in (0, 1)")
+        split_by_entity: dict[str, str] = {}
+        calibration_rows: list[dict[str, Any]] = []
+        heldout_rows: list[dict[str, Any]] = []
+        calibration_samples: set[str] = set()
+        heldout_samples: set[str] = set()
+        for row_index, row in enumerate(rows):
+            sample_id = str(row.get("sample_id", row_index))
+            calibration_units: list[dict[str, Any]] = []
+            heldout_units: list[dict[str, Any]] = []
+            for unit in _unit_rows(row):
+                entity_id = str(unit.get("entity_group_id") or unit.get("mention_id") or unit.get("unit_id") or "")
+                key = f"{sample_id}:{entity_id}" if not entity_id else entity_id
+                fraction = int(stable_hash({"seed": self.seed, "entity": key})[:12], 16) / float(16**12)
+                split = "calibration" if fraction < calibration_ratio else "heldout"
+                existing = split_by_entity.setdefault(key, split)
+                if existing != split:
+                    raise AssertionError("entity split assignment changed")
+                if split == "calibration":
+                    calibration_units.append(unit)
+                    calibration_samples.add(sample_id)
+                else:
+                    heldout_units.append(unit)
+                    heldout_samples.add(sample_id)
+            base_policy = dict(row.get("allocation_policy") or {})
+            if calibration_units:
+                # Pool decoys come only from calibration entity values. Gold
+                # options are intentionally omitted here because a mixed row can
+                # otherwise reintroduce a held-out entity target as a decoy.
+                calibration_rows.append({**row, "gold": {}, "allocation_policy": {**base_policy, "allocated_units": calibration_units}})
+            if heldout_units:
+                heldout_rows.append({**row, "allocation_policy": {**base_policy, "allocated_units": heldout_units}})
+        pool = self.build(calibration_rows, source_file=source_file)
+        pool["version"] = "recoverability_candidate_pool_v2"
+        pool["metadata"].update({
+            "pool_id": stable_hash({"categories": pool["categories"], "seed": self.seed})[:16],
+            "pool_version": "recoverability_candidate_pool_v2",
+            "source_split": "calibration",
+            "source_sample_count": len(calibration_samples),
+            "source_entity_count": sum(value == "calibration" for value in split_by_entity.values()),
+            "candidate_pool_split": "entity_stable_calibration_heldout_v1",
+            "decoy_selection_strategy": "same_category_calibration_only_deterministic",
+            "random_seed": self.seed,
+            "dataset_hash": dataset_hash or stable_hash(rows),
+            "split_hash": stable_hash(split_by_entity),
+        })
+        return {
+            "calibration_pool": pool,
+            "calibration_rows": calibration_rows,
+            "heldout_rows": heldout_rows,
+            "entity_splits": split_by_entity,
+            "metadata": {
+                "calibration_ratio": calibration_ratio,
+                "calibration_sample_ids": sorted(calibration_samples),
+                "heldout_sample_ids": sorted(heldout_samples),
+                "split_hash": stable_hash(split_by_entity),
+            },
+        }
+
     @staticmethod
     def load(path: str | Path) -> dict[str, Any]:
         value = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -148,8 +213,6 @@ class CandidatePoolBuilder:
         max_candidates: int = 32,
     ) -> list[str]:
         category_key = _category(category)
-        if category_key == "person":
-            category_key = "person_name"
         if category_key == "suspected_diagnosis":
             category_key = "diagnosis"
         normalized_target = normalize_text(target)
@@ -177,6 +240,37 @@ class CandidatePoolBuilder:
         random.Random(f"{self.seed}:{category_key}:{normalized_target}").shuffle(decoys)
         ordered.extend(decoys[: max(0, max_candidates - len(ordered))])
         return ordered
+
+    def candidates_for_with_metadata(
+        self,
+        pool_data: dict[str, Any],
+        category: str,
+        target: str,
+        options: list[str] | None = None,
+        max_candidates: int = 32,
+    ) -> tuple[list[str], dict[str, Any]]:
+        category_key = _category(category)
+        source_values = pool_data.get("categories", {}).get(
+            "diagnosis" if category_key == "suspected_diagnosis" else category_key, []
+        )
+        target_was_present = normalize_text(target) in {normalize_text(value) for value in source_values}
+        candidates = self.candidates_for(
+            pool_data, category, target, options=options, max_candidates=max_candidates,
+        )
+        metadata = {
+            "pool_id": pool_data.get("metadata", {}).get("pool_id"),
+            "pool_version": pool_data.get("version"),
+            "source_split": pool_data.get("metadata", {}).get("source_split"),
+            "category": category_key,
+            "candidate_count": len(candidates),
+            "max_candidates": max_candidates,
+            "target_injected_for_evaluation": bool(target and not target_was_present),
+            "decoy_selection_strategy": pool_data.get("metadata", {}).get("decoy_selection_strategy"),
+            "random_seed": self.seed,
+            "dataset_hash": pool_data.get("metadata", {}).get("dataset_hash"),
+            "candidate_set_hash": stable_hash([normalize_text(value) for value in candidates]),
+        }
+        return candidates, metadata
 
 
 def write_candidate_pool(path: str | Path, pool: dict[str, Any]) -> None:

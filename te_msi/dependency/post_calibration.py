@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import re
 
+from te_msi.categories import normalize_semantic_category
+
 
 TRAVEL_IDENTITY_CAP: dict[str, float] = {
     "person_name": 0.05,
-    "phone": 0.05,
+    "phone_number": 0.05,
+    "email_address": 0.05,
     "address": 0.08,
     "id_doc": 0.05,
 }
@@ -26,7 +29,8 @@ TRAVEL_HARD_SLOT_FLOOR: dict[str, float] = {
 
 MEDICAL_IDENTITY_CAP: dict[str, float] = {
     "person_name": 0.05,
-    "phone": 0.05,
+    "phone_number": 0.05,
+    "email_address": 0.05,
     "address": 0.08,
     "id_doc": 0.05,
 }
@@ -156,6 +160,11 @@ def apply_post_inference_calibration_with_debug(
     domain: str | None = None,
 ) -> tuple[float, dict]:
     """Apply domain-specific inference floors/caps."""
+    category = normalize_semantic_category(
+        category,
+        domain=domain,
+        task_type=task_type,
+    )
     value = float(dependency)
     raw_value = value
     floor_applied: float | None = None

@@ -133,3 +133,26 @@ def test_search_utility_scores_local_refined_response() -> None:
     assert result.details["final_response"] == "Option B"
     assert result.details["evaluation"]["predicted_choice_label"] == "B"
     assert local.generate_count == 1
+
+
+def test_search_utility_seeded_response_is_reported_as_response_cache_hit() -> None:
+    row = {
+        "dataset": "casehold",
+        "prompt": "Choose an answer.",
+        "task": {"task_type": "legal_holding_selection", "instruction": "choose"},
+        "gold": {"options": ["Option A", "Option B"], "correct_choice": 1},
+    }
+
+    class FailingCloud:
+        def generate(self, request: str) -> str:
+            raise AssertionError(f"cloud must not be called: {request}")
+
+    estimator = CloudSearchUtilityEstimator(row, FailingCloud())
+    policy = _policy()
+    estimator.seed_response(policy, "Option B", "seeded request")
+
+    result = estimator.estimate(CloudObservation({}, [], {}), policy)
+
+    assert result.utility == 1.0
+    assert estimator.diagnostics()["cloud_calls"] == 0
+    assert estimator.diagnostics()["response_cache_hits"] == 1

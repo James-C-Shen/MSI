@@ -26,6 +26,23 @@ class FastTIEConfig:
     enable_joint_exposure: bool = True
     enable_metadata_exposure: bool = True
     embedding_model_path: str | None = None
+    exposure_aggregation_level: str = "mention"
+    recoverability_mode: str = "legacy_v1"
+    recoverability_total_component: str = "legacy_proxy"
+    recoverability_use_actual_request: bool = True
+    recoverability_use_entity_context: bool = True
+    recoverability_unknown_strategy_policy: str = "warn"
+    recoverability_attacker_profile_id: str = "medqa_closed_set_white_box_v1"
+    recoverability_calibration_path: str | None = None
+    recoverability_version: str = "recoverability_v2"
+
+    # --- New semantic backend controls ---
+    semantic_backend_mode: str = "auto"
+    semantic_device: str = "cpu"
+    strict_real_semantic_backend: bool = False
+    semantic_local_files_only: bool = True
+
+    _VALID_BACKEND_MODES = {"auto", "sentence_transformers", "transformers"}
 
     def validate(self) -> None:
         alpha_values = [
@@ -56,3 +73,20 @@ class FastTIEConfig:
             raise ValueError("Fast-TIE epsilon must be finite and greater than 0")
         if self.metadata_request_token_reference <= 0:
             raise ValueError("metadata_request_token_reference must be greater than 0")
+        if self.semantic_backend_mode not in self._VALID_BACKEND_MODES:
+            raise ValueError(
+                f"semantic_backend_mode must be one of {sorted(self._VALID_BACKEND_MODES)}, "
+                f"got {self.semantic_backend_mode!r}"
+            )
+        if self.exposure_aggregation_level not in {"mention", "entity"}:
+            raise ValueError("exposure_aggregation_level must be 'mention' or 'entity'")
+        if self.recoverability_mode not in {"legacy_v1", "request_aware_v2"}:
+            raise ValueError("recoverability_mode must be 'legacy_v1' or 'request_aware_v2'")
+        if self.recoverability_total_component not in {
+            "legacy_proxy", "observation_absolute", "residual_over_direct", "diagnostic_only",
+        }:
+            raise ValueError("invalid recoverability_total_component")
+        if self.recoverability_unknown_strategy_policy not in {"warn", "error", "legacy_fallback"}:
+            raise ValueError("invalid recoverability_unknown_strategy_policy")
+        if self.recoverability_version != "recoverability_v2":
+            raise ValueError("recoverability_version must be 'recoverability_v2'")

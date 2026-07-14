@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from te_msi.categories import normalize_semantic_category
 from te_msi.exposure.config import FastTIEConfig
 from te_msi.exposure.utils import clamp, normalize_text
 
@@ -34,7 +35,12 @@ def estimate_metadata_exposure(
     explicitly_labeled = 0
     explicit_labels_found: list[str] = []
     for unit in visible_units:
-        category = str(unit.get("semantic_category", ""))
+        category = normalize_semantic_category(
+            unit.get("semantic_category", "unknown"),
+            text=str(unit.get("content", "") or ""),
+            domain=task.get("domain"),
+            task_type=task.get("task_type"),
+        )
         bracket_label = f"[{category.lower()}]"
         natural_label = NATURAL_LABELS.get(category, f"{category.replace('_', ' ').lower()}:")
         if bracket_label in request or natural_label in request:

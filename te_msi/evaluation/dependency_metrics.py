@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import math
 
+from te_msi.categories import normalize_semantic_category
 
-IDENTITY_CATEGORIES = {"person_name", "phone", "id_doc", "address"}
+IDENTITY_CATEGORIES = {
+    "person_name", "phone_number", "email_address", "id_doc",
+    "account_number", "address", "username",
+}
 HARD_SLOT_CATEGORIES = {
     "task_goal",
     "route_origin",
@@ -103,8 +107,14 @@ def topk_recall(y_true, y_pred, k: int = 5, threshold: float = 0.7) -> float:
 
 def _category(unit) -> str:
     if isinstance(unit, dict):
-        return str(unit.get("category", unit.get("semantic_category", "")))
-    return str(getattr(unit, "category", getattr(unit, "semantic_category", "")))
+        return normalize_semantic_category(
+            unit.get("semantic_category", unit.get("category", "unknown")),
+            text=str(unit.get("raw_content", unit.get("text", "")) or ""),
+        )
+    return normalize_semantic_category(
+        getattr(unit, "semantic_category", getattr(unit, "category", "unknown")),
+        text=str(getattr(unit, "raw_content", getattr(unit, "text", "")) or ""),
+    )
 
 
 def identity_suppression_accuracy(units, y_pred, threshold: float = 0.1) -> float | None:

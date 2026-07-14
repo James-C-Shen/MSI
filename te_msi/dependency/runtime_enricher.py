@@ -22,7 +22,6 @@ MEDICAL_PRIOR = {
     "task_goal": 0.95,
     "symptom": 0.80,
     "diagnosis": 0.80,
-    "disease": 0.80,
     "medical_history": 0.65,
     "negated_medical_history": 0.40,
     "medication": 0.60,
@@ -42,10 +41,11 @@ TRAVEL_PRIOR = {
     "travel_date": 0.80,
     "duration": 0.85,
     "budget": 0.75,
-    "companions": 0.55,
+    "companion": 0.55,
     "health_cond": 0.65,
     "person_name": 0.02,
-    "phone": 0.02,
+    "phone_number": 0.02,
+    "email_address": 0.02,
     "address": 0.05,
 }
 
@@ -97,9 +97,9 @@ def _fallback_dependency(unit: InformationUnit, task: Task, dataset: str) -> flo
         return 0.45
     if role in {"core_evidence", "reasoning_evidence", "factual_context"}:
         return 0.70
-    if category in {"constraint", "preference", "content", "prompt_content"}:
+    if category in {"constraint", "preference", "prompt_context"}:
         return 0.60
-    if category in {"person_name", "phone", "address", "id_doc"}:
+    if category in {"person_name", "phone_number", "email_address", "address", "id_doc"}:
         return 0.05
     return 0.45
 

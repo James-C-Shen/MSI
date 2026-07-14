@@ -193,6 +193,23 @@ def main() -> None:
     parser.add_argument("--torch-dtype", default=os.getenv("MSI_TORCH_DTYPE", "bf16"))
     parser.add_argument("--max-new-tokens", type=int, default=env_int("MSI_MAX_NEW_TOKENS", 64))
     parser.add_argument("--max-evaluations", type=int, default=env_int("MSI_MAX_EVALUATIONS", 0), help="0 means unlimited state evaluations")
+    parser.add_argument(
+        "--neighbor-mode",
+        choices=["ordered_forward", "all_actions"],
+        default="ordered_forward",
+        help="Generate only the next expansion action (default) or every other valid action",
+    )
+    parser.add_argument(
+        "--max-generated-states",
+        type=int,
+        default=None,
+        help="Optional hard limit on unique states prepared by the search",
+    )
+    parser.add_argument(
+        "--evaluate-all-retain-anchor",
+        action="store_true",
+        help="Evaluate all-retain utility after search as a feasibility diagnostic",
+    )
     parser.add_argument("--optimality-check-max-units", type=int, default=0, help="Enumerate action states for rows with at most this many IUs; 0 disables")
     parser.add_argument("--optimality-max-states", type=int, default=256)
     parser.add_argument("--utility-threshold", type=float, default=env_float("MSI_UTILITY_THRESHOLD", 0.8))
@@ -236,6 +253,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.max_new_tokens < 1 or args.max_evaluations < 0:
         raise ValueError("Generation limit must be positive and search limit cannot be negative")
+    if args.max_generated_states is not None and args.max_generated_states < 1:
+        raise ValueError("--max-generated-states must be positive")
     if args.audit_top_k < 0:
         raise ValueError("--audit-top-k cannot be negative")
     if args.audit_top_k > 0 and not args.audit_candidate_pools:
@@ -426,6 +445,9 @@ def main() -> None:
                         searcher = OperationalizePriorityQueueSearcher(
                             search_limit,
                             candidate_top_k=max(1, args.audit_top_k),
+                            neighbor_mode=args.neighbor_mode,
+                            max_generated_states=args.max_generated_states,
+                            evaluate_all_retain_anchor=args.evaluate_all_retain_anchor,
                         )
                         policy = searcher.search(
                             task=task,

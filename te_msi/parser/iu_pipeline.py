@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 import warnings
 
+from te_msi.categories import normalize_information_units, summarize_category_normalization
 from te_msi.parser.legal_casehold_parser import LegalCaseHOLDTemplateParser
 from te_msi.parser.legal_parser import GenericLegalParser, LegalDomainDetector
 from te_msi.parser.merger import InformationUnitMergerValidator
@@ -36,6 +37,12 @@ class InformationUnitPipeline:
     legal_casehold_parser: LegalCaseHOLDTemplateParser = field(default_factory=LegalCaseHOLDTemplateParser)
     legal_domain_detector: LegalDomainDetector = field(default_factory=LegalDomainDetector)
     generic_legal_parser: GenericLegalParser = field(default_factory=GenericLegalParser)
+    strict_category_normalization: bool = False
+    max_unknown_category_rate: float = 0.01
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.max_unknown_category_rate <= 1.0:
+            raise ValueError("max_unknown_category_rate must be between 0 and 1")
 
     def preload(self) -> None:
         if hasattr(self.regex_extractor, "preload"):
@@ -63,13 +70,15 @@ class InformationUnitPipeline:
             template_task, template_units = template_result
             regex_units = self.regex_extractor.parse(prompt, template_task)
             regex_units = [unit for unit in regex_units if unit.semantic_category != "prompt_content"]
-            return template_task, self.merger.merge(prompt, template_units + regex_units, [], [])
+            units = self.merger.merge(prompt, template_units + regex_units, [], [])
+            return self._normalize_output(template_task, units)
         if self.legal_domain_detector.is_legal_text(prompt):
             legal_task, legal_units = self.generic_legal_parser.parse(prompt, task)
             regex_units = self.regex_extractor.parse(prompt, legal_task)
             regex_units = [unit for unit in regex_units if unit.semantic_category != "prompt_content"]
             gliner_units = self.gliner_extractor.parse(prompt, legal_task) if self.gliner_extractor is not None else []
-            return legal_task, self.merger.merge(prompt, legal_units + regex_units, gliner_units, [])
+            units = self.merger.merge(prompt, legal_units + regex_units, gliner_units, [])
+            return self._normalize_output(legal_task, units)
 
         local_task = self._infer_local_task(prompt, task)
         regex_units = self.regex_extractor.parse(prompt, local_task)
@@ -85,7 +94,27 @@ class InformationUnitPipeline:
                 semantic_task, semantic_units = local_task, []
 
         units = self.merger.merge(prompt, regex_units, gliner_units, semantic_units)
-        return semantic_task, units
+        return self._normalize_output(semantic_task, units)
+
+    def _normalize_output(self, task: Task, units: list[InformationUnit]) -> tuple[Task, list[InformationUnit]]:
+        normalized = normalize_information_units(
+            units,
+            domain=task.domain,
+            task_type=task.task_type,
+            strict=self.strict_category_normalization,
+            copy_units=False,
+        )
+        summary = summarize_category_normalization(normalized)
+        task.metadata["category_normalization_summary"] = summary
+        if summary["unknown_rate"] > self.max_unknown_category_rate:
+            warnings.warn(
+                "Information Unit category unknown rate exceeds threshold: "
+                f"unknown_rate={summary['unknown_rate']:.4f}, "
+                f"max_unknown_rate={self.max_unknown_category_rate:.4f}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return task, normalized
 
     def _infer_local_task(self, prompt: str, task: Task) -> Task:
         task_type = None if task.task_type == "general_qa" else task.task_type

@@ -1,76 +1,53 @@
-"""Normalize parser-specific IU categories into schema-level categories."""
+"""Backward-compatible imports for the project-wide category normalizer."""
 
 from __future__ import annotations
 
+from typing import Any
 
-TRAVEL_CATEGORY_NORMALIZATION_MAP: dict[str, str] = {
-    "stars": "hotel_stars",
-    "feature": "hotel_feature",
-    "hotel_internet": "hotel_feature",
-    "trip_duration": "duration",
-    "date": "travel_date",
-    "price": "budget",
-    "restaurant_food": "cuisine_preference",
-    "food_preference": "cuisine_preference",
-    "budget_keyword": "budget",
-    "specific_time": "departure_time",
-}
+from te_msi.categories.canonical import (
+    CATEGORY_ALIASES,
+    normalize_information_unit_category,
+    normalize_semantic_category,
+)
 
-CATEGORY_NORMALIZATION_MAP = TRAVEL_CATEGORY_NORMALIZATION_MAP
 
-MEDICAL_CATEGORY_NORMALIZATION_MAP: dict[str, str] = {
-    "sex": "gender",
-    "patient_age": "age",
-    "chief_complaint": "symptom",
-    "complaint": "symptom",
-    "sign": "symptom",
-    "finding": "symptom",
-    "clinical_finding": "symptom",
-    "disease": "diagnosis",
-    "condition": "diagnosis",
-    "past_history": "medical_history",
-    "history": "medical_history",
-    "family_history": "family_history",
-    "drug": "medication",
-    "medicine": "medication",
-    "lab": "lab_result",
-    "lab_test": "lab_result",
-    "laboratory_result": "lab_result",
-    "vitals": "vital_sign",
-    "vital": "vital_sign",
-    "imaging_result": "imaging",
-    "radiology": "imaging",
-    "time_course": "duration",
-    "symptom_duration": "duration",
-    "severity_level": "severity",
-}
+# Compatibility names: all three reference the one shared mapping object.
+# New code should import CATEGORY_ALIASES from te_msi.categories directly.
+TRAVEL_CATEGORY_NORMALIZATION_MAP = CATEGORY_ALIASES
+CATEGORY_NORMALIZATION_MAP = CATEGORY_ALIASES
+MEDICAL_CATEGORY_NORMALIZATION_MAP = CATEGORY_ALIASES
+
 
 def normalize_iu_category(
-    category: str,
+    category: Any,
     text: str | None = None,
     task_type: str | None = None,
     domain: str | None = None,
+    strict: bool = False,
 ) -> str:
-    """Return the schema-level category name for a parser category."""
-    del text
-    if domain == "medical" or task_type == "medical_diagnosis":
-        return MEDICAL_CATEGORY_NORMALIZATION_MAP.get(category, category)
-    if domain == "travel" or task_type == "travel_planning":
-        return TRAVEL_CATEGORY_NORMALIZATION_MAP.get(category, category)
-    if category in MEDICAL_CATEGORY_NORMALIZATION_MAP and category not in CATEGORY_NORMALIZATION_MAP:
-        return MEDICAL_CATEGORY_NORMALIZATION_MAP[category]
-    return CATEGORY_NORMALIZATION_MAP.get(category, category)
+    """Compatibility wrapper around :func:`normalize_semantic_category`."""
+
+    return normalize_semantic_category(
+        category,
+        text=text,
+        task_type=task_type,
+        domain=domain,
+        strict=strict,
+    )
 
 
 def normalize_unit_category(
-    unit,
+    unit: Any,
     task_type: str | None = None,
     domain: str | None = None,
+    strict: bool = False,
 ) -> None:
     """Normalize a mutable InformationUnit-like object in place."""
-    category = getattr(unit, "category", getattr(unit, "semantic_category", ""))
-    normalized = normalize_iu_category(category, getattr(unit, "text", None), task_type=task_type, domain=domain)
-    if hasattr(unit, "category"):
-        unit.category = normalized
-    elif hasattr(unit, "semantic_category"):
-        unit.semantic_category = normalized
+
+    normalize_information_unit_category(
+        unit,
+        task_type=task_type,
+        domain=domain,
+        strict=strict,
+        copy_unit=False,
+    )

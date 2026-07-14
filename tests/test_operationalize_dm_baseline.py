@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 
+from te_msi.allocation.actions import InformationAction
 from te_msi.allocation.candidate_generator import ActionCandidateGenerator
+from te_msi.allocation.schemas import AllocatedInformationUnit
 from te_msi.baseline.operationalize_dm import (
     build_baseline_abstraction_prompt,
     normalize_operationalize_record,
@@ -31,7 +33,10 @@ def test_casehold_normalization_reports_source_text_repair() -> None:
     assert repair["applied"] is True
     assert repair["remaining_mojibake_markers"] == 0
 from te_msi.baseline.operationalize_utility import evaluate_official_choice
-from te_msi.pipeline.action_comparison import ActionComparisonRunner
+from te_msi.pipeline.action_comparison import (
+    ActionComparisonRunner,
+    build_source_reconstructed_cloud_request,
+)
 
 
 def _record() -> dict:
@@ -139,3 +144,81 @@ def test_source_reconstructed_request_hides_and_preserves_spans() -> None:
     assert "[PERSON1]" in policies["operationalize_redact"]["minimal_cloud_request"]
     assert "an individual" in policies["operationalize_abstract"]["minimal_cloud_request"]
     assert "Alice" in policies["all_retain"]["minimal_cloud_request"]
+
+
+def _allocated(
+    unit_id: str,
+    prompt: str,
+    start: int,
+    end: int,
+    category: str,
+    action: InformationAction,
+    transformed: str | None,
+) -> AllocatedInformationUnit:
+    return AllocatedInformationUnit(
+        unit_id=unit_id,
+        raw_content=prompt[start:end],
+        semantic_category=category,
+        privacy_risk=0.5,
+        task_dependency=0.8,
+        action=action,
+        transformed_content=transformed,
+        visible_to_cloud=action != InformationAction.LOCAL,
+        span=[start, end],
+    )
+
+
+def test_source_reconstruction_composes_nested_retain_without_stale_offsets() -> None:
+    prompt = (
+        "A 70-year-old male has heart failure. "
+        "Which medication improves overall survival?"
+    )
+    age_start = prompt.index("70-year-old")
+    gender_start = prompt.index("male")
+    units = [
+        _allocated("I1", prompt, 0, len(prompt), "task_goal", InformationAction.RETAIN, prompt),
+        _allocated("I2", prompt, age_start, age_start + len("70-year-old"), "age", InformationAction.OBFUSCATE, "older adult"),
+        _allocated("I3", prompt, gender_start, gender_start + len("male"), "gender", InformationAction.LOCAL, None),
+    ]
+
+    request = build_source_reconstructed_cloud_request(
+        prompt,
+        {"task_type": "medical_diagnosis"},
+        units,
+        "Choose the best option.",
+    )
+
+    assert "70-year-old" not in request
+    assert "older adult" in request
+    assert "[private detail omitted]" in request
+    assert request.count("Which medication improves overall survival?") == 1
+    assert units[0].metadata["request_reconstruction"]["status"] == "suppressed_by_overlap_resolution"
+    assert units[1].metadata["request_reconstruction"]["status"] == "emitted"
+    assert units[2].metadata["request_reconstruction"]["status"] == "local_hidden"
+
+
+def test_source_reconstruction_resolves_changed_overlap_without_corrupting_later_retain() -> None:
+    prompt = "History says repeated severe headache. What is the next step?"
+    broad_start = prompt.index("History")
+    broad_end = prompt.index(". What") + 1
+    symptom_start = prompt.index("severe headache")
+    question_start = prompt.index("What")
+    units = [
+        _allocated("I1", prompt, broad_start, broad_end, "constraint", InformationAction.OBFUSCATE, "history hidden"),
+        _allocated("I2", prompt, symptom_start, symptom_start + len("severe headache"), "symptom", InformationAction.ABSTRACT, "a headache"),
+        _allocated("I3", prompt, question_start, len(prompt), "task_goal", InformationAction.RETAIN, prompt[question_start:]),
+    ]
+
+    request = build_source_reconstructed_cloud_request(
+        prompt,
+        {"task_type": "medical_diagnosis"},
+        units,
+        "Choose the best option.",
+    )
+
+    assert "a headache" in request
+    assert "What is the next step?" in request
+    assert request.count("What is the next step?") == 1
+    assert units[0].metadata["request_reconstruction"]["status"] == "suppressed_by_overlap_resolution"
+    assert units[1].metadata["request_reconstruction"]["status"] == "emitted"
+    assert units[2].metadata["request_reconstruction"]["status"] == "emitted"

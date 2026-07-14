@@ -139,6 +139,111 @@ def _summary_entries(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
+def _check_real_semantic_backend(
+    report: ValidationReport,
+    data: dict[str, Any],
+    results: list[dict[str, Any]],
+) -> None:
+    """Require that real MiniLM embeddings were actually used."""
+    semantic_diag = data.get("metadata", {}).get("semantic_backend", {})
+    if not semantic_diag:
+        for result in results:
+            fast_tie = _fast_tie_payload(result)
+            if fast_tie and fast_tie.get("metadata", {}).get("semantic_backend"):
+                semantic_diag = fast_tie["metadata"]["semantic_backend"]
+                break
+
+    print("\n--- Real semantic backend check ---")
+
+    using_real = bool(semantic_diag.get("using_real_embeddings", False))
+    report.record(
+        "real MiniLM embeddings enabled",
+        using_real,
+        f"using_real_embeddings={using_real}, expected True",
+    )
+    if using_real:
+        print("  OK: Real MiniLM embeddings enabled")
+
+    active_backend = str(semantic_diag.get("active_backend") or "")
+    report.record(
+        "active backend is valid",
+        active_backend in {"sentence_transformers", "transformers_mean_pooling"},
+        f"active_backend={active_backend!r}",
+    )
+    print(f"  OK: active_backend = {active_backend}")
+
+    load_count = int(semantic_diag.get("model_load_count", 0))
+    report.record("model_load_count == 1", load_count == 1, f"model_load_count={load_count}")
+    print(f"  OK: model_load_count = {load_count}")
+
+    encode_count = int(semantic_diag.get("encode_count", 0))
+    report.record("encode_count > 0", encode_count > 0, f"encode_count={encode_count}")
+    print(f"  OK: encode_count = {encode_count}")
+
+    text_count = int(semantic_diag.get("encoded_text_count", 0))
+    report.record("encoded_text_count > 0", text_count > 0, f"encoded_text_count={text_count}")
+    print(f"  OK: encoded_text_count = {text_count}")
+
+    emb_cache = int(semantic_diag.get("embedding_cache_size", 0))
+    report.record("embedding_cache_size > 0", emb_cache > 0, f"embedding_cache_size={emb_cache}")
+    print(f"  OK: embedding_cache_size = {emb_cache}")
+
+    sim_cache = int(semantic_diag.get("similarity_cache_size", 0))
+    report.record("similarity_cache_size > 0", sim_cache > 0, f"similarity_cache_size={sim_cache}")
+    print(f"  OK: similarity_cache_size = {sim_cache}")
+
+    # Check at least one non-exact transform has real embedding similarity
+    found_real = False
+    for result in results:
+        fast_tie = _fast_tie_payload(result)
+        if not fast_tie:
+            continue
+        for uf in fast_tie.get("unit_exposures", []):
+            sem_meta = uf.get("metadata", {}).get("semantic_preservation", {})
+            if sem_meta.get("backend_used") and sem_meta.get("embedding_similarity") is not None:
+                found_real = True
+                break
+        if found_real:
+            break
+    report.record(
+        "at least one unit has real embedding similarity",
+        found_real,
+        "No unit has backend_used=True with non-null embedding_similarity",
+    )
+    if found_real:
+        print("  OK: at least one unit has real embedding similarity")
+
+    # Check no warnings contain semantic_backend_failed
+    for result in results:
+        fast_tie = _fast_tie_payload(result)
+        if not fast_tie:
+            continue
+        for warn in fast_tie.get("warnings", []):
+            report.record(
+                "no semantic_backend_failed warnings",
+                not str(warn).startswith("semantic_backend_failed"),
+                f"Warning found: {warn}",
+            )
+    print("  OK: no semantic_backend_failed warnings")
+
+    # Check no strategy_prior_fallback_used for non-exact transforms
+    for result in results:
+        fast_tie = _fast_tie_payload(result)
+        if not fast_tie:
+            continue
+        for uf in fast_tie.get("unit_exposures", []):
+            sem_meta = uf.get("metadata", {}).get("semantic_preservation", {})
+            if sem_meta.get("strategy_prior_fallback_used") and uf.get("action") not in ("local", "retain"):
+                report.record(
+                    "no strategy-prior fallback for non-exact transforms",
+                    False,
+                    f"Unit {uf.get('unit_id')} action={uf.get('action')} "
+                    f"used strategy prior fallback",
+                )
+    print("  OK: no strategy-prior fallback for non-exact transforms")
+    print()
+
+
 def validate_comparison(
     data: dict[str, Any],
     *,
@@ -152,6 +257,7 @@ def validate_comparison(
     check_fast_tie_range: bool = False,
     check_fast_tie_ordering: bool = False,
     strict: bool = False,
+    require_real_semantic_backend: bool = False,
 ) -> ValidationReport:
     report = ValidationReport()
     results = _policy_results(data)
@@ -409,6 +515,9 @@ def validate_comparison(
                     f"{policy_name}: fast_tie_total_exposure summary is inconsistent",
                 )
 
+    if require_real_semantic_backend:
+        _check_real_semantic_backend(report, data, results)
+
     return report
 
 
@@ -604,6 +713,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--print-table", action="store_true")
     parser.add_argument("--out-summary", default=None, help="Write a Markdown comparison summary")
     parser.add_argument("--strict", action="store_true", help="Also validate comparison_summary consistency")
+    parser.add_argument(
+        "--require-real-semantic-backend",
+        action="store_true",
+        help="Require real MiniLM embeddings (fail if strategy-prior fallback used)",
+    )
     return parser
 
 
@@ -632,6 +746,7 @@ def main(argv: list[str] | None = None) -> int:
         check_fast_tie_range=args.check_fast_tie_range,
         check_fast_tie_ordering=args.check_fast_tie_ordering,
         strict=args.strict,
+        require_real_semantic_backend=args.require_real_semantic_backend,
     )
     if args.print_table:
         print(render_console_table(data))

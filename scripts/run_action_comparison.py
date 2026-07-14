@@ -36,6 +36,8 @@ def main() -> None:
     parser.add_argument("--domain", default="auto")
     parser.add_argument("--debug-domain", action="store_true")
     parser.add_argument("--debug-calibration", action="store_true")
+    parser.add_argument("--strict-category-normalization", action="store_true")
+    parser.add_argument("--max-unknown-category-rate", type=float, default=0.01)
     parser.add_argument(
         "--policies",
         default=None,
@@ -45,7 +47,7 @@ def main() -> None:
     parser.add_argument("--run-cloud", action="store_true")
     parser.add_argument("--skip-local-refine", action="store_true")
     parser.add_argument("--run-local-refine", action="store_true")
-    parser.add_argument("--request-format", choices=["minimal", "readable"], default="minimal")
+    parser.add_argument("--request-format", choices=["minimal", "readable", "source_reconstructed"], default="minimal")
     parser.add_argument(
         "--exposure-estimator",
         choices=["fast_tie_v1", "simple", "both", "none"],
@@ -59,6 +61,32 @@ def main() -> None:
     parser.add_argument("--disable-indirect-inference", action="store_true")
     parser.add_argument("--disable-joint-exposure", action="store_true")
     parser.add_argument("--disable-metadata-exposure", action="store_true")
+    parser.add_argument("--recoverability-mode", choices=["legacy_v1", "request_aware_v2"], default="legacy_v1")
+    parser.add_argument("--recoverability-total-component", choices=["legacy_proxy", "observation_absolute", "residual_over_direct", "diagnostic_only"], default="legacy_proxy")
+    parser.add_argument("--recoverability-calibration-path")
+    parser.add_argument("--recoverability-attacker-profile", default="medqa_closed_set_white_box_v1")
+    parser.add_argument(
+        "--semantic-backend",
+        choices=["auto", "sentence_transformers", "transformers"],
+        default="auto",
+        help="MiniLM backend loading strategy",
+    )
+    parser.add_argument(
+        "--semantic-device",
+        default="cpu",
+        help="Device for semantic embedding model",
+    )
+    parser.add_argument(
+        "--require-real-semantic-backend",
+        action="store_true",
+        help="Fail if no real MiniLM embeddings are computed",
+    )
+    parser.add_argument(
+        "--semantic-max-length",
+        type=int,
+        default=256,
+        help="Max token length for MiniLM encoding",
+    )
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
 
@@ -85,6 +113,15 @@ def main() -> None:
         enable_indirect_inference=not args.disable_indirect_inference,
         enable_joint_exposure=not args.disable_joint_exposure,
         enable_metadata_exposure=not args.disable_metadata_exposure,
+        semantic_backend_mode=args.semantic_backend,
+        semantic_device=args.semantic_device,
+        strict_real_semantic_backend=args.require_real_semantic_backend,
+        strict_category_normalization=args.strict_category_normalization,
+        max_unknown_category_rate=args.max_unknown_category_rate,
+        recoverability_mode=args.recoverability_mode,
+        recoverability_total_component=args.recoverability_total_component,
+        recoverability_calibration_path=args.recoverability_calibration_path,
+        recoverability_attacker_profile=args.recoverability_attacker_profile,
     )
     result = runner.run(
         prompt=args.prompt,

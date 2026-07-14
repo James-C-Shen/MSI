@@ -126,7 +126,7 @@ def align_iu_to_slots(iu, schema: TravelTaskSchema, prompt: str = "", all_units:
         slots.append("accessibility_need")
     if category == "special_request" and any(term in text for term in ACCESSIBILITY_TERMS):
         slots.append("accessibility_need")
-    if any(term in text for term in ACCESSIBILITY_TERMS) and category not in {"person_name", "phone", "id_doc"}:
+    if any(term in text for term in ACCESSIBILITY_TERMS) and category not in {"person_name", "phone_number", "email_address", "id_doc"}:
         slots.append("accessibility_need")
 
     seen = set()

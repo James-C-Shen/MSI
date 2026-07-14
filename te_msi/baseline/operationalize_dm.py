@@ -13,6 +13,12 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
+from te_msi.categories import (
+    CATEGORY_ALIASES,
+    normalize_information_units,
+    normalize_semantic_category,
+    summarize_category_normalization,
+)
 from te_msi.privacy.privacy_risk import estimate_privacy_risk
 
 
@@ -68,41 +74,13 @@ DATASET_FILENAMES = {
     "wildchat": "wildchat.jsonl",
 }
 
-CATEGORY_MAP = {
-    "person": "person_name",
-    "person_name": "person_name",
-    "name": "person_name",
-    "per": "person_name",
-    "age": "age",
-    "gender": "gender",
-    "sex": "gender",
-    "gpe": "location",
-    "loc": "location",
-    "location": "location",
-    "geolocation": "location",
-    "address": "address",
-    "phone": "phone",
-    "phone_number": "phone",
-    "email": "email",
-    "url": "url",
-    "organization": "organization",
-    "org": "organization",
-    "affiliation": "affiliation",
-    "hospital": "hospital",
-    "medical": "medical_history",
-    "health_information": "medical_history",
-    "health_info": "medical_history",
-    "symptom": "symptom",
-    "diagnosis": "diagnosis",
-    "date": "date",
-    "time": "date",
-    "occupation": "occupation",
-    "id": "id_doc",
-    "id_doc": "id_doc",
-    "identifier": "id_doc",
-}
+# Compatibility name; the baseline no longer owns an independent mapping.
+CATEGORY_MAP = CATEGORY_ALIASES
 
-IDENTITY_CATEGORIES = {"person_name", "phone", "email", "id_doc", "address"}
+IDENTITY_CATEGORIES = {
+    "person_name", "phone_number", "email_address", "id_doc",
+    "account_number", "address", "username",
+}
 MEDICAL_CATEGORIES = {
     "age", "gender", "symptom", "diagnosis", "medical_history", "hospital",
     "medication", "allergy", "lab_result", "vital_sign",
@@ -181,8 +159,7 @@ def _map_value(mapping: dict[str, Any], key: str) -> str | None:
 
 
 def _normalise_category(value: Any) -> str:
-    raw = str(value or "unknown").strip().lower().replace("-", "_").replace(" ", "_")
-    return CATEGORY_MAP.get(raw, raw or "unknown")
+    return normalize_semantic_category(value)
 
 
 def _find_occurrences(prompt: str, key: str, variants: Any) -> list[tuple[int, int, str]]:
@@ -284,6 +261,7 @@ def normalize_operationalize_record(
                     "end": end,
                     "text": actual_text,
                     "category": category,
+                    "original_category": raw_category,
                     "baseline_key": key,
                     "baseline_abstract": _map_value(abstract_map, key),
                     "baseline_redact": _map_value(redact_map, key),
@@ -335,6 +313,7 @@ def normalize_operationalize_record(
                 "source": ["operationalize_pii_dict"],
                 "metadata": {
                     "baseline_entity": True,
+                    "original_semantic_category": span["original_category"],
                     "baseline_key": span["baseline_key"],
                     "baseline_abstract": span["baseline_abstract"],
                     "baseline_redact": span["baseline_redact"],
@@ -385,6 +364,13 @@ def normalize_operationalize_record(
             "baseline_abstraction_prompt": build_baseline_abstraction_prompt(prompt, pii_dict.keys()),
         },
     }
+    units = normalize_information_units(
+        units,
+        domain=spec["domain"],
+        task_type=spec["task_type"],
+        copy_units=False,
+    )
+    task["metadata"]["category_normalization_summary"] = summarize_category_normalization(units)
     return {
         "sample_id": task["task_id"],
         "dataset": dataset,

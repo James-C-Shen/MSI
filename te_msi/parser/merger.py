@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from te_msi.categories import normalize_semantic_category
 from te_msi.schemas import InformationUnit
 
 
@@ -128,8 +129,14 @@ class InformationUnitMergerValidator:
         for existing in merged:
             existing_text = existing.raw_content.lower()
             same_category = unit.semantic_category == existing.semantic_category
-            if text == existing_text and same_category:
-                return True
+            same_canonical_category = self._same_canonical_category(unit, existing)
+            if text == existing_text and same_canonical_category:
+                has_spans = all(value is not None for value in (unit.start, unit.end, existing.start, existing.end))
+                if not has_spans or (
+                    unit.start == existing.start and unit.end == existing.end
+                ):
+                    return True
+                continue
             has_spans = all(value is not None for value in (unit.start, unit.end, existing.start, existing.end))
             if same_category and (text in existing_text or existing_text in text) and (
                 not has_spans or self._overlaps(unit, existing)
@@ -141,6 +148,20 @@ class InformationUnitMergerValidator:
                 if same_category:
                     return True
         return False
+
+    @staticmethod
+    def _same_canonical_category(left: InformationUnit, right: InformationUnit) -> bool:
+        left_category = normalize_semantic_category(
+            left.semantic_category,
+            text=left.raw_content,
+        )
+        right_category = normalize_semantic_category(
+            right.semantic_category,
+            text=right.raw_content,
+        )
+        if "unknown" in {left_category, right_category}:
+            return left.semantic_category == right.semantic_category
+        return left_category == right_category
 
     def _is_broad(self, unit: InformationUnit) -> bool:
         return str(unit.semantic_category).lower() in self.broad_categories

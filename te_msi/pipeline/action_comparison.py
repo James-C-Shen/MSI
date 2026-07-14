@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from typing import Any
+import warnings
 
+from te_msi.categories import normalize_information_units, normalize_semantic_category, summarize_category_normalization
+from te_msi.audit.local_exposure import classify_local_raw_exposure
 from te_msi.allocation.candidate_generator import ActionCandidateGenerator
 from te_msi.allocation.cloud_observation import CloudObservationBuilder
 from te_msi.allocation.policy_library import (
@@ -22,7 +25,11 @@ from te_msi.exposure.versioning import (
     frozen_fast_tie_metadata,
     load_fast_tie_config,
 )
+from te_msi.exposure.semantic_preservation import MiniLMSimilarityBackend, SemanticSimilarityBackend
 from te_msi.pipeline.model_client import HFChatModelClient
+from te_msi.parser.entity_grouping import assign_entity_groups, expand_repeated_mentions, summarize_entity_action_conflicts
+from te_msi.parser.overlap_resolution import assign_overlap_components, classify_overlap, suppress_structural_overlap_parents, unit_span
+from te_msi.pipeline.request_emission import RequestBuildResult, text_occurrence_count, validate_request_emission_consistency
 from te_msi.pipeline.te_msi_pipeline import (
     TE_MSI_THREAT_MODEL,
     build_minimal_cloud_request,
@@ -58,7 +65,7 @@ def build_readable_cloud_request(cloud_observation: CloudObservation, original_i
     ]
     if cloud_observation.visible_information_units:
         for unit in cloud_observation.visible_information_units:
-            category = str(unit.get("semantic_category", ""))
+            category = normalize_semantic_category(unit.get("semantic_category", "unknown"))
             label = READABLE_LABELS.get(category, category)
             lines.append(f"- {label}: {unit.get('content', '')}")
     else:
@@ -86,34 +93,236 @@ def build_source_reconstructed_cloud_request(
     original_instruction: str,
     dataset: str | None = None,
     options: list[Any] | None = None,
-) -> str:
+    return_manifest: bool = False,
+    local_placeholder_style: str = "generic",
+    strict_overlap: bool = False,
+    resolve_crossing_overlaps: bool = True,
+) -> str | RequestBuildResult:
     """Build a cloud request by replacing source spans in the original prompt.
 
     This mirrors the baseline's redact/abstract prompt construction while
     preserving non-PII context and making local-only spans explicit.
     """
-    replacements: list[tuple[int, int, str]] = []
+    if local_placeholder_style not in {"generic", "unit_token", "category_label"}:
+        raise ValueError(f"Unknown local_placeholder_style: {local_placeholder_style}")
+
+    overlap_summary = assign_overlap_components(allocated_units)
+    component_by_unit = {
+        unit_id: component["overlap_component_id"]
+        for component in overlap_summary["components"]
+        for unit_id in component["unit_ids"]
+    }
+    replacements: list[dict[str, Any]] = []
+    unchanged: list[dict[str, Any]] = []
+    supplemental_visible: list[dict[str, Any]] = []
+    manifest_by_id: dict[str, dict[str, Any]] = {}
+    warnings_out: list[str] = []
+
+    def placeholder(unit: Any) -> str:
+        if local_placeholder_style == "unit_token":
+            return f"<LOCAL:{unit.unit_id}>"
+        if local_placeholder_style == "category_label":
+            warnings_out.append("deprecated_local_placeholder_style:category_label")
+            return f"[{unit.semantic_category} hidden]"
+        return "[private detail omitted]"
+
+    def base_manifest(unit: Any, span: Any) -> dict[str, Any]:
+        return {
+            "unit_id": str(unit.unit_id),
+            "mention_id": str(getattr(unit, "mention_id", None) or unit.unit_id),
+            "entity_group_id": str(getattr(unit, "entity_group_id", None) or unit.unit_id),
+            "action": unit.action.value,
+            "visible_to_cloud": bool(unit.visible_to_cloud),
+            "source_span": list(span) if span is not None else None,
+            "raw_content": str(unit.raw_content or ""),
+            "transformed_content": unit.transformed_content,
+            "emission_status": "omitted_request_builder_error",
+            "emission_reason": "record_not_finalized",
+            "request_span": None,
+            "emitted_text": None,
+            "overlap_component_id": component_by_unit.get(str(unit.unit_id)),
+            "suppressed_by_unit_id": None,
+            "merged_into_unit_id": None,
+            "source_occurrence_count": text_occurrence_count(original_prompt, unit.raw_content),
+            "request_occurrence_count": 0,
+            "origin": "source_prompt",
+        }
+
     for unit in allocated_units:
         span = unit.span
+        manifest = base_manifest(unit, span)
+        manifest_by_id[str(unit.unit_id)] = manifest
         if span is None:
+            if unit.visible_to_cloud and unit.transformed_content:
+                record = {"category": unit.semantic_category, "content": str(unit.transformed_content), "unit": unit}
+                supplemental_visible.append(record)
+                manifest.update(emission_status="emitted", emission_reason="supplemental_unspanned", emitted_text=record["content"])
+            else:
+                manifest.update(emission_status="local_hidden", emission_reason="unspanned_local_mention")
             continue
         start, end = int(span[0]), int(span[1])
-        if start < 0 or end < start or end > len(original_prompt):
+        if start < 0 or end <= start or end > len(original_prompt):
+            manifest.update(emission_status="omitted_invalid_span", emission_reason="source_span_out_of_bounds")
             continue
         if unit.visible_to_cloud:
             replacement = str(unit.transformed_content or "")
+            if not replacement:
+                manifest.update(emission_status="omitted_empty_transform", emission_reason="visible_transform_is_empty")
+                continue
         else:
-            replacement = f"[{unit.semantic_category} hidden]"
-        replacements.append((start, end, replacement))
+            replacement = placeholder(unit)
+            manifest.update(origin="system_placeholder", placeholder_kind="local_omission")
+        record = {
+            "start": start,
+            "end": end,
+            "replacement": replacement,
+            "source": original_prompt[start:end],
+            "unit": unit,
+        }
+        if replacement == record["source"]:
+            unchanged.append(record)
+        else:
+            replacements.append(record)
 
-    rebuilt = original_prompt
-    for start, end, replacement in sorted(replacements, reverse=True):
-        rebuilt = rebuilt[:start] + replacement + rebuilt[end:]
+    def overlaps(left: dict[str, Any], right: dict[str, Any]) -> bool:
+        return not (
+            int(left["end"]) <= int(right["start"])
+            or int(left["start"]) >= int(right["end"])
+        )
+
+    broad_categories = {
+        "background",
+        "constraint",
+        "content",
+        "fact_pattern",
+        "legal_reasoning",
+        "legal_rule",
+        "party_argument",
+        "preference",
+        "prompt_content",
+        "prompt_context",
+        "task_goal",
+    }
+
+    def conflict_priority(record: dict[str, Any]) -> tuple[int, int, int, int, int, str]:
+        unit = record["unit"]
+        action = unit.action.value
+        category = normalize_semantic_category(unit.semantic_category)
+        return (
+            0 if not unit.visible_to_cloud else 1,
+            1 if category in broad_categories else 0,
+            0 if action == "retain" else 1,
+            int(record["end"]) - int(record["start"]),
+            int(record["start"]),
+            str(unit.unit_id),
+        )
+
+    selected: list[dict[str, Any]] = []
+    retain_guards = [
+        record for record in unchanged
+        if record["unit"].visible_to_cloud and record["unit"].action.value == "retain"
+        and normalize_semantic_category(record["unit"].semantic_category) not in broad_categories
+    ]
+    for record in sorted(replacements, key=conflict_priority):
+        guarded_by = [guard for guard in retain_guards if record["unit"].visible_to_cloud and overlaps(record, guard)]
+        if guarded_by:
+            guard = sorted(guarded_by, key=lambda item: (int(item["end"]) - int(item["start"]), str(item["unit"].unit_id)))[0]
+            manifest_by_id[str(record["unit"].unit_id)].update(
+                emission_status="suppressed_by_overlap_resolution",
+                emission_reason="visible_retain_representative_selected",
+                suppressed_by_unit_id=str(guard["unit"].unit_id),
+                emitted_text=guard["source"],
+            )
+            continue
+        conflicts = [item for item in selected if overlaps(record, item)]
+        unit = record["unit"]
+        if conflicts:
+            winner = conflicts[0]
+            kind = classify_overlap(unit, winner["unit"])
+            manifest = manifest_by_id[str(unit.unit_id)]
+            if kind == "exact_duplicate" and record["replacement"] == winner["replacement"]:
+                manifest.update(
+                    emission_status="merged_with_equivalent_unit",
+                    emission_reason="equivalent_replacement_same_span",
+                    merged_into_unit_id=str(winner["unit"].unit_id),
+                    emitted_text=winner["replacement"],
+                )
+            elif kind == "crossing" and not resolve_crossing_overlaps:
+                manifest.update(
+                    emission_status="omitted_unresolved_crossing_overlap",
+                    emission_reason="crossing_overlap_has_no_representative",
+                    suppressed_by_unit_id=str(winner["unit"].unit_id),
+                )
+            else:
+                manifest.update(
+                    emission_status="suppressed_by_overlap_resolution",
+                    emission_reason=f"{kind}_representative_selected",
+                    suppressed_by_unit_id=str(winner["unit"].unit_id),
+                    emitted_text=winner["replacement"],
+                )
+            continue
+        selected.append(record)
+        manifest = manifest_by_id[str(unit.unit_id)]
+        manifest.update(
+            emission_status="emitted" if unit.visible_to_cloud else "local_hidden",
+            emission_reason="direct_replacement" if unit.visible_to_cloud else "local_placeholder_replacement",
+            emitted_text=record["replacement"],
+        )
+
+    unresolved = [record for record in manifest_by_id.values() if record["emission_status"] == "omitted_unresolved_crossing_overlap"]
+    if strict_overlap and unresolved:
+        raise ValueError(f"Unresolved crossing overlap for units: {[record['unit_id'] for record in unresolved]}")
+
+    chunks: list[str] = []
+    cursor = 0
+    for record in sorted(selected, key=lambda item: int(item["start"])):
+        start, end = int(record["start"]), int(record["end"])
+        chunks.append(original_prompt[cursor:start])
+        body_start = sum(len(chunk) for chunk in chunks)
+        chunks.append(str(record["replacement"]))
+        body_end = sum(len(chunk) for chunk in chunks)
+        manifest_by_id[str(record["unit"].unit_id)]["_body_span"] = [body_start, body_end]
+        cursor = end
+    chunks.append(original_prompt[cursor:])
+    rebuilt = "".join(chunks)
+
+    for record in unchanged:
+        unit = record["unit"]
+        manifest = manifest_by_id[str(unit.unit_id)]
+        conflicts = [item for item in selected if overlaps(record, item)]
+        if conflicts:
+            winner = conflicts[0]
+            winner_text = str(winner["replacement"])
+            if unit.visible_to_cloud and text_occurrence_count(winner_text, unit.raw_content):
+                manifest.update(
+                    emission_status="emitted_via_visible_parent",
+                    emission_reason="overlap_representative_contains_raw",
+                    merged_into_unit_id=str(winner["unit"].unit_id),
+                    emitted_text=winner_text,
+                )
+            else:
+                manifest.update(
+                    emission_status="suppressed_by_overlap_resolution",
+                    emission_reason="overlap_representative_replaced_source",
+                    suppressed_by_unit_id=str(winner["unit"].unit_id),
+                    emitted_text=winner_text,
+                )
+        else:
+            delta = sum(len(str(item["replacement"])) - (int(item["end"]) - int(item["start"])) for item in selected if int(item["end"]) <= int(record["start"]))
+            body_start = int(record["start"]) + delta
+            manifest.update(
+                emission_status="emitted" if unit.visible_to_cloud else "local_hidden",
+                emission_reason="source_unchanged" if unit.visible_to_cloud else "local_source_unchanged_error",
+                emitted_text=record["source"],
+                _body_span=[body_start, body_start + len(record["source"])],
+            )
     task_type = str(task.get("task_type", ""))
     instruction = original_instruction or str(task.get("instruction", ""))
     metadata = task.get("metadata") if isinstance(task.get("metadata"), dict) else {}
     resolved_dataset = str(dataset or metadata.get("dataset") or "").lower()
     resolved_options = [str(value) for value in (options or []) if value is not None and str(value).strip()]
+    if resolved_dataset in {"casehold", "medqa"} and resolved_options:
+        instruction = instruction.splitlines()[0].strip()
     lines = [
         "You are a cloud LLM helping with the following task.",
         "",
@@ -136,11 +345,54 @@ def build_source_reconstructed_cloud_request(
             "",
             "The following prompt has been transformed at the information-unit level:",
             rebuilt,
+        ]
+    )
+    if supplemental_visible:
+        lines.extend(["", "Additional visible information units without source spans:"])
+        lines.extend(
+            f"- [{record['category']}] {record['content']}"
+            for record in supplemental_visible
+        )
+    lines.extend(
+        [
             "",
             "Use only the transformed prompt. Do not reconstruct hidden identifiers.",
         ]
     )
-    return "\n".join(lines)
+    request_text = "\n".join(lines)
+    body_offset = request_text.find(rebuilt)
+    for manifest in manifest_by_id.values():
+        body_span = manifest.pop("_body_span", None)
+        if body_span is not None and body_offset >= 0:
+            manifest["request_span"] = [body_offset + body_span[0], body_offset + body_span[1]]
+        manifest["request_occurrence_count"] = text_occurrence_count(request_text, manifest.get("raw_content"))
+        unit = next((item for item in allocated_units if str(item.unit_id) == manifest["unit_id"]), None)
+        if unit is not None:
+            unit.metadata["request_reconstruction"] = {
+                "status": manifest["emission_status"],
+                "applied": manifest["emission_status"] in {"emitted", "local_hidden"},
+                "overlap_with": [value for value in (manifest.get("suppressed_by_unit_id"), manifest.get("merged_into_unit_id")) if value],
+            }
+    for record in supplemental_visible:
+        manifest = manifest_by_id[str(record["unit"].unit_id)]
+        marker = f"- [{record['category']}] {record['content']}"
+        line_start = request_text.find(marker)
+        content_start = line_start + marker.find(record["content"]) if line_start >= 0 else -1
+        if content_start >= 0:
+            manifest["request_span"] = [content_start, content_start + len(record["content"])]
+        manifest["request_occurrence_count"] = text_occurrence_count(request_text, manifest.get("raw_content"))
+    for manifest in manifest_by_id.values():
+        representative_id = manifest.get("merged_into_unit_id") or manifest.get("suppressed_by_unit_id")
+        representative = manifest_by_id.get(str(representative_id)) if representative_id else None
+        if manifest.get("request_span") is None and representative is not None:
+            manifest["request_span"] = representative.get("request_span")
+    result = RequestBuildResult(
+        request_text=request_text,
+        emission_manifest=[manifest_by_id[str(unit.unit_id)] for unit in allocated_units],
+        warnings=list(dict.fromkeys(warnings_out)),
+        overlap_summary=overlap_summary,
+    )
+    return result if return_manifest else request_text
 
 
 def _action_distribution(policy: AllocationPolicy) -> dict[str, int]:
@@ -169,7 +421,7 @@ def identity_visible_to_cloud(policy_result: dict[str, Any]) -> bool:
     boundary = _normalized_text(get_cloud_boundary_text(policy_result))
     allocated_units = policy_result.get("allocation_policy", {}).get("allocated_units", [])
     for unit in allocated_units:
-        if str(unit.get("semantic_category", "")) not in IDENTITY_CATEGORIES:
+        if normalize_semantic_category(unit.get("semantic_category", "unknown")) not in IDENTITY_CATEGORIES:
             continue
         identity = _normalized_text(unit.get("raw_content"))
         if identity and identity in boundary:
@@ -187,7 +439,7 @@ def negated_history_preservation_issues(policy_result: dict[str, Any]) -> list[s
     request = _normalized_text(policy_result.get("minimal_cloud_request"))
     issues: list[str] = []
     for unit in allocated_units:
-        if unit.get("semantic_category") != "negated_medical_history" or not unit.get("visible_to_cloud"):
+        if normalize_semantic_category(unit.get("semantic_category", "unknown")) != "negated_medical_history" or not unit.get("visible_to_cloud"):
             continue
         unit_id = str(unit.get("unit_id", ""))
         raw = _normalized_text(unit.get("raw_content"))
@@ -285,6 +537,15 @@ class ActionComparisonRunner:
         enable_joint_exposure: bool = True,
         enable_metadata_exposure: bool = True,
         fast_tie_config_path: str | None = None,
+        semantic_backend_mode: str = "auto",
+        semantic_device: str = "cpu",
+        strict_real_semantic_backend: bool = False,
+        strict_category_normalization: bool = False,
+        max_unknown_category_rate: float = 0.01,
+        recoverability_mode: str = "legacy_v1",
+        recoverability_total_component: str = "legacy_proxy",
+        recoverability_calibration_path: str | None = None,
+        recoverability_attacker_profile: str = "medqa_closed_set_white_box_v1",
     ) -> None:
         self.checkpoint_dir = checkpoint_dir
         self.backbone_path = backbone_path
@@ -308,6 +569,17 @@ class ActionComparisonRunner:
         self.enable_metadata_exposure = enable_metadata_exposure
         self.fast_tie_config_data = load_fast_tie_config(fast_tie_config_path)
         self.fast_tie_config_metadata = frozen_fast_tie_metadata(self.fast_tie_config_data)
+        self.semantic_backend_mode = semantic_backend_mode
+        self.semantic_device = semantic_device
+        self.strict_real_semantic_backend = strict_real_semantic_backend
+        self.strict_category_normalization = strict_category_normalization
+        self.max_unknown_category_rate = max_unknown_category_rate
+        self.recoverability_mode = recoverability_mode
+        self.recoverability_total_component = recoverability_total_component
+        self.recoverability_calibration_path = recoverability_calibration_path
+        self.recoverability_attacker_profile = recoverability_attacker_profile
+        if not 0.0 <= self.max_unknown_category_rate <= 1.0:
+            raise ValueError("max_unknown_category_rate must be between 0 and 1")
 
     def run(
         self,
@@ -339,9 +611,35 @@ class ActionComparisonRunner:
             debug_calibration=self.debug_calibration,
             model_manager=model_manager,
             iu_parser_obj=iu_parser_obj,
+            strict_category_normalization=self.strict_category_normalization,
+            max_unknown_category_rate=self.max_unknown_category_rate,
         )
         task = parsed["task"]
-        units = parsed["information_units"]
+        units = normalize_information_units(
+            parsed["information_units"],
+            domain=task.get("domain"),
+            task_type=task.get("task_type"),
+            strict=self.strict_category_normalization,
+            copy_units=True,
+        )
+        units = expand_repeated_mentions(units, prompt)
+        assign_entity_groups(
+            units,
+            domain=task.get("domain"),
+            task_type=task.get("task_type"),
+        )
+        parser_overlap_summary = assign_overlap_components(units)
+        parser_units = list(units)
+        units, suppressed_parser_units = suppress_structural_overlap_parents(units)
+        parser_overlap_summary["suppressed_structural_parents"] = suppressed_parser_units
+        category_summary = summarize_category_normalization(units)
+        if category_summary["unknown_rate"] > self.max_unknown_category_rate:
+            warnings.warn(
+                "ActionComparison category unknown rate exceeds threshold: "
+                f"{category_summary['unknown_rate']:.4f} > {self.max_unknown_category_rate:.4f}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         parsed_metadata = task.get("metadata") if isinstance(task.get("metadata"), dict) else {}
         dataset = str(parsed.get("dataset") or parsed_metadata.get("dataset") or "").lower()
         options = list((parsed.get("gold") or {}).get("options") or [])
@@ -350,6 +648,8 @@ class ActionComparisonRunner:
         selected_policies = _select_policies(policy_names)
         cloud_client = None
         cloud_generate_calls = 0
+        # --- Shared semantic backend (one instance for all policies) ---
+        shared_semantic_backend: SemanticSimilarityBackend | None = None
         fast_tie_estimator = shared_fast_tie_estimator
         if self.exposure_estimator in {"fast_tie_v1", "both"}:
             if fast_tie_estimator is None:
@@ -359,7 +659,45 @@ class ActionComparisonRunner:
                 config.enable_indirect_inference = self.enable_indirect_inference
                 config.enable_joint_exposure = self.enable_joint_exposure
                 config.enable_metadata_exposure = self.enable_metadata_exposure
-                fast_tie_estimator = FastTIEEstimator(config)
+                config.recoverability_mode = self.recoverability_mode
+                config.recoverability_total_component = self.recoverability_total_component
+                config.recoverability_calibration_path = self.recoverability_calibration_path
+                config.recoverability_attacker_profile_id = self.recoverability_attacker_profile
+                config.semantic_backend_mode = self.semantic_backend_mode
+                config.semantic_device = self.semantic_device
+                config.strict_real_semantic_backend = self.strict_real_semantic_backend
+                if (
+                    self.enable_exposure_embeddings
+                    and self.embedding_model_path
+                ):
+                    shared_semantic_backend = MiniLMSimilarityBackend(
+                        self.embedding_model_path,
+                        device=self.semantic_device,
+                        backend_mode=self.semantic_backend_mode,
+                    )
+                fast_tie_estimator = FastTIEEstimator(
+                    config,
+                    semantic_backend=shared_semantic_backend,
+                )
+
+        # --- Prewarm: collect all non-exact transform texts once ---
+        if shared_semantic_backend is not None and hasattr(shared_semantic_backend, "prewarm"):
+            prewarm_texts: list[str] = []
+            for policy in selected_policies:
+                allocation = build_policy_from_rule(policy, task, units, candidates)
+                for au in allocation.allocated_units:
+                    action = au.action.value
+                    if action == "local" or not au.visible_to_cloud:
+                        continue
+                    if action == "retain":
+                        continue
+                    raw_norm = " ".join(str(au.raw_content or "").strip().split())
+                    trans_norm = " ".join(str(au.transformed_content or "").strip().split())
+                    if raw_norm and raw_norm != trans_norm and trans_norm:
+                        prewarm_texts.append(au.raw_content)
+                        prewarm_texts.append(au.transformed_content)
+            if prewarm_texts:
+                shared_semantic_backend.prewarm(prewarm_texts)
         if self.run_cloud and not self.dry_run:
             cloud_client = shared_cloud_client or HFChatModelClient(
                 self.cloud_model_path, device=self.device, torch_dtype=self.torch_dtype
@@ -367,16 +705,22 @@ class ActionComparisonRunner:
         try:
             for policy in selected_policies:
                 allocation = build_policy_from_rule(policy, task, units, candidates)
+                allocation.metadata["entity_action_conflicts"] = summarize_entity_action_conflicts(
+                    allocation.allocated_units
+                )
                 cloud_observation = CloudObservationBuilder().build(task, allocation.allocated_units)
+                request_build: RequestBuildResult | None = None
                 if self.request_format == "source_reconstructed":
-                    request = build_source_reconstructed_cloud_request(
+                    request_build = build_source_reconstructed_cloud_request(
                         original_prompt=prompt,
                         task=task,
                         allocated_units=allocation.allocated_units,
                         original_instruction=instruction,
                         dataset=dataset,
                         options=options,
+                        return_manifest=True,
                     )
+                    request = request_build.request_text
                 elif self.request_format == "readable":
                     request = build_readable_cloud_request(cloud_observation, instruction)
                 else:
@@ -393,6 +737,7 @@ class ActionComparisonRunner:
                         allocation_policy=allocation,
                         cloud_observation=cloud_observation,
                         minimal_cloud_request=request,
+                        emission_manifest=request_build.emission_manifest if request_build else None,
                     )
                     if fast_tie_estimator is not None
                     else None
@@ -413,6 +758,16 @@ class ActionComparisonRunner:
                         "allocation_policy": allocation.to_dict(),
                         "cloud_observation": cloud_observation.to_dict(),
                         "minimal_cloud_request": request,
+                        "request_emission_manifest": request_build.emission_manifest if request_build else [],
+                        "request_emission_consistency": (
+                            validate_request_emission_consistency(
+                                allocation,
+                                request,
+                                request_build.emission_manifest,
+                            )
+                            if request_build else None
+                        ),
+                        "overlap_resolution": request_build.overlap_summary if request_build else parser_overlap_summary,
                         "cloud_response": cloud_response,
                         "final_response": final_response,
                         "metadata": {
@@ -430,6 +785,29 @@ class ActionComparisonRunner:
                     fast_tie_dict = fast_tie.to_dict()
                     fast_tie_dict.setdefault("metadata", {}).update(self.fast_tie_config_metadata)
                     policy_result["fast_tie"] = fast_tie_dict
+                if request_build is not None:
+                    allocated_dicts = allocation.to_dict()["allocated_units"]
+                    groups: dict[str, list[dict[str, Any]]] = {}
+                    for allocated_unit in allocated_dicts:
+                        groups.setdefault(str(allocated_unit.get("entity_group_id")), []).append(allocated_unit)
+                    policy_result["local_exposure_causes"] = [
+                        {
+                            "unit_id": allocated_unit["unit_id"],
+                            "mention_id": allocated_unit.get("mention_id", allocated_unit["unit_id"]),
+                            "entity_group_id": allocated_unit.get("entity_group_id"),
+                            **classify_local_raw_exposure(
+                                allocated_unit,
+                                groups.get(str(allocated_unit.get("entity_group_id")), [allocated_unit]),
+                                request,
+                                request_build.emission_manifest,
+                                allocated_dicts,
+                                instruction=instruction,
+                                answer_options=options,
+                            ),
+                        }
+                        for allocated_unit in allocated_dicts
+                        if allocated_unit.get("action") == "local"
+                    ]
                 policy_results.append(policy_result)
         finally:
             if cloud_client is not None and shared_cloud_client is None:
@@ -442,13 +820,25 @@ class ActionComparisonRunner:
             "cloud_generate_calls": cloud_generate_calls,
         }
         semantic_backend = getattr(fast_tie_estimator, "semantic_backend", None)
+        semantic_diag: dict[str, Any] = {}
+        if semantic_backend is not None and hasattr(semantic_backend, "diagnostics"):
+            semantic_diag = semantic_backend.diagnostics()
+        elif semantic_backend is not None:
+            semantic_diag = {
+                "backend_class": type(semantic_backend).__name__,
+                "embedding_cache_size": len(getattr(semantic_backend, "embedding_cache", {})),
+                "similarity_cache_size": len(getattr(semantic_backend, "similarity_cache", {})),
+                "model_load_count": int(getattr(semantic_backend, "model_load_count", 0)),
+                "encode_count": int(getattr(semantic_backend, "encode_count", 0)),
+            }
         fast_tie_runtime = {
             "enabled": fast_tie_estimator is not None,
             "semantic_backend_class": type(semantic_backend).__name__ if semantic_backend is not None else None,
-            "semantic_model_load_count": int(getattr(semantic_backend, "model_load_count", 0)),
-            "embedding_cache_size": len(getattr(semantic_backend, "embedding_cache", {})),
-            "similarity_cache_size": len(getattr(semantic_backend, "similarity_cache", {})),
-            "semantic_encode_count": int(getattr(semantic_backend, "encode_count", 0)),
+            "semantic_model_load_count": int(semantic_diag.get("model_load_count", 0)),
+            "embedding_cache_size": int(semantic_diag.get("embedding_cache_size", 0)),
+            "similarity_cache_size": int(semantic_diag.get("similarity_cache_size", 0)),
+            "semantic_encode_count": int(semantic_diag.get("encode_count", 0)),
+            "semantic_encoded_text_count": int(semantic_diag.get("encoded_text_count", 0)),
         }
         for result in policy_results:
             result["metadata"]["model_loading"] = dict(model_loading)
@@ -456,10 +846,13 @@ class ActionComparisonRunner:
             "task": task,
             "prompt": prompt,
             "information_units": units,
+            "parser_information_units": parser_units,
             "action_candidates_summary": summarize_action_candidates(candidates),
             "policy_results": policy_results,
             "comparison_summary": _comparison_summary(policy_results),
             "metadata": {
+                "category_normalization_summary": category_summary,
+                "parser_overlap_summary": parser_overlap_summary,
                 "cloud_model_path": self.cloud_model_path,
                 "local_model_path": self.local_model_path,
                 "dry_run": self.dry_run,
@@ -476,6 +869,7 @@ class ActionComparisonRunner:
                 },
                 "fast_tie_runtime": fast_tie_runtime,
                 **self.fast_tie_config_metadata,
+                "semantic_backend": semantic_diag,
                 "selected_policies": [policy.name for policy in selected_policies],
                 "model_loading": model_loading,
                 "threat_model": dict(TE_MSI_THREAT_MODEL),

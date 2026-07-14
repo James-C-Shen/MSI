@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+from te_msi.categories import normalize_information_units, normalize_semantic_category, summarize_category_normalization
 from te_msi.audit.attack_cache import AttackCache
 from te_msi.audit.candidate_pools import CandidatePoolBuilder
 from te_msi.audit.config import audit_config_metadata, load_audit_config
@@ -44,7 +45,10 @@ def _is_non_attackable(unit: dict[str, Any]) -> bool:
     recovery/inference attacker. They still contribute direct visibility when
     visible, so the estimator handles them deterministically below.
     """
-    category = str(unit.get("semantic_category", "")).strip().lower()
+    category = normalize_semantic_category(
+        unit.get("semantic_category", unit.get("category", "unknown")),
+        text=str(unit.get("raw_content", "") or ""),
+    )
     role = str(unit.get("role", "")).strip().lower()
     return category in TASK_GOAL_CATEGORIES or role in TASK_CONTEXT_ROLES or _is_target_slot(unit)
 
@@ -63,10 +67,14 @@ def _fast_unit_map(row: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def _target_units(row: dict[str, Any]) -> list[dict[str, Any]]:
-    units = []
-    for unit in ((row.get("allocation_policy") or {}).get("allocated_units") or []):
-        units.append(dict(unit))
-    return units
+    task = (row.get("cloud_observation") or {}).get("task") or row.get("task") or {}
+    units = [dict(unit) for unit in ((row.get("allocation_policy") or {}).get("allocated_units") or [])]
+    return normalize_information_units(
+        units,
+        domain=task.get("domain"),
+        task_type=task.get("task_type"),
+        copy_units=False,
+    )
 
 
 def _audit_fast_config() -> FastTIEConfig:
@@ -108,35 +116,43 @@ class AuditTIEEstimator:
             raise ValueError("Audit-TIE mode must be strict or hybrid")
 
     def _candidates(self, row: dict[str, Any], unit: dict[str, Any]) -> list[str]:
-        category = str(unit.get("semantic_category", "unknown"))
+        category = normalize_semantic_category(
+            unit.get("semantic_category", "unknown"),
+            text=str(unit.get("raw_content", "") or ""),
+        )
         if _is_non_attackable(unit):
             return []
         options = ((row.get("gold") or {}).get("options") or [])
-        category_key = category.lower()
-        pool_key = "person_name" if category_key == "person" else category_key
+        category_key = category
+        pool_key = category_key
         pool_values = list(self.candidate_pool.get("categories", {}).get(pool_key, []))
-        if category_key not in {"age", "gender", "symptom", "person", "person_name", "diagnosis", "suspected_diagnosis"} and len(pool_values) < 3:
+        if category_key not in {"age", "gender", "symptom", "person_name", "diagnosis", "suspected_diagnosis"} and len(pool_values) < 3:
             return []
         candidates = CandidatePoolBuilder(seed=int(self.candidate_pool.get("metadata", {}).get("seed", 42))).candidates_for(
             self.candidate_pool,
             category,
             str(unit.get("raw_content") or ""),
-            options=options if category.lower() in {"diagnosis", "suspected_diagnosis"} else None,
+            options=options if category in {"diagnosis", "suspected_diagnosis"} else None,
             max_candidates=int(self.config["attacker"]["max_candidates"]),
         )
-        return candidates if category_key in {"age", "gender", "symptom", "person", "person_name", "diagnosis", "suspected_diagnosis"} or len(candidates) >= 3 else []
+        return candidates if category_key in {"age", "gender", "symptom", "person_name", "diagnosis", "suspected_diagnosis"} or len(candidates) >= 3 else []
 
     def estimate(self, row: dict[str, Any]) -> AuditTIEResult:
         fast_units = _fast_unit_map(row)
+        target_units = _target_units(row)
+        category_summary = summarize_category_normalization(target_units)
         unit_exposures: list[AuditUnitExposure] = []
         warnings: list[str] = []
         recovery_eligible = recovery_attacked = 0
         inference_eligible = inference_attacked = 0
         recovery_candidate_attacked = recovery_deterministic = 0
         inference_candidate_attacked = inference_deterministic = 0
-        for unit in _target_units(row):
+        for unit in target_units:
             unit_id = str(unit.get("unit_id", unit.get("id", "")))
-            category = str(unit.get("semantic_category", "unknown"))
+            category = normalize_semantic_category(
+                unit.get("semantic_category", "unknown"),
+                text=str(unit.get("raw_content", "") or ""),
+            )
             non_attackable = _is_non_attackable(unit)
             action = str(unit.get("action", "local"))
             fast = fast_units.get(unit_id, {})
@@ -145,7 +161,7 @@ class AuditTIEEstimator:
             candidates = self._candidates(row, unit)
             recovery_result = None
             inference_result = None
-            if "recovery" in self.attack_types and not non_attackable and action in {"abstract", "obfuscate"}:
+            if "recovery" in self.attack_types and not non_attackable:
                 recovery_eligible += 1
                 recovery_result = run_recovery_attack(
                     row, unit, candidates, self.scorer, self.cache,
@@ -153,7 +169,7 @@ class AuditTIEEstimator:
                 )
                 if recovery_result.attacked:
                     recovery_attacked += 1
-                if recovery_result.measurement_source == "candidate_logprob":
+                if recovery_result.measurement_source.startswith("candidate_logprob"):
                     recovery_candidate_attacked += 1
                 elif recovery_result.measurement_source == "deterministic":
                     recovery_deterministic += 1
@@ -186,15 +202,9 @@ class AuditTIEEstimator:
             elif recovery_result and recovery_result.recoverability_score is not None:
                 attack_recovery = clamp(recovery_result.recoverability_score)
                 recovery_source = "attack_measurement"
-            elif action == "retain":
-                attack_recovery = 1.0
-                recovery_source = "deterministic_retain"
-            elif action == "local":
-                attack_recovery = 0.0
-                recovery_source = "not_directly_observed"
             elif self.mode == "hybrid":
-                attack_recovery = fast_recovery
-                recovery_source = "fast_tie_prior_fallback"
+                attack_recovery = clamp(fast.get("observation_recoverability", fast_recovery))
+                recovery_source = "fast_tie_request_aware_fallback"
             else:
                 attack_recovery = None
                 recovery_source = "unsupported"
@@ -296,7 +306,8 @@ class AuditTIEEstimator:
                 unit_exposures=unit_exposures, attacker=attacker_info,
                 warnings=list(dict.fromkeys(warnings)),
                 metadata={**self.audit_metadata, **self.fast_tie_metadata, "mode": self.mode, "attack_types": sorted(self.attack_types),
-                          "minimum_attack_coverage": self.minimum_attack_coverage, "attacker": attacker_info, "complete": False},
+                          "minimum_attack_coverage": self.minimum_attack_coverage, "attacker": attacker_info,
+                          "category_normalization_summary": category_summary, "complete": False},
             )
         usable = [unit for unit in unit_exposures if unit.learnable_exposure is not None]
         risk_mass = sum(unit.privacy_risk for unit in usable)
@@ -352,6 +363,7 @@ class AuditTIEEstimator:
                 "risk_mass": risk_mass, "joint_exposures": [record.to_dict() for record in joint_records],
                 "metadata_exposure_details": metadata_details, "attacker": attacker_info,
                 "candidate_pool_metadata": self.candidate_pool.get("metadata", {}),
+                "category_normalization_summary": category_summary,
                 "complete": not bool(missing),
             },
         )

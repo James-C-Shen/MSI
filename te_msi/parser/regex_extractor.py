@@ -117,13 +117,26 @@ class RegexInformationExtractor:
             while start < leading.end() and prompt[start].isspace():
                 start += 1
             return start, leading.end()
-        questions = list(re.finditer(r"(?:^|(?<=[.!?]\s)|(?<=\n))[^\n?]{2,300}\?", prompt, re.MULTILINE))
-        if questions:
-            match = questions[-1]
-            start, end = match.span()
+        questions: list[tuple[int, int]] = []
+        for question_mark in re.finditer(r"\?", prompt):
+            end = question_mark.end()
+            boundaries = list(
+                re.finditer(
+                    r"(?:\A|(?<=[.!?])\s+|\n+)",
+                    prompt[: question_mark.start()],
+                )
+            )
+            start = boundaries[-1].end() if boundaries else 0
             while start < end and prompt[start].isspace():
                 start += 1
-            return start, end
+            if 2 <= end - start <= 500:
+                questions.append((start, end))
+        if questions:
+            for start, end in reversed(questions):
+                question = prompt[start:end]
+                if re.search(r"\b(?:which|what|who|when|where|why|how)\b", question, re.IGNORECASE):
+                    return start, end
+            return questions[-1]
         return None
 
     @staticmethod

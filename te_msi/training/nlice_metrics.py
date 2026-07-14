@@ -3,6 +3,8 @@ from __future__ import annotations
 from statistics import mean
 from typing import Sequence
 
+from te_msi.categories import normalize_semantic_category
+
 
 def compute_nlice_ranking_metrics(record: dict, scores: Sequence[float]) -> dict[str, float | int]:
     """Compute NLICE-specific ranking metrics for IU dependency scores."""
@@ -11,7 +13,10 @@ def compute_nlice_ranking_metrics(record: dict, scores: Sequence[float]) -> dict
     scored_units = [
         {
             "text": _unit_text(unit),
-            "category": unit.get("semantic_category", unit.get("category", "")),
+            "category": normalize_semantic_category(
+                unit.get("semantic_category", unit.get("category", "unknown")),
+                text=_unit_text(unit),
+            ),
             "score": float(score),
         }
         for unit, score in zip(units, scores)

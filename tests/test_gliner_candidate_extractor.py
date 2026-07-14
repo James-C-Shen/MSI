@@ -3,7 +3,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from te_msi import Task
-from te_msi.parser.gliner_extractor import GLiNERCandidateExtractor
+from te_msi.parser.gliner_extractor import (
+    DEFAULT_GLINER_ENTITY_LABELS,
+    GLiNERCandidateExtractor,
+)
 from te_msi.parser.ner_llm_parser import NERLLMInformationParser, TransformersLLMClient
 
 
@@ -57,6 +60,17 @@ class BadChineseGLiNERModel:
         ]
 
 
+class RepeatedAndStructuralGLiNERModel:
+    def predict_entities(self, text, labels, threshold=0.5):
+        return [
+            {"text": "Alice", "label": "person", "start": 0, "end": 5, "score": 0.95},
+            {"text": "patient", "label": "person", "start": 10, "end": 17, "score": 0.90},
+            {"text": "Alice", "label": "person", "start": 22, "end": 27, "score": 0.94},
+            {"text": "Which treatment?", "label": "task goal", "start": 29, "end": 45, "score": 0.99},
+            {"text": "physician", "label": "medical institution", "start": 47, "end": 56, "score": 0.92},
+        ]
+
+
 class EmptyLLMClient:
     def __init__(self):
         self.prompt = ""
@@ -91,6 +105,10 @@ class RecordingPipeline:
 
 
 class GLiNERCandidateExtractorTests(unittest.TestCase):
+    def test_default_entity_labels_exclude_structural_spans(self):
+        self.assertNotIn("task goal", DEFAULT_GLINER_ENTITY_LABELS)
+        self.assertNotIn("document content", DEFAULT_GLINER_ENTITY_LABELS)
+
     def test_gliner_preload_moves_model_to_configured_device(self):
         model = FakeGLiNERModel()
         extractor = GLiNERCandidateExtractor(model=model, device="cuda")
@@ -151,6 +169,23 @@ class GLiNERCandidateExtractorTests(unittest.TestCase):
         )
         self.assertTrue(all(unit.privacy_risk == 0.0 for unit in units))
         self.assertTrue(all(unit.task_dependency == 0.0 for unit in units))
+
+    def test_gliner_keeps_repeated_named_entities_and_filters_structural_or_role_entities(self):
+        prompt = "Alice met patient and Alice. Which treatment? physician"
+        extractor = GLiNERCandidateExtractor(
+            model=RepeatedAndStructuralGLiNERModel(),
+            include_fallback=False,
+        )
+
+        units = extractor.parse(prompt, Task("demo", "medical_diagnosis", "answer"))
+
+        self.assertEqual(
+            [(unit.raw_content, unit.semantic_category, unit.start, unit.end) for unit in units],
+            [
+                ("Alice", "person_name", 0, 5),
+                ("Alice", "person_name", 22, 27),
+            ],
+        )
 
     def test_ner_llm_parser_uses_gliner_candidates_when_llm_misses_units(self):
         task = Task("demo", "general_qa", "answer the user request")

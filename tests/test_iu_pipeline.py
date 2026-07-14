@@ -79,12 +79,14 @@ class InformationUnitPipelineTests(unittest.TestCase):
                 ("I1", "51-year-old", "age"),
                 ("I2", "woman", "gender"),
                 ("I3", "HbA1c=8.2", "reasoning_evidence"),
-                ("I4", "diabetes", "disease"),
+                ("I4", "diabetes", "diagnosis"),
                 ("I5", "What is the likely diagnosis?", "task_goal"),
             ],
         )
         self.assertTrue(all(unit.privacy_risk == 0.0 for unit in units))
         self.assertTrue(all(unit.task_dependency == 0.0 for unit in units))
+        diabetes = next(unit for unit in units if unit.raw_content == "diabetes")
+        self.assertEqual(diabetes.metadata["original_semantic_category"], "disease")
         self.assertEqual([unit.raw_content for unit in semantic_parser.seen_candidates], ["51-year-old", "woman", "HbA1c=8.2", "diabetes"])
 
     def test_pipeline_preloads_all_model_backed_components(self):
@@ -99,6 +101,28 @@ class InformationUnitPipelineTests(unittest.TestCase):
         self.assertTrue(pipeline.regex_extractor.loaded)
         self.assertTrue(pipeline.gliner_extractor.loaded)
         self.assertTrue(pipeline.semantic_parser.loaded)
+
+    def test_pipeline_deduplicates_category_aliases_at_the_same_span(self):
+        prompt = "The patient has hypertension. What is the likely diagnosis?"
+        pipeline = InformationUnitPipeline(
+            regex_extractor=StaticExtractor(
+                [InformationUnit("R1", "hypertension", "diagnosis", start=16, end=28)]
+            ),
+            gliner_extractor=StaticExtractor(
+                [InformationUnit("G1", "hypertension", "disease", start=16, end=28)]
+            ),
+            semantic_parser=None,
+        )
+
+        _, units = pipeline.parse_with_task(
+            prompt,
+            Task("demo", "medical_diagnosis", "Select the best answer", domain="medical"),
+        )
+
+        self.assertEqual(
+            [(unit.raw_content, unit.semantic_category) for unit in units],
+            [("hypertension", "diagnosis")],
+        )
 
     def test_pipeline_disables_gliner_when_preload_fails(self):
         prompt = "A 51-year-old woman presents the symptoms of cough. What is the likely diagnosis?"

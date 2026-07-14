@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from scripts.run_inference import run_dependency_inference
+from te_msi.categories import normalize_information_units, summarize_category_normalization
 from te_msi.allocation.candidate_generator import ActionCandidateGenerator
 from te_msi.allocation.cloud_observation import CloudObservationBuilder
 from te_msi.allocation.exposure_estimator import PlaceholderExposureEstimator
@@ -36,6 +37,8 @@ def parse_prompt_with_existing_pipeline(
     debug_calibration: bool = False,
     model_manager: Any | None = None,
     iu_parser_obj: Any | None = None,
+    strict_category_normalization: bool = False,
+    max_unknown_category_rate: float = 0.01,
 ) -> dict[str, Any]:
     """Reuse the existing run_inference parser, router, dependency, and calibration flow."""
     return run_dependency_inference(
@@ -50,6 +53,8 @@ def parse_prompt_with_existing_pipeline(
         debug_calibration=debug_calibration,
         model_manager=model_manager,
         iu_parser_obj=iu_parser_obj,
+        strict_category_normalization=strict_category_normalization,
+        max_unknown_category_rate=max_unknown_category_rate,
     )
 
 
@@ -110,6 +115,8 @@ class TEMSIPipeline:
         dry_run: bool = False,
         skip_local_refine: bool = False,
         action_search_algorithm: str = "bootstrap",
+        strict_category_normalization: bool = False,
+        max_unknown_category_rate: float = 0.01,
     ) -> None:
         if action_search_algorithm not in {"bootstrap", "operationalize_pq"}:
             raise ValueError(f"Unknown action_search_algorithm: {action_search_algorithm}")
@@ -125,6 +132,10 @@ class TEMSIPipeline:
         self.dry_run = dry_run
         self.skip_local_refine = skip_local_refine
         self.action_search_algorithm = action_search_algorithm
+        self.strict_category_normalization = strict_category_normalization
+        self.max_unknown_category_rate = max_unknown_category_rate
+        if not 0.0 <= self.max_unknown_category_rate <= 1.0:
+            raise ValueError("max_unknown_category_rate must be between 0 and 1")
 
     def run(
         self,
@@ -141,11 +152,20 @@ class TEMSIPipeline:
             backbone_path=self.backbone_path,
             device=self.device,
             domain=domain,
+            strict_category_normalization=self.strict_category_normalization,
+            max_unknown_category_rate=self.max_unknown_category_rate,
             debug_domain=self.debug_domain,
             debug_calibration=self.debug_calibration,
         )
         task = parsed["task"]
-        units = parsed["information_units"]
+        units = normalize_information_units(
+            parsed["information_units"],
+            domain=task.get("domain"),
+            task_type=task.get("task_type"),
+            strict=self.strict_category_normalization,
+            copy_units=True,
+        )
+        category_summary = summarize_category_normalization(units)
         utility_threshold = float(task.get("utility_threshold", self.utility_threshold) or self.utility_threshold)
 
         candidate_generator = ActionCandidateGenerator()
@@ -215,6 +235,7 @@ class TEMSIPipeline:
             cloud_response=cloud_response,
             final_response=final_response,
             metadata={
+                "category_normalization_summary": category_summary,
                 "cloud_model_path": self.cloud_model_path,
                 "local_model_path": self.local_model_path,
                 "dry_run": self.dry_run,

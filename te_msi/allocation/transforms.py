@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import re
-from typing import Any
+from typing import Any, Iterable
+
+from te_msi.categories import normalize_semantic_category
 
 
 @dataclass
@@ -15,22 +17,60 @@ class TransformResult:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+GENERIC_FALLBACK_STRATEGIES = frozenset(
+    {
+        "default_obfuscation",
+        "generic_obfuscate",
+        "default_semantic_abstraction",
+        "generic_abstract",
+    }
+)
+
+
+def summarize_transform_results(results: Iterable[TransformResult | dict[str, Any]]) -> dict[str, Any]:
+    """Summarize category-specific transforms without changing transform behavior."""
+
+    strategy_counts: dict[str, int] = {}
+    fallback_counts: dict[str, int] = {}
+    total = 0
+    for result in results:
+        metadata = result.metadata if isinstance(result, TransformResult) else result.get("metadata", {})
+        if isinstance(metadata, dict) and isinstance(metadata.get("transform"), dict):
+            metadata = metadata["transform"]
+        strategy = str(metadata.get("strategy", "unknown")) if isinstance(metadata, dict) else "unknown"
+        total += 1
+        strategy_counts[strategy] = strategy_counts.get(strategy, 0) + 1
+        if strategy in GENERIC_FALLBACK_STRATEGIES:
+            fallback_counts[strategy] = fallback_counts.get(strategy, 0) + 1
+    fallback_total = sum(fallback_counts.values())
+    return {
+        "total_transforms": total,
+        "category_specific_transforms": total - fallback_total,
+        "generic_fallbacks": fallback_total,
+        "generic_fallback_rate": fallback_total / total if total else 0.0,
+        "strategy_counts": dict(sorted(strategy_counts.items())),
+        "fallback_strategy_counts": dict(sorted(fallback_counts.items())),
+    }
+
+
 IDENTITY_ABSTRACT = {
     "person_name": "a person",
-    "name": "a person",
-    "phone": "a phone number",
-    "email": "an email address",
+    "phone_number": "a phone number",
+    "email_address": "an email address",
     "id_doc": "an identity document",
+    "account_number": "an account identifier",
     "address": "an address",
+    "username": "a user identifier",
 }
 
 IDENTITY_OBFUSCATE = {
     "person_name": "masked person name",
-    "name": "masked person name",
-    "phone": "masked phone number",
-    "email": "masked email address",
+    "phone_number": "masked phone number",
+    "email_address": "masked email address",
     "id_doc": "masked identity document",
+    "account_number": "masked account number",
     "address": "coarse location",
+    "username": "masked username",
 }
 
 TRAVEL_ABSTRACT = {
@@ -41,7 +81,7 @@ TRAVEL_ABSTRACT = {
     "travel_date": "a travel date",
     "duration": "a trip duration",
     "budget": "a travel budget constraint",
-    "companions": "travel companions",
+    "companion": "travel companions",
     "hotel_feature": "a hotel requirement",
     "hotel_stars": "a hotel quality requirement",
     "hotel_location_constraint": "a hotel location constraint",
@@ -73,7 +113,10 @@ def _get_raw(unit: dict[str, Any]) -> str:
 
 
 def _get_category(unit: dict[str, Any]) -> str:
-    return str(unit.get("semantic_category", unit.get("category", "unknown")) or "unknown")
+    return normalize_semantic_category(
+        unit.get("semantic_category", unit.get("category", unit.get("label", "unknown"))),
+        text=_get_raw(unit),
+    )
 
 
 def _normalize_text(text: str) -> str:
@@ -467,7 +510,7 @@ def _obfuscate_content(unit: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         content, strategy, privacy_effect = _obfuscate_hotel_feature(raw), "hotel_requirement_canonicalization", "generalize_value"
     elif category == "hotel_stars":
         content, strategy, privacy_effect = "hotel star rating hidden", "hotel_rating_masking", "mask_value"
-    elif category == "companions":
+    elif category == "companion":
         content, strategy, privacy_effect = _obfuscate_companions(raw), "companion_generalization", "generalize_value"
     elif category == "health_cond":
         content, strategy = "health constraint details hidden", "health_constraint_masking"

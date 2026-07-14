@@ -47,11 +47,15 @@ from te_msi.parser.rule_parser import RuleInformationParser  # noqa: E402
 from te_msi.schemas import Task  # noqa: E402
 
 
-IDENTIFIER_CATEGORIES = {"person_name", "phone", "id_doc", "address", "name"}
+IDENTIFIER_CATEGORIES = {
+    "person_name", "phone_number", "email_address", "id_doc",
+    "account_number", "address", "username",
+}
 
 TRAVEL_CATEGORY_PRIORS = {
     "person_name": 0.03,
-    "phone": 0.02,
+    "phone_number": 0.02,
+    "email_address": 0.02,
     "id_doc": 0.02,
     "address": 0.05,
     "task_goal": 0.70,
@@ -67,13 +71,13 @@ TRAVEL_CATEGORY_PRIORS = {
     "hotel_stars": 0.70,
     "hotel_feature": 0.65,
     "hotel_location_constraint": 0.70,
-    "companions": 0.60,
+    "companion": 0.60,
     "health_cond": 0.90,
     "health_negation": 0.25,
     "accessibility_need": 0.80,
     "attraction_preference": 0.60,
     "cuisine_preference": 0.60,
-    "restaurant_request": 0.60,
+    "restaurant_requirement": 0.60,
     "transport_need": 0.70,
     "taxi_destination": 0.65,
     "avoidance_constraint": 0.65,
@@ -91,7 +95,7 @@ CATEGORY_TO_SLOTS = {
     "health_cond": ("health_constraint",),
     "health_negation": ("health_constraint",),
     "accessibility_need": ("accessibility",),
-    "companions": ("companions",),
+    "companion": ("companions",),
     "travelling_with_baby": ("companions", "health_constraint"),
     "hotel_stars": ("hotel_requirement",),
     "hotel_feature": ("hotel_requirement",),
