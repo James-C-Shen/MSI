@@ -95,23 +95,124 @@ def build_source_reconstructed_cloud_request(
     This mirrors the baseline's redact/abstract prompt construction while
     preserving non-PII context and making local-only spans explicit.
     """
-    replacements: list[tuple[int, int, str]] = []
+    replacements: list[dict[str, Any]] = []
+    unchanged: list[dict[str, Any]] = []
+    supplemental_visible: list[tuple[str, str]] = []
     for unit in allocated_units:
         span = unit.span
         if span is None:
+            if unit.visible_to_cloud and unit.transformed_content:
+                supplemental_visible.append(
+                    (unit.semantic_category, str(unit.transformed_content))
+                )
+                unit.metadata["request_reconstruction"] = {
+                    "status": "supplemental_unspanned",
+                    "applied": True,
+                    "overlap_with": [],
+                }
+            else:
+                unit.metadata["request_reconstruction"] = {
+                    "status": "unspanned_not_visible",
+                    "applied": False,
+                    "overlap_with": [],
+                }
             continue
         start, end = int(span[0]), int(span[1])
-        if start < 0 or end < start or end > len(original_prompt):
+        if start < 0 or end <= start or end > len(original_prompt):
+            unit.metadata["request_reconstruction"] = {
+                "status": "invalid_span",
+                "applied": False,
+                "overlap_with": [],
+            }
             continue
         if unit.visible_to_cloud:
             replacement = str(unit.transformed_content or "")
         else:
             replacement = f"[{unit.semantic_category} hidden]"
-        replacements.append((start, end, replacement))
+        record = {
+            "start": start,
+            "end": end,
+            "replacement": replacement,
+            "source": original_prompt[start:end],
+            "unit": unit,
+        }
+        if replacement == record["source"]:
+            unchanged.append(record)
+            unit.metadata["request_reconstruction"] = {
+                "status": "source_unchanged",
+                "applied": True,
+                "overlap_with": [],
+            }
+        else:
+            replacements.append(record)
+
+    def overlaps(left: dict[str, Any], right: dict[str, Any]) -> bool:
+        return not (
+            int(left["end"]) <= int(right["start"])
+            or int(left["start"]) >= int(right["end"])
+        )
+
+    broad_categories = {
+        "background",
+        "constraint",
+        "content",
+        "fact_pattern",
+        "legal_reasoning",
+        "legal_rule",
+        "party_argument",
+        "preference",
+        "prompt_content",
+        "prompt_context",
+        "task_goal",
+    }
+
+    def conflict_priority(record: dict[str, Any]) -> tuple[int, int, int, int, int, str]:
+        unit = record["unit"]
+        action = unit.action.value
+        category = normalize_semantic_category(unit.semantic_category)
+        return (
+            0 if not unit.visible_to_cloud else 1,
+            1 if category in broad_categories else 0,
+            1 if action == "retain" else 0,
+            int(record["end"]) - int(record["start"]),
+            int(record["start"]),
+            str(unit.unit_id),
+        )
+
+    selected: list[dict[str, Any]] = []
+    for record in sorted(replacements, key=conflict_priority):
+        conflicts = [item for item in selected if overlaps(record, item)]
+        unit = record["unit"]
+        if conflicts:
+            conflict_ids = sorted(str(item["unit"].unit_id) for item in conflicts)
+            unit.metadata["request_reconstruction"] = {
+                "status": "suppressed_by_overlap",
+                "applied": False,
+                "overlap_with": conflict_ids,
+            }
+            continue
+        selected.append(record)
+        unit.metadata["request_reconstruction"] = {
+            "status": "applied",
+            "applied": True,
+            "overlap_with": [],
+        }
+
+    for record in unchanged:
+        conflicts = [item for item in selected if overlaps(record, item)]
+        if not conflicts:
+            continue
+        record["unit"].metadata["request_reconstruction"] = {
+            "status": "composed_by_overlap",
+            "applied": False,
+            "overlap_with": sorted(str(item["unit"].unit_id) for item in conflicts),
+        }
 
     rebuilt = original_prompt
-    for start, end, replacement in sorted(replacements, reverse=True):
-        rebuilt = rebuilt[:start] + replacement + rebuilt[end:]
+    for record in sorted(selected, key=lambda item: int(item["start"]), reverse=True):
+        start = int(record["start"])
+        end = int(record["end"])
+        rebuilt = rebuilt[:start] + str(record["replacement"]) + rebuilt[end:]
     task_type = str(task.get("task_type", ""))
     instruction = original_instruction or str(task.get("instruction", ""))
     metadata = task.get("metadata") if isinstance(task.get("metadata"), dict) else {}
@@ -139,6 +240,16 @@ def build_source_reconstructed_cloud_request(
             "",
             "The following prompt has been transformed at the information-unit level:",
             rebuilt,
+        ]
+    )
+    if supplemental_visible:
+        lines.extend(["", "Additional visible information units without source spans:"])
+        lines.extend(
+            f"- [{category}] {content}"
+            for category, content in supplemental_visible
+        )
+    lines.extend(
+        [
             "",
             "Use only the transformed prompt. Do not reconstruct hidden identifiers.",
         ]

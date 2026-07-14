@@ -55,6 +55,37 @@ def test_medical_cues_take_priority_over_incidental_travel_word() -> None:
     assert task.domain == "medical"
 
 
+def test_medqa_task_goal_starts_at_final_question_cue() -> None:
+    prompt = (
+        "A 70-year-old male visits regularly for heart failure. "
+        "Which medication would improve his overall survival?"
+    )
+    _, units = InformationUnitPipeline(gliner_extractor=None, semantic_parser=None).parse_with_task(
+        prompt,
+        Task("demo", "medical_diagnosis", "Select the best answer", domain="medical"),
+    )
+
+    goal = next(unit for unit in units if unit.semantic_category == "task_goal")
+    assert goal.raw_content == "Which medication would improve his overall survival?"
+    assert prompt[goal.start:goal.end] == goal.raw_content
+
+
+def test_medqa_task_goal_does_not_start_at_incidental_wh_word() -> None:
+    prompt = (
+        "A child who attends daycare has conjunctivitis. "
+        "Further testing confirms influenza. "
+        "Administration of a drug with which mechanism of action is most appropriate?"
+    )
+    _, units = InformationUnitPipeline(gliner_extractor=None, semantic_parser=None).parse_with_task(
+        prompt,
+        Task("demo", "medical_diagnosis", "Select the best answer", domain="medical"),
+    )
+
+    goal = next(unit for unit in units if unit.semantic_category == "task_goal")
+    assert goal.raw_content == "Administration of a drug with which mechanism of action is most appropriate?"
+    assert prompt[goal.start:goal.end] == goal.raw_content
+
+
 def test_legal_reporter_citations_are_not_phone_numbers() -> None:
     prompt = "See Example v. Acme Corp., 412 Mich. 692, 316 N.W.2d 710, 712 (1982) (<HOLDING>)."
     _, units = InformationUnitPipeline(gliner_extractor=None, semantic_parser=None).parse_with_task(

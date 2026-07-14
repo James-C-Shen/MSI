@@ -102,6 +102,28 @@ class InformationUnitPipelineTests(unittest.TestCase):
         self.assertTrue(pipeline.gliner_extractor.loaded)
         self.assertTrue(pipeline.semantic_parser.loaded)
 
+    def test_pipeline_deduplicates_category_aliases_at_the_same_span(self):
+        prompt = "The patient has hypertension. What is the likely diagnosis?"
+        pipeline = InformationUnitPipeline(
+            regex_extractor=StaticExtractor(
+                [InformationUnit("R1", "hypertension", "diagnosis", start=16, end=28)]
+            ),
+            gliner_extractor=StaticExtractor(
+                [InformationUnit("G1", "hypertension", "disease", start=16, end=28)]
+            ),
+            semantic_parser=None,
+        )
+
+        _, units = pipeline.parse_with_task(
+            prompt,
+            Task("demo", "medical_diagnosis", "Select the best answer", domain="medical"),
+        )
+
+        self.assertEqual(
+            [(unit.raw_content, unit.semantic_category) for unit in units],
+            [("hypertension", "diagnosis")],
+        )
+
     def test_pipeline_disables_gliner_when_preload_fails(self):
         prompt = "A 51-year-old woman presents the symptoms of cough. What is the likely diagnosis?"
         task = Task("demo", "medical_diagnosis", "What is the likely diagnosis?")
