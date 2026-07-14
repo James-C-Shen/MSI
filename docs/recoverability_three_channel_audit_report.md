@@ -6,7 +6,9 @@
 - Branch: `codex/fast-tie-direct-visibility-20260713`
 - Existing stable tags were inspected and left unchanged: `boundary-consistent-iu-pipeline-v1`, `request-aware-recoverability-v2`, `recoverability-v2-audit-ready`.
 - No cloud API was called. No model, dependency, dataset, or existing output was deleted.
-- Final commit and tag are recorded in the handoff after this report is amended.
+- Implementation commit: `3884000` (`Add calibrated three-channel recoverability audit`).
+- Tag: `recoverability-three-channel-audit-v1` points to the implementation commit.
+- The report amendment itself is a small follow-up documentation commit; neither commit has been pushed.
 
 ## 2. What was implemented
 
