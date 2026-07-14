@@ -12,7 +12,7 @@ from te_msi.categories import (
     summarize_category_normalization,
 )
 from te_msi.exposure.config import FastTIEConfig
-from te_msi.exposure.direct_visibility import estimate_direct_visibility
+from te_msi.exposure.direct_visibility import estimate_direct_visibility, normalize_action, parse_bool
 from te_msi.exposure.entity_direct import aggregate_entity_direct_exposure, compare_mention_entity_exposure
 from te_msi.exposure.entity_recoverability import aggregate_entity_recoverability
 from te_msi.exposure.fast_recoverability_calibration import load_fast_recoverability_calibration
@@ -44,7 +44,13 @@ def combine_unit_exposure(
     config: FastTIEConfig,
 ) -> float:
     if action == "local":
-        return clamp(indirect_inference)
+        if config.resolved_local_exposure_mode() == "legacy_indirect_only":
+            return clamp(indirect_inference)
+        selected_recoverability = (
+            0.0 if config.recoverability_total_component == "diagnostic_only"
+            else clamp(recoverability)
+        )
+        return clamp(max(direct_visibility, indirect_inference, selected_recoverability))
     weighted = (
         config.alpha_visibility * clamp(direct_visibility)
         + config.alpha_recoverability * clamp(recoverability)
@@ -206,11 +212,13 @@ class FastTIEEstimator:
                 warnings.append(f"missing_task_dependency:{unit_id}")
             task_dependency = safe_float(dependency_value, 0.5)
             action_value = allocated.get("action", "local")
-            action = str(getattr(action_value, "value", action_value) or "local")
+            action = normalize_action(action_value)
             if action not in VALID_ACTIONS:
                 warnings.append(f"unknown_action:{unit_id}")
-                action = "local"
-            visible = bool(allocated.get("visible_to_cloud", action != "local")) and action != "local"
+                if self.config.recoverability_unknown_strategy_policy == "error":
+                    raise ValueError(f"unknown_action:{action_value}")
+                action = "unknown"
+            visible = parse_bool(allocated.get("visible_to_cloud"), default=action != "local")
             transformed = allocated.get("transformed_content")
             if visible and transformed is None:
                 transformed = ""
@@ -251,6 +259,7 @@ class FastTIEEstimator:
                 all_units=normalized_units, all_allocated_units=allocated_list,
                 entity_mentions=entity_allocated.get(str(allocated.get("entity_group_id") or unit_id), []),
                 direct_visibility=direct, attacker_knowledge=self.attacker_knowledge,
+                direct_visibility_metadata=direct_metadata,
                 calibration=self.recoverability_calibration, config=self.config, mode="final",
             )
             if self.config.recoverability_mode == "request_aware_v2":
@@ -332,6 +341,12 @@ class FastTIEEstimator:
             dependency = safe_float(source.get("task_dependency"), 0.5)
             sensitive = clamp(privacy_risk * learnable)
             avoidable = clamp(privacy_risk * (1.0 - dependency) * learnable)
+            local_mode = self.config.resolved_local_exposure_mode()
+            local_override = bool(
+                allocated["action"] == "local"
+                and local_mode == "boundary_aware"
+                and learnable > clamp(indirect)
+            )
             metadata = dict(record["feature_metadata"])
             metadata["indirect_inference"] = indirect_metadata
             source_metadata = source.get("metadata") if isinstance(source.get("metadata"), dict) else {}
@@ -346,7 +361,7 @@ class FastTIEEstimator:
                     task_dependency=dependency,
                     raw_content=source.get("raw_content"),
                     transformed_content=allocated.get("transformed_content"),
-                    visible_to_cloud=bool(allocated.get("visible_to_cloud")),
+                    visible_to_cloud=parse_bool(allocated.get("visible_to_cloud"), default=False),
                     direct_visibility=record["direct_visibility"],
                     recoverability=record["recoverability"],
                     semantic_preservation=record["semantic_preservation"],
@@ -356,13 +371,23 @@ class FastTIEEstimator:
                     avoidable_exposure=avoidable,
                     recoverability_legacy_proxy=record["recoverability_estimate"].legacy_proxy,
                     prior_recoverability=record["recoverability_estimate"].prior_probability,
+                    prior_recoverability_proxy=record["recoverability_estimate"].prior_proxy,
                     target_channel_recoverability=record["recoverability_estimate"].target_channel_probability,
                     observation_recoverability=record["recoverability_estimate"].observation_probability,
                     contextual_recovery_gain=record["recoverability_estimate"].contextual_recovery_gain,
                     normalized_contextual_gain=record["recoverability_estimate"].normalized_contextual_gain,
                     recovery_gain_over_prior=record["recoverability_estimate"].recovery_gain_over_prior,
+                    signed_prior_delta=record["recoverability_estimate"].signed_prior_delta,
+                    absolute_residual_over_direct=record["recoverability_estimate"].absolute_residual_over_direct,
+                    normalized_residual_over_direct=record["recoverability_estimate"].normalized_residual_over_direct,
                     residual_over_direct=record["recoverability_estimate"].residual_over_direct,
                     recoverability_metadata=record["recoverability_estimate"].to_dict(),
+                    nominal_action=allocated["action"],
+                    local_exposure_mode=local_mode if allocated["action"] == "local" else None,
+                    local_boundary_override_applied=local_override,
+                    local_direct_visibility=record["direct_visibility"] if allocated["action"] == "local" else None,
+                    local_recoverability=record["recoverability"] if allocated["action"] == "local" else None,
+                    local_final_learnable_exposure=learnable if allocated["action"] == "local" else None,
                     mention_id=str(allocated.get("mention_id") or record["unit_id"]),
                     entity_group_id=str(allocated.get("entity_group_id") or record["unit_id"]),
                     metadata=metadata,
@@ -448,6 +473,7 @@ class FastTIEEstimator:
                 "recoverability_mode": self.config.recoverability_mode,
                 "recoverability_total_component": self.config.recoverability_total_component,
                 "recoverability_version": self.config.recoverability_version,
+                "local_exposure_mode": self.config.resolved_local_exposure_mode(),
                 "attacker_profile_id": self.attacker_knowledge.profile_id,
                 "recoverability_calibration_version": (
                     self.recoverability_calibration or {}
@@ -479,14 +505,18 @@ class FastTIEEstimator:
             for candidate_value in candidates:
                 candidate = _candidate_dict(candidate_value)
                 action_value = candidate.get("action", "local")
-                action = str(getattr(action_value, "value", action_value))
+                action = normalize_action(action_value)
+                if action not in VALID_ACTIONS:
+                    if self.config.recoverability_unknown_strategy_policy == "error":
+                        raise ValueError(f"unknown_action:{action_value}")
+                    action = "unknown"
                 allocated = {
                     "unit_id": str(unit_id),
                     "raw_content": source.get("raw_content"),
                     "semantic_category": _category(source),
                     "action": action,
                     "transformed_content": candidate.get("transformed_content"),
-                    "visible_to_cloud": bool(candidate.get("visible_to_cloud", action != "local")),
+                    "visible_to_cloud": parse_bool(candidate.get("visible_to_cloud"), default=action != "local"),
                     "metadata": candidate.get("metadata", {}),
                 }
                 direct, direct_metadata = estimate_direct_visibility(source, allocated)
@@ -504,6 +534,7 @@ class FastTIEEstimator:
                     "recoverability": recoverability,
                     "recoverability_legacy_proxy": rec_estimate.legacy_proxy,
                     "prior_recoverability": rec_estimate.prior_probability,
+                    "prior_recoverability_proxy": rec_estimate.prior_proxy,
                     "target_channel_recoverability": rec_estimate.target_channel_probability,
                     "observation_recoverability": rec_estimate.observation_probability,
                     "semantic_preservation": semantic,

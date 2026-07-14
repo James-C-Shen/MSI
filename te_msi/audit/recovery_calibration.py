@@ -6,10 +6,14 @@ import math
 from typing import Any, Iterable
 
 
+CALIBRATION_ARTIFACT_VERSION = "recovery_probability_calibration_v3"
+BRIER_DEFINITION_VERSION = "normalized_multiclass_brier_v1"
+
+
 def temperature_softmax(logits: Iterable[float], temperature: float = 1.0) -> list[float]:
-    values = [float(value) / float(temperature) for value in logits]
     if temperature <= 0:
         raise ValueError("temperature must be positive")
+    values = [float(value) / float(temperature) for value in logits]
     if not values:
         return []
     maximum = max(values)
@@ -72,7 +76,12 @@ def closed_set_metrics(rows: list[dict[str, Any]], temperature: float = 1.0, bin
         is_correct = predicted == target_index
         confidences.append(confidence); correctness.append(is_correct)
         nll -= math.log(max(probabilities[target_index], 1e-12))
-        brier += sum((probability - (1.0 if index == target_index else 0.0)) ** 2 for index, probability in enumerate(probabilities))
+        # The conventional multiclass Brier sum has range [0, 2].  Divide by
+        # two so every reported probability metric has the same [0, 1] scale.
+        brier += 0.5 * sum(
+            (probability - (1.0 if index == target_index else 0.0)) ** 2
+            for index, probability in enumerate(probabilities)
+        )
         reciprocal += 1.0 / rank
         top5 += int(rank <= 5)
         valid += 1
@@ -88,6 +97,7 @@ def closed_set_metrics(rows: list[dict[str, Any]], temperature: float = 1.0, bin
         "mean_reciprocal_rank": reciprocal / valid if valid else None,
         "nll": nll / valid if valid else None,
         "brier_score": brier / valid if valid else None,
+        "brier_definition_version": BRIER_DEFINITION_VERSION,
         "ece": ece if valid else None,
         "reliability_bins": bins,
         "temperature": temperature,
@@ -104,6 +114,7 @@ def calibrate_recovery_channels(
     calibration_metrics: dict[str, Any] = {}
     heldout_metrics: dict[str, Any] = {}
     per_category_temperatures: dict[str, dict[str, float]] = {}
+    per_category_support_counts: dict[str, dict[str, int]] = {}
     for channel in channels:
         fit_rows = [row for row in calibration_rows if row.get("variant") == channel]
         test_rows = [row for row in heldout_rows if row.get("variant") == channel]
@@ -121,12 +132,15 @@ def calibrate_recovery_channels(
         channel_metrics["grouped"] = grouped_reports
         heldout_metrics[channel] = channel_metrics
         per_category_temperatures[channel] = {}
+        per_category_support_counts[channel] = {}
         for category in sorted({str(row.get("semantic_category", "unknown")) for row in fit_rows}):
             subset = [row for row in fit_rows if str(row.get("semantic_category", "unknown")) == category]
+            per_category_support_counts[channel][category] = len(subset)
             if len(subset) >= min_support:
                 per_category_temperatures[channel][category] = fit_temperature(subset)
     return {
-        "version": "recovery_probability_calibration_v2",
+        "version": CALIBRATION_ARTIFACT_VERSION,
+        "brier_definition_version": BRIER_DEFINITION_VERSION,
         "attacker_profile_id": attacker_profile_id,
         "model_revision": model_revision,
         "prompt_template_version": "recoverability_prompt_v2",
@@ -135,8 +149,72 @@ def calibrate_recovery_channels(
         "split_hash": split_hash,
         "global_temperature": temperatures,
         "per_category_temperatures": per_category_temperatures,
+        "per_category_support_counts": per_category_support_counts,
         "calibration_metrics": calibration_metrics,
         "heldout_metrics": heldout_metrics,
         "support_counts": {channel: calibration_metrics[channel]["count"] for channel in channels},
         "min_support": min_support,
     }
+
+
+def apply_recovery_calibration(
+    logits: Iterable[float],
+    *,
+    target_index: int,
+    channel: str,
+    semantic_category: str,
+    artifact: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Apply a validated channel/category temperature to one candidate set.
+
+    Raw and calibrated probabilities are returned together so callers never
+    overwrite the model score.  Unsupported or stale artifacts back off to the
+    raw probability and explicitly report ``calibrated=False``.
+    """
+    values = [float(value) for value in logits]
+    raw = temperature_softmax(values, 1.0)
+    raw_target = raw[target_index] if 0 <= target_index < len(raw) else None
+    result = {
+        "raw_probability": raw_target,
+        "calibrated_probability": raw_target,
+        "calibrated": False,
+        "calibration_key": None,
+        "calibration_support": None,
+        "calibration_backoff": "no_artifact",
+        "temperature": 1.0,
+    }
+    if not artifact:
+        return result
+    if artifact.get("version") != CALIBRATION_ARTIFACT_VERSION:
+        result["calibration_backoff"] = "unsupported_artifact_version"
+        return result
+    if artifact.get("brier_definition_version") != BRIER_DEFINITION_VERSION:
+        result["calibration_backoff"] = "unsupported_brier_definition"
+        return result
+
+    per_category = artifact.get("per_category_temperatures", {}).get(channel, {})
+    support_by_category = artifact.get("per_category_support_counts", {}).get(channel, {})
+    if semantic_category in per_category:
+        temperature = float(per_category[semantic_category])
+        key = f"{channel}:{semantic_category}"
+        support = support_by_category.get(semantic_category)
+        backoff = "category"
+    else:
+        global_temperatures = artifact.get("global_temperature", {})
+        if channel not in global_temperatures:
+            result["calibration_backoff"] = "missing_channel"
+            return result
+        temperature = float(global_temperatures[channel])
+        key = f"{channel}:global"
+        support = artifact.get("support_counts", {}).get(channel)
+        backoff = "global"
+    probabilities = temperature_softmax(values, temperature)
+    result.update({
+        "calibrated_probability": probabilities[target_index] if 0 <= target_index < len(probabilities) else None,
+        "calibrated": True,
+        "calibration_key": key,
+        "calibration_support": support,
+        "calibration_backoff": backoff,
+        "temperature": temperature,
+    })
+    return result

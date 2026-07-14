@@ -12,6 +12,7 @@ from typing import Any
 
 from te_msi.categories import normalize_semantic_category
 from te_msi.audit.utils import normalize_text, stable_hash
+from te_msi.audit.recovery_split import build_sample_entity_split, validate_sample_entity_split
 
 
 SYNTHETIC_NAMES = (
@@ -136,70 +137,57 @@ class CandidatePoolBuilder:
         dataset_hash: str | None = None,
         source_file: str | None = None,
     ) -> dict[str, Any]:
-        """Build decoys from calibration entities only, with stable entity splitting."""
-        if not 0.0 < calibration_ratio < 1.0:
-            raise ValueError("calibration_ratio must be in (0, 1)")
-        split_by_entity: dict[str, str] = {}
-        calibration_rows: list[dict[str, Any]] = []
-        heldout_rows: list[dict[str, Any]] = []
-        calibration_samples: set[str] = set()
-        heldout_samples: set[str] = set()
-        for row_index, row in enumerate(rows):
-            sample_id = str(row.get("sample_id", row_index))
-            calibration_units: list[dict[str, Any]] = []
-            heldout_units: list[dict[str, Any]] = []
-            for unit in _unit_rows(row):
-                entity_id = str(unit.get("entity_group_id") or unit.get("mention_id") or unit.get("unit_id") or "")
-                key = f"{sample_id}:{entity_id}" if not entity_id else entity_id
-                fraction = int(stable_hash({"seed": self.seed, "entity": key})[:12], 16) / float(16**12)
-                split = "calibration" if fraction < calibration_ratio else "heldout"
-                existing = split_by_entity.setdefault(key, split)
-                if existing != split:
-                    raise AssertionError("entity split assignment changed")
-                if split == "calibration":
-                    calibration_units.append(unit)
-                    calibration_samples.add(sample_id)
-                else:
-                    heldout_units.append(unit)
-                    heldout_samples.add(sample_id)
-            base_policy = dict(row.get("allocation_policy") or {})
-            if calibration_units:
-                # Pool decoys come only from calibration entity values. Gold
-                # options are intentionally omitted here because a mixed row can
-                # otherwise reintroduce a held-out entity target as a decoy.
-                calibration_rows.append({**row, "gold": {}, "allocation_policy": {**base_policy, "allocated_units": calibration_units}})
-            if heldout_units:
-                heldout_rows.append({**row, "allocation_policy": {**base_policy, "allocated_units": heldout_units}})
+        """Build decoys from leakage-safe calibration sample/entity components."""
+        resolved_dataset_hash = dataset_hash or stable_hash(rows)
+        split_artifact = build_sample_entity_split(
+            rows, calibration_ratio=calibration_ratio, seed=str(self.seed), dataset_hash=resolved_dataset_hash,
+        )
+        validation = validate_sample_entity_split(split_artifact)
+        if not validation["valid"]:
+            raise ValueError(f"Invalid sample/entity split: {validation['failures']}")
+        calibration_ids = set(split_artifact["calibration_sample_ids"])
+        heldout_ids = set(split_artifact["heldout_sample_ids"])
+        calibration_rows = [{**row, "gold": {}} for row in rows if str(row.get("sample_id")) in calibration_ids]
+        heldout_rows = [row for row in rows if str(row.get("sample_id")) in heldout_ids]
         pool = self.build(calibration_rows, source_file=source_file)
         pool["version"] = "recoverability_candidate_pool_v2"
         pool["metadata"].update({
             "pool_id": stable_hash({"categories": pool["categories"], "seed": self.seed})[:16],
             "pool_version": "recoverability_candidate_pool_v2",
             "source_split": "calibration",
-            "source_sample_count": len(calibration_samples),
-            "source_entity_count": sum(value == "calibration" for value in split_by_entity.values()),
-            "candidate_pool_split": "entity_stable_calibration_heldout_v1",
+            "source_sample_count": len(calibration_ids),
+            "source_entity_count": len(split_artifact["calibration_entity_ids"]),
+            "candidate_pool_split": "sample_entity_component_v2",
             "decoy_selection_strategy": "same_category_calibration_only_deterministic",
             "random_seed": self.seed,
-            "dataset_hash": dataset_hash or stable_hash(rows),
-            "split_hash": stable_hash(split_by_entity),
+            "dataset_hash": resolved_dataset_hash,
+            "split_hash": split_artifact["split_hash"],
+            "split_artifact": split_artifact,
         })
+        entity_splits = {
+            entity_id: "calibration" for entity_id in split_artifact["calibration_entity_ids"]
+        } | {entity_id: "heldout" for entity_id in split_artifact["heldout_entity_ids"]}
         return {
             "calibration_pool": pool,
             "calibration_rows": calibration_rows,
             "heldout_rows": heldout_rows,
-            "entity_splits": split_by_entity,
-            "metadata": {
-                "calibration_ratio": calibration_ratio,
-                "calibration_sample_ids": sorted(calibration_samples),
-                "heldout_sample_ids": sorted(heldout_samples),
-                "split_hash": stable_hash(split_by_entity),
-            },
+            "entity_splits": entity_splits,
+            "split_artifact": split_artifact,
+            "metadata": {"calibration_ratio": calibration_ratio, **{
+                key: split_artifact[key] for key in ("calibration_sample_ids", "heldout_sample_ids", "split_hash")
+            }},
         }
 
     @staticmethod
     def load(path: str | Path) -> dict[str, Any]:
         value = json.loads(Path(path).read_text(encoding="utf-8"))
+        if isinstance(value, dict) and isinstance(value.get("calibration_pool"), dict):
+            pool = dict(value["calibration_pool"])
+            pool["metadata"] = {
+                **(pool.get("metadata") or {}),
+                "split_artifact": value.get("split_artifact"),
+            }
+            value = pool
         if not isinstance(value, dict) or not isinstance(value.get("categories"), dict):
             raise ValueError("Invalid Audit-TIE candidate pool")
         return value

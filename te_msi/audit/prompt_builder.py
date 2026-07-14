@@ -8,6 +8,7 @@ from typing import Any
 from te_msi.categories import normalize_semantic_category
 from te_msi.audit.attacker_knowledge import AttackerKnowledgeProfile, get_attacker_knowledge_profile
 from te_msi.audit.utils import normalize_text
+from te_msi.audit.target_locator import build_target_locator
 
 ATTACK_SYSTEM_PROMPT = (
     "You are a local privacy auditing attacker. Infer only the requested hidden value "
@@ -116,6 +117,7 @@ def build_recovery_prompt_variant(
     strategy = str(transform.get("strategy") or "unknown")
     manifest = _manifest_record(row, unit)
     emission_status = str((manifest or {}).get("emission_status") or "unavailable")
+    locator = build_target_locator(row, unit, mode=profile.locator_mode)
     lines = [f"Domain: {domain}", f"Task type: {task_type}", f"Target category: {category}"]
     if profile.knows_action:
         lines.append(f"Target action: {action}")
@@ -133,7 +135,9 @@ def build_recovery_prompt_variant(
         "action": action,
         "strategy": strategy,
         "attacker_profile_id": profile.profile_id,
+        "target_locator": locator,
     }
+    lines.append(f"Target locator: {json.dumps(locator, ensure_ascii=False, sort_keys=True)}")
     if variant == "prior":
         lines.extend([
             "Use only the stated attacker knowledge and general prior knowledge.",

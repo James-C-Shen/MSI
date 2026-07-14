@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from te_msi.audit.attack_cache import AttackCache
+from te_msi.audit.attacker_knowledge import get_attacker_knowledge_profile
 from te_msi.audit.audit_tie import AuditTIEEstimator
 from te_msi.audit.candidate_pools import CandidatePoolBuilder
 from te_msi.audit.config import audit_config_metadata, load_audit_config
@@ -76,6 +77,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--attacker-dtype", default="bf16")
     parser.add_argument("--batch-size", type=int, default=None)
     parser.add_argument("--max-candidates", type=int, default=None)
+    parser.add_argument("--attacker-profile", default="medqa_calibration_pool_white_box_v2")
+    parser.add_argument("--split", choices=["calibration", "heldout"], default="heldout")
+    parser.add_argument("--recovery-calibration")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--sample-ids", nargs="*")
     parser.add_argument("--policies", nargs="+")
@@ -115,6 +119,17 @@ def main() -> None:
     previous_attacker_diagnostics = _existing_attacker_diagnostics(output_path) if args.resume else {}
     config = load_audit_config(args.config)
     pool = CandidatePoolBuilder.load(args.candidate_pools)
+    profile = get_attacker_knowledge_profile(args.attacker_profile)
+    resolved_candidate_count = args.max_candidates or profile.max_candidates
+    if resolved_candidate_count <= 0:
+        raise ValueError("--max-candidates must be positive")
+    split_artifact = (pool.get("metadata") or {}).get("split_artifact") or {}
+    split_ids = set(split_artifact.get(f"{args.split}_sample_ids", []))
+    if split_ids:
+        rows = [row for row in rows if str(row.get("sample_id")) in split_ids]
+    recovery_calibration = None
+    if args.recovery_calibration:
+        recovery_calibration = json.loads(Path(args.recovery_calibration).read_text(encoding="utf-8"))
     attacker_config = config["attacker"]
     scorer = CandidateLogProbScorer(
         args.attacker_model_path,
@@ -137,6 +152,10 @@ def main() -> None:
         include_candidate_scores=args.include_candidate_scores,
         attack_types=set(args.attack_types),
         minimum_attack_coverage=args.minimum_attack_coverage,
+        attacker_profile=profile,
+        split=args.split,
+        max_candidates=resolved_candidate_count,
+        recovery_calibration=recovery_calibration,
     )
     run_started = time.time()
     processed = failed = 0
@@ -203,6 +222,13 @@ def main() -> None:
         "mode": args.mode or config["fallback"]["mode"], "posterior_source": args.posterior_source or config["attacker"]["posterior_source"],
         "minimum_attack_coverage": args.minimum_attack_coverage or config["fallback"]["minimum_attack_coverage"],
         "seed": args.seed, "resume": args.resume, "strict": args.strict,
+        "resolved_attacker_profile": profile.profile_id,
+        "resolved_split": args.split,
+        "resolved_candidate_count": resolved_candidate_count,
+        "resolved_model_path": args.attacker_model_path,
+        "resolved_device": args.attacker_device,
+        "resolved_dtype": args.attacker_dtype,
+        "recovery_calibration": args.recovery_calibration,
         "cloud_model_called": False, "gpt4o_called": False,
         **audit_config_metadata(config), "candidate_pool_metadata": pool.get("metadata", {}),
         "processed_rows": processed, "failed_rows": failed,

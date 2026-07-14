@@ -35,6 +35,7 @@ class FastTIEConfig:
     recoverability_attacker_profile_id: str = "medqa_closed_set_white_box_v1"
     recoverability_calibration_path: str | None = None
     recoverability_version: str = "recoverability_v2"
+    local_exposure_mode: str | None = None
 
     # --- New semantic backend controls ---
     semantic_backend_mode: str = "auto"
@@ -90,3 +91,10 @@ class FastTIEConfig:
             raise ValueError("invalid recoverability_unknown_strategy_policy")
         if self.recoverability_version != "recoverability_v2":
             raise ValueError("recoverability_version must be 'recoverability_v2'")
+        if self.local_exposure_mode not in {None, "legacy_indirect_only", "boundary_aware"}:
+            raise ValueError("local_exposure_mode must be None, 'legacy_indirect_only', or 'boundary_aware'")
+
+    def resolved_local_exposure_mode(self) -> str:
+        if self.local_exposure_mode is not None:
+            return self.local_exposure_mode
+        return "boundary_aware" if self.recoverability_mode == "request_aware_v2" else "legacy_indirect_only"

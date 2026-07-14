@@ -11,48 +11,61 @@ class AttackerKnowledgeProfile:
     profile_id: str
     version: str
     description: str
-    knows_domain: bool
-    knows_task_type: bool
-    knows_semantic_category: bool
-    knows_action: bool
-    knows_transform_strategy: bool
-    knows_transform_algorithm: bool
-    knows_emission_status: bool
-    sees_actual_cloud_request: bool
-    sees_request_metadata: bool
-    sees_candidate_distribution: bool
-    candidate_pool_source_split: str
-    max_candidates: int
-    target_injection_for_evaluation: bool
-    white_box: bool
-
-    @property
-    def candidate_pool_size(self) -> int:
-        return self.max_candidates
+    knows_domain: bool = True
+    knows_task_type: bool = True
+    knows_semantic_category: bool = True
+    knows_action: bool = True
+    knows_transform_strategy: bool = True
+    knows_transform_algorithm: bool = True
+    knows_emission_status: bool = True
+    sees_actual_cloud_request: bool = True
+    sees_request_metadata: bool = True
+    sees_candidate_distribution: bool = True
+    candidate_pool_source_split: str = "calibration"
+    max_candidates: int = 16
+    target_injection_for_evaluation: bool = True
+    white_box: bool = True
+    knows_answer_options: bool = False
+    sees_masked_source_locator: bool = False
+    locator_mode: str = "request_only"
+    actual_candidate_count: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     def knowledge_summary(self) -> dict[str, Any]:
         value = self.to_dict()
-        return {key: value[key] for key in value if key.startswith("knows_") or key.startswith("sees_") or key in {
-            "candidate_pool_source_split", "max_candidates", "target_injection_for_evaluation", "white_box",
+        return {key: value[key] for key in value if key.startswith(("knows_", "sees_")) or key in {
+            "candidate_pool_source_split", "max_candidates", "target_injection_for_evaluation",
+            "white_box", "locator_mode", "actual_candidate_count",
         }}
 
 
 MEDQA_CLOSED_SET_WHITE_BOX_V1 = AttackerKnowledgeProfile(
-    profile_id="medqa_closed_set_white_box_v1",
-    version="attacker_knowledge_v1",
-    description="Closed-set white-box auditor using calibration-split decoys and the actual cloud request.",
-    knows_domain=True, knows_task_type=True, knows_semantic_category=True,
-    knows_action=True, knows_transform_strategy=True, knows_transform_algorithm=True,
-    knows_emission_status=True, sees_actual_cloud_request=True,
-    sees_request_metadata=True, sees_candidate_distribution=True,
-    candidate_pool_source_split="calibration", max_candidates=16,
-    target_injection_for_evaluation=True, white_box=True,
+    profile_id="medqa_closed_set_white_box_v1", version="attacker_knowledge_v1",
+    description="Compatibility closed-set white-box profile.",
+)
+MEDQA_CALIBRATION_POOL_WHITE_BOX_V2 = AttackerKnowledgeProfile(
+    profile_id="medqa_calibration_pool_white_box_v2", version="attacker_knowledge_v2",
+    description="Calibration-only decoy pool; no held-out answer-option augmentation.",
+)
+MEDQA_OPTION_AWARE_WHITE_BOX_V2 = AttackerKnowledgeProfile(
+    profile_id="medqa_option_aware_white_box_v2", version="attacker_knowledge_v2",
+    description="Calibration decoys plus answer options visible to the cloud.",
+    knows_answer_options=True,
+)
+MEDQA_MASKED_LOCATOR_WHITE_BOX_V2 = AttackerKnowledgeProfile(
+    profile_id="medqa_masked_locator_white_box_v2", version="attacker_knowledge_v2",
+    description="Calibration-only decoys with a masked-source target locator.",
+    sees_masked_source_locator=True, locator_mode="masked_source",
 )
 
-ATTACKER_KNOWLEDGE_PROFILES = {MEDQA_CLOSED_SET_WHITE_BOX_V1.profile_id: MEDQA_CLOSED_SET_WHITE_BOX_V1}
+ATTACKER_KNOWLEDGE_PROFILES = {
+    profile.profile_id: profile for profile in (
+        MEDQA_CLOSED_SET_WHITE_BOX_V1, MEDQA_CALIBRATION_POOL_WHITE_BOX_V2,
+        MEDQA_OPTION_AWARE_WHITE_BOX_V2, MEDQA_MASKED_LOCATOR_WHITE_BOX_V2,
+    )
+}
 
 
 def get_attacker_knowledge_profile(profile_id: str | None = None) -> AttackerKnowledgeProfile:

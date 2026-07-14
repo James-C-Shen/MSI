@@ -10,7 +10,8 @@ def test_v2_returns_three_probabilities_and_default_config_is_legacy():
         {"unit_id": "I1", "action": "obfuscate", "visible_to_cloud": True, "transformed_content": "older adult", "metadata": {"transform": {"strategy": "age_bucket"}}},
         cloud_request_text="Age: older adult", config=config,
     )
-    assert result.prior_probability is not None
+    assert result.prior_probability is None
+    assert result.prior_proxy is None
     assert result.target_channel_probability is not None
     assert result.observation_probability is not None
     assert result.calibrated is False

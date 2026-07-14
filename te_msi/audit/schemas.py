@@ -45,6 +45,8 @@ class RecoveryAttackResult:
     semantic_match: float | None
     recoverability_score: float | None
     candidate_count: int
+    configured_max_candidates: int | None = None
+    actual_candidate_count: int | None = None
     prior_closed_set_probability: float | None = None
     target_closed_set_probability: float | None = None
     observation_closed_set_probability: float | None = None
@@ -55,6 +57,27 @@ class RecoveryAttackResult:
     target_channel_top1_success: bool | None = None
     observation_top1_success: bool | None = None
     target_injected: bool = False
+    raw_prior_closed_set_probability: float | None = None
+    raw_target_closed_set_probability: float | None = None
+    raw_observation_closed_set_probability: float | None = None
+    calibrated_prior_probability: float | None = None
+    calibrated_target_probability: float | None = None
+    calibrated_observation_probability: float | None = None
+    prior_calibrated: bool = False
+    target_channel_calibrated: bool = False
+    observation_calibrated: bool = False
+    prior_calibration_key: str | None = None
+    target_calibration_key: str | None = None
+    observation_calibration_key: str | None = None
+    prior_support_count: int | None = None
+    target_support_count: int | None = None
+    observation_support_count: int | None = None
+    prior_backoff_level: str | None = None
+    target_backoff_level: str | None = None
+    observation_backoff_level: str | None = None
+    deterministic_observation: bool = False
+    full_observation_model_called: bool = False
+    target_locator: dict[str, Any] | None = None
     prompt_hashes: dict[str, str] = field(default_factory=dict)
     scorer_version: str | None = None
     attacker_profile_id: str | None = None

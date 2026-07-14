@@ -25,13 +25,23 @@ class UnitExposureFeatures:
     avoidable_exposure: float
     recoverability_legacy_proxy: float | None = None
     prior_recoverability: float | None = None
+    prior_recoverability_proxy: float | None = None
     target_channel_recoverability: float | None = None
     observation_recoverability: float | None = None
     contextual_recovery_gain: float | None = None
     normalized_contextual_gain: float | None = None
     recovery_gain_over_prior: float | None = None
+    signed_prior_delta: float | None = None
+    absolute_residual_over_direct: float | None = None
+    normalized_residual_over_direct: float | None = None
     residual_over_direct: float | None = None
     recoverability_metadata: dict[str, Any] = field(default_factory=dict)
+    nominal_action: str | None = None
+    local_exposure_mode: str | None = None
+    local_boundary_override_applied: bool = False
+    local_direct_visibility: float | None = None
+    local_recoverability: float | None = None
+    local_final_learnable_exposure: float | None = None
     mention_id: str | None = None
     entity_group_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -52,13 +62,23 @@ class UnitExposureFeatures:
             "recoverability": float(self.recoverability),
             "recoverability_legacy_proxy": self.recoverability_legacy_proxy,
             "prior_recoverability": self.prior_recoverability,
+            "prior_recoverability_proxy": self.prior_recoverability_proxy,
             "target_channel_recoverability": self.target_channel_recoverability,
             "observation_recoverability": self.observation_recoverability,
             "contextual_recovery_gain": self.contextual_recovery_gain,
             "normalized_contextual_gain": self.normalized_contextual_gain,
             "recovery_gain_over_prior": self.recovery_gain_over_prior,
+            "signed_prior_delta": self.signed_prior_delta,
+            "absolute_residual_over_direct": self.absolute_residual_over_direct,
+            "normalized_residual_over_direct": self.normalized_residual_over_direct,
             "residual_over_direct": self.residual_over_direct,
             "recoverability_metadata": dict(self.recoverability_metadata),
+            "nominal_action": self.nominal_action or self.action,
+            "local_exposure_mode": self.local_exposure_mode,
+            "local_boundary_override_applied": bool(self.local_boundary_override_applied),
+            "local_direct_visibility": self.local_direct_visibility,
+            "local_recoverability": self.local_recoverability,
+            "local_final_learnable_exposure": self.local_final_learnable_exposure,
             "semantic_preservation": float(self.semantic_preservation),
             "indirect_inference": float(self.indirect_inference),
             "learnable_exposure": float(self.learnable_exposure),

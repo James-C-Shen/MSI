@@ -4,6 +4,7 @@ from pathlib import Path
 
 from te_msi.audit.attack_cache import AttackCache
 from te_msi.audit.recovery_attack import run_recovery_attack
+from te_msi.audit.schemas import CandidateScore
 
 
 class RecoveryAttackTests(unittest.TestCase):
@@ -36,24 +37,35 @@ class RecoveryAttackTests(unittest.TestCase):
             }
         }
 
-        class FailingScorer:
-            def score_candidates(self, *args, **kwargs):
-                raise AssertionError("the scorer must not receive a leaked target")
+        class ChannelScorer:
+            model_path = "fake"
+            temperature = 1.0
+            batch_size = 4
+            max_prompt_length = 128
+            max_candidate_tokens = 8
+            def __init__(self): self.calls = 0
+            def score_candidates(self, prompt, candidates, target):
+                self.calls += 1
+                return [CandidateScore(value, value.lower(), -1, -1, 1, 1 / len(candidates), index + 1, value == target) for index, value in enumerate(candidates)]
+            def diagnostics(self): return {"model_load_count": 1}
 
         with tempfile.TemporaryDirectory() as directory:
+            scorer = ChannelScorer()
             result = run_recovery_attack(
                 row,
                 {"unit_id": "I1", "semantic_category": "age", "action": "abstract", "raw_content": "65-year-old", "transformed_content": "older adult"},
                 ["45-year-old", "65-year-old", "85-year-old"],
-                FailingScorer(),
+                scorer,
                 AttackCache(Path(directory) / "cache.jsonl"),
             )
         self.assertTrue(result.attacked)
         self.assertEqual(result.recoverability_score, 1.0)
         self.assertTrue(result.leakage_guard_passed)
-        self.assertEqual(result.measurement_source, "deterministic")
+        self.assertEqual(result.measurement_source, "deterministic_actual_request_visibility")
         self.assertTrue(result.target_leakage_detected)
-        self.assertEqual(result.metadata["source"], "raw_value_found_in_actual_request")
+        self.assertEqual(result.metadata["source"], "deterministic_actual_request_visibility")
+        self.assertEqual(scorer.calls, 2)
+        self.assertFalse(result.full_observation_model_called)
 
 
 if __name__ == "__main__":

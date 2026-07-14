@@ -13,7 +13,7 @@ def test_local_raw_actual_leak_is_one_and_safe_bool_strings_are_false():
         allocated=_allocated(); allocated["visible_to_cloud"]=false_value
         result=estimate_fast_recoverability_v2(unit,allocated,cloud_request_text="request contains aspirin")
         assert result.observation_probability==1.0
-        assert result.source=="raw_value_found_in_actual_request"
+        assert result.source=="deterministic_actual_request_visibility"
 
 
 def test_hidden_local_is_proxy_not_action_hardcoded_zero():

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from te_msi.categories import normalize_information_units, normalize_semantic_category, summarize_category_normalization
 from te_msi.audit.attack_cache import AttackCache
+from te_msi.audit.attacker_knowledge import AttackerKnowledgeProfile, get_attacker_knowledge_profile
 from te_msi.audit.candidate_pools import CandidatePoolBuilder
 from te_msi.audit.config import audit_config_metadata, load_audit_config
 from te_msi.audit.inference_attack import run_inference_attack
@@ -17,6 +19,7 @@ from te_msi.audit.utils import clamp, normalize_text
 from te_msi.exposure.config import FastTIEConfig
 from te_msi.exposure.joint_exposure import estimate_joint_exposure
 from te_msi.exposure.metadata_exposure import estimate_metadata_exposure
+from te_msi.exposure.direct_visibility import normalize_action
 from te_msi.exposure.schemas import UnitExposureFeatures
 from te_msi.exposure.versioning import fast_tie_config_from_dict, frozen_fast_tie_metadata, load_fast_tie_config
 
@@ -90,6 +93,10 @@ class AuditTIEEstimator:
         include_candidate_scores: bool = True,
         attack_types: set[str] | None = None,
         minimum_attack_coverage: float | None = None,
+        attacker_profile: AttackerKnowledgeProfile | str | None = None,
+        split: str = "heldout",
+        max_candidates: int | None = None,
+        recovery_calibration: dict[str, Any] | None = None,
     ) -> None:
         self.config = config or load_audit_config()
         self.audit_metadata = audit_config_metadata(self.config)
@@ -108,6 +115,18 @@ class AuditTIEEstimator:
             if minimum_attack_coverage is not None
             else float(self.config["fallback"]["minimum_attack_coverage"])
         )
+        if isinstance(attacker_profile, AttackerKnowledgeProfile):
+            profile = attacker_profile
+        else:
+            profile = get_attacker_knowledge_profile(attacker_profile)
+        self.max_candidates = int(max_candidates or profile.max_candidates)
+        if self.max_candidates <= 0:
+            raise ValueError("max_candidates must be positive")
+        self.attacker_profile = replace(profile, max_candidates=self.max_candidates)
+        if split not in {"calibration", "heldout"}:
+            raise ValueError("split must be 'calibration' or 'heldout'")
+        self.split = split
+        self.recovery_calibration = recovery_calibration
         if self.mode not in {"strict", "hybrid"}:
             raise ValueError("Audit-TIE mode must be strict or hybrid")
 
@@ -128,8 +147,13 @@ class AuditTIEEstimator:
             self.candidate_pool,
             category,
             str(unit.get("raw_content") or ""),
-            options=options if category in {"diagnosis", "suspected_diagnosis"} else None,
-            max_candidates=int(self.config["attacker"]["max_candidates"]),
+            options=(
+                options
+                if self.attacker_profile.knows_answer_options
+                and category in {"diagnosis", "suspected_diagnosis"}
+                else None
+            ),
+            max_candidates=self.max_candidates,
         )
         return candidates if category_key in {"age", "gender", "symptom", "person_name", "diagnosis", "suspected_diagnosis"} or len(candidates) >= 3 else []
 
@@ -150,7 +174,7 @@ class AuditTIEEstimator:
                 text=str(unit.get("raw_content", "") or ""),
             )
             non_attackable = _is_non_attackable(unit)
-            action = str(unit.get("action", "local"))
+            action = normalize_action(unit.get("action", "local"))
             fast = fast_units.get(unit_id, {})
             fast_recovery = clamp(fast.get("recoverability", 0.0))
             fast_inference = clamp(fast.get("indirect_inference", 0.0))
@@ -162,12 +186,15 @@ class AuditTIEEstimator:
                 recovery_result = run_recovery_attack(
                     row, unit, candidates, self.scorer, self.cache,
                     strict_guard=bool(self.config["attacker"]["strict_target_leakage_guard"]),
+                    attacker_profile=self.attacker_profile,
+                    calibration=self.recovery_calibration,
+                    configured_max_candidates=self.max_candidates,
                 )
                 if recovery_result.attacked:
                     recovery_attacked += 1
                 if recovery_result.measurement_source.startswith("candidate_logprob"):
                     recovery_candidate_attacked += 1
-                elif recovery_result.measurement_source == "deterministic":
+                elif recovery_result.measurement_source.startswith("deterministic"):
                     recovery_deterministic += 1
             if "inference" in self.attack_types and not non_attackable:
                 inference_eligible += 1
@@ -194,7 +221,7 @@ class AuditTIEEstimator:
                 recovery_source = "not_applicable"
                 attack_inference = 0.0
                 inference_source = "not_applicable"
-                learnable = 0.0 if action == "local" else direct
+                learnable = direct
             elif recovery_result and recovery_result.recoverability_score is not None:
                 attack_recovery = clamp(recovery_result.recoverability_score)
                 recovery_source = "attack_measurement"
@@ -217,7 +244,10 @@ class AuditTIEEstimator:
                 attack_inference = None
                 inference_source = "unsupported"
             if not non_attackable and action == "local":
-                learnable = attack_inference
+                if attack_recovery is None or attack_inference is None:
+                    learnable = None
+                else:
+                    learnable = clamp(max(direct, attack_recovery, attack_inference))
             elif not non_attackable and (attack_recovery is None or attack_inference is None):
                 learnable = None
             elif not non_attackable:
@@ -256,7 +286,28 @@ class AuditTIEEstimator:
                     avoidable_exposure=avoidable,
                     recovery_attack=recovery_result,
                     inference_attack=inference_result,
-                    metadata={"candidate_count": len(candidates)},
+                    metadata={
+                        "candidate_count": len(candidates),
+                        "configured_max_candidates": self.max_candidates,
+                        "actual_candidate_count": len(candidates),
+                        "attacker_profile_id": self.attacker_profile.profile_id,
+                        "resolved_split": self.split,
+                        "knows_answer_options": self.attacker_profile.knows_answer_options,
+                        "heldout_options_added": bool(
+                            self.attacker_profile.knows_answer_options
+                            and {
+                                normalize_text(value) for value in ((row.get("gold") or {}).get("options") or [])
+                            } & {normalize_text(value) for value in candidates}
+                        ),
+                        "option_candidate_count": len(
+                            {
+                                normalize_text(value) for value in ((row.get("gold") or {}).get("options") or [])
+                            } & {normalize_text(value) for value in candidates}
+                        ) if self.attacker_profile.knows_answer_options else 0,
+                        "local_boundary_override_applied": bool(
+                            action == "local" and learnable is not None and learnable > (attack_inference or 0.0)
+                        ),
+                    },
                 )
             )
         recovered_coverage = recovery_attacked / recovery_eligible if recovery_eligible else 1.0
@@ -284,6 +335,9 @@ class AuditTIEEstimator:
             "cache": self.cache.diagnostics() if self.cache is not None else None,
             "cloud_model_called": False,
             "gpt4o_called": False,
+            "attacker_profile": self.attacker_profile.to_dict(),
+            "resolved_split": self.split,
+            "resolved_candidate_count": self.max_candidates,
         }
         if missing and self.mode == "strict":
             return AuditTIEResult(
@@ -303,7 +357,11 @@ class AuditTIEEstimator:
                 warnings=list(dict.fromkeys(warnings)),
                 metadata={**self.audit_metadata, **self.fast_tie_metadata, "mode": self.mode, "attack_types": sorted(self.attack_types),
                           "minimum_attack_coverage": self.minimum_attack_coverage, "attacker": attacker_info,
-                          "category_normalization_summary": category_summary, "complete": False},
+                          "category_normalization_summary": category_summary,
+                          "resolved_attacker_profile": self.attacker_profile.profile_id,
+                          "resolved_split": self.split,
+                          "resolved_candidate_count": self.max_candidates,
+                          "complete": False},
             )
         usable = [unit for unit in unit_exposures if unit.learnable_exposure is not None]
         risk_mass = sum(unit.privacy_risk for unit in usable)
@@ -359,6 +417,9 @@ class AuditTIEEstimator:
                 "risk_mass": risk_mass, "joint_exposures": [record.to_dict() for record in joint_records],
                 "metadata_exposure_details": metadata_details, "attacker": attacker_info,
                 "candidate_pool_metadata": self.candidate_pool.get("metadata", {}),
+                "resolved_attacker_profile": self.attacker_profile.profile_id,
+                "resolved_split": self.split,
+                "resolved_candidate_count": self.max_candidates,
                 "category_normalization_summary": category_summary,
                 "complete": not bool(missing),
             },

@@ -191,6 +191,11 @@ class CandidateLogProbScorer:
         exp_values = [math.exp(value - max_logit) for value in logits]
         denominator = sum(exp_values) or 1.0
         probabilities = [value / denominator for value in exp_values]
+        raw_logits = [result[1][1] if math.isfinite(result[1][1]) else -1e9 for result in raw_results]
+        raw_max = max(raw_logits) if raw_logits else 0.0
+        raw_exp = [math.exp(value - raw_max) for value in raw_logits]
+        raw_denominator = sum(raw_exp) or 1.0
+        raw_probabilities = [value / raw_denominator for value in raw_exp]
         order = sorted(range(len(raw_results)), key=lambda index: logits[index], reverse=True)
         rank_by_index = {index: rank + 1 for rank, index in enumerate(order)}
         output: list[CandidateScore] = []
@@ -205,7 +210,7 @@ class CandidateLogProbScorer:
                     probability=clamp(probabilities[index], 0.0, 1.0),
                     rank=rank_by_index[index],
                     is_target=normalize_text(candidate) == target_key,
-                    raw_softmax_probability=clamp(probabilities[index], 0.0, 1.0),
+                    raw_softmax_probability=clamp(raw_probabilities[index], 0.0, 1.0),
                     calibrated_probability=None,
                 )
             )
