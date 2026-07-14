@@ -45,6 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--split-hash", required=True)
     parser.add_argument("--candidate-count", type=int, default=16)
     parser.add_argument("--min-support", type=int, default=50)
+    parser.add_argument("--resume", action="store_true")
     return parser
 
 
@@ -56,6 +57,21 @@ def main() -> int:
         raise SystemExit("Compact teacher_calibration root must contain scoreable rows")
     if {row["candidate_count"] for row in calibration_rows} - set(range(1, args.candidate_count + 1)):
         raise SystemExit("Compact calibration candidate count exceeds configured policy")
+    fit_row_ids_hash = stable_hash(sorted(row["row_id"] for row in calibration_rows))
+    output = Path(args.output)
+    if args.resume and output.is_file():
+        existing = json.loads(output.read_text(encoding="utf-8"))
+        compatible = (
+            existing.get("temperature_fit_row_ids_hash") == fit_row_ids_hash
+            and existing.get("model_revision") == args.model_revision
+            and existing.get("split_hash") == args.split_hash
+            and int(existing.get("candidate_count_policy", 0)) == args.candidate_count
+            and existing.get("attacker_profile_id") == args.attacker_profile
+        )
+        if not compatible:
+            raise SystemExit(f"Existing Temperature artifact is incompatible with resume: {output}")
+        print(json.dumps({"output": str(output), "artifact_hash": existing.get("artifact_hash"), "resumed": True}, indent=2))
+        return 0
     artifact = calibrate_recovery_channels(
         calibration_rows, validation_rows,
         attacker_profile_id=args.attacker_profile, model_revision=args.model_revision,
@@ -73,10 +89,10 @@ def main() -> int:
         "compact_format_version": "recoverability_teacher_compact_v1",
         "calibration_score_rows": len(calibration_rows),
         "validation_diagnostic_score_rows": len(validation_rows),
-        "temperature_fit_row_ids_hash": stable_hash(sorted(row["row_id"] for row in calibration_rows)),
+        "temperature_fit_row_ids_hash": fit_row_ids_hash,
     })
     artifact["artifact_hash"] = stable_hash(artifact)
-    output = Path(args.output); output.parent.mkdir(parents=True, exist_ok=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(artifact, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(json.dumps({"output": str(output), "artifact_hash": artifact["artifact_hash"], "fit_rows": len(calibration_rows)}, indent=2))
     return 0

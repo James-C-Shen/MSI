@@ -19,6 +19,7 @@ def test_temperature_cli_does_not_require_student_validation():
         "--split-hash", "split",
     ])
     assert args.validation_root is None
+    assert args.resume is False
 
 
 def test_teacher_cli_exposes_bounded_policy_filter_for_real_smoke():

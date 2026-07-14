@@ -124,6 +124,7 @@ def main() -> int:
                 "--output", smoke_temperature, "--attacker-profile", args.attacker_profile,
                 "--model-revision", str(Path(args.model_path).resolve()),
                 "--split-hash", split["split_hash"], "--candidate-count", "16", "--min-support", "2",
+                *( ["--resume"] if args.resume else []),
             ], dry_run=args.dry_run)
             for command in (
                 [PYTHON, "scripts/apply_recoverability_teacher_temperature_compact.py",
@@ -150,6 +151,7 @@ def main() -> int:
                 "--output", args.temperature, "--attacker-profile", args.attacker_profile,
                 "--model-revision", str(Path(args.model_path).resolve()),
                 "--split-hash", split["split_hash"], "--candidate-count", "16",
+                *( ["--resume"] if args.resume else []),
             ], dry_run=args.dry_run)
             for command in _labels_and_features(args, "teacher_calibration"):
                 _run(command, dry_run=args.dry_run)
