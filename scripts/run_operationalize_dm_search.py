@@ -200,6 +200,18 @@ def main() -> None:
         help="Generate only the next expansion action (default) or every other valid action",
     )
     parser.add_argument(
+        "--search-strategy",
+        choices=["beam", "priority_queue"],
+        default=os.getenv("MSI_SEARCH_STRATEGY", "beam"),
+        help="Use Beam Search first and fall back to Priority Queue when no feasible state is found",
+    )
+    parser.add_argument(
+        "--beam-width",
+        type=int,
+        default=4,
+        help="Number of states retained per Beam layer",
+    )
+    parser.add_argument(
         "--max-generated-states",
         type=int,
         default=None,
@@ -218,6 +230,11 @@ def main() -> None:
     parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--base-url-env", default="OPENAI_BASE_URL")
     parser.add_argument("--utility-cache", default=None)
+    parser.add_argument(
+        "--search-utility-cache",
+        default=None,
+        help="Persistent cache for complete per-state utility estimates",
+    )
     parser.add_argument("--cloud-response-cache", default=None)
     parser.add_argument("--run-local-refine", action="store_true")
     parser.add_argument(
@@ -255,6 +272,8 @@ def main() -> None:
         raise ValueError("Generation limit must be positive and search limit cannot be negative")
     if args.max_generated_states is not None and args.max_generated_states < 1:
         raise ValueError("--max-generated-states must be positive")
+    if args.beam_width < 1:
+        raise ValueError("--beam-width must be positive")
     if args.audit_top_k < 0:
         raise ValueError("--audit-top-k cannot be negative")
     if args.audit_top_k > 0 and not args.audit_candidate_pools:
@@ -277,6 +296,17 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / "search_results.jsonl"
     cache_path = Path(args.utility_cache) if args.utility_cache else output_dir / "gpt4o_utility_cache.jsonl"
+    search_utility_cache_path = (
+        Path(args.search_utility_cache)
+        if args.search_utility_cache
+        else output_dir / "search_utility_cache.jsonl"
+    )
+    cloud_response_cache_path = (
+        Path(args.cloud_response_cache)
+        if args.cloud_response_cache
+        else output_dir / "cloud_response_cache.jsonl"
+    )
+    search_utility_cache = JSONLCache(search_utility_cache_path)
 
     open_judge = None
     if any(str(row.get("dataset", "")).lower() in OPEN_DATASETS for row in rows):
@@ -302,7 +332,7 @@ def main() -> None:
         model=args.cloud_model,
         base_url=os.getenv(args.cloud_base_url_env) or None,
         max_tokens=args.max_new_tokens,
-        cache=JSONLCache(args.cloud_response_cache) if args.cloud_response_cache else None,
+        cache=JSONLCache(cloud_response_cache_path),
     )
     local_client = (
         HFChatModelClient(
@@ -409,6 +439,7 @@ def main() -> None:
                             str(task["instruction"]),
                             dataset=dataset,
                             options=options,
+                            persistent_utility_cache=search_utility_cache,
                         )
                         utility_estimator = CloudSearchUtilityEstimator(
                             row,
@@ -448,6 +479,8 @@ def main() -> None:
                             neighbor_mode=args.neighbor_mode,
                             max_generated_states=args.max_generated_states,
                             evaluate_all_retain_anchor=args.evaluate_all_retain_anchor,
+                            search_strategy=args.search_strategy,
+                            beam_width=args.beam_width,
                         )
                         policy = searcher.search(
                             task=task,
@@ -601,6 +634,7 @@ def main() -> None:
                             "reference_response": reference_response if dataset in OPEN_DATASETS else None,
                             "diagnostics": {
                                 "exposure_calls": exposure_estimator.calls,
+                                "exposure": exposure_estimator.diagnostics(),
                                 "utility": utility_estimator.diagnostics(),
                                 "local_refine": local_client is not None,
                                 "dependency_enrichment": dependency_diagnostics,
@@ -718,6 +752,7 @@ def main() -> None:
             elapsed_seconds / len(results) if results else None
         ),
         "semantic_model_load_count": int(getattr(fast_tie.semantic_backend, "model_load_count", 0)),
+        "fast_tie": fast_tie.diagnostics(),
         "dependency_enrichment": {
             "mode": args.dependency_mode,
             "model_load_count": dependency_enricher.model_load_count,

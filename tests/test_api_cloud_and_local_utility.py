@@ -156,3 +156,40 @@ def test_search_utility_seeded_response_is_reported_as_response_cache_hit() -> N
     assert result.utility == 1.0
     assert estimator.diagnostics()["cloud_calls"] == 0
     assert estimator.diagnostics()["response_cache_hits"] == 1
+
+
+def test_search_utility_persistent_cache_reuses_complete_estimate(tmp_path) -> None:
+    from te_msi.utility.cache import JSONLCache
+
+    row = {
+        "sample_id": "cache-sample",
+        "dataset": "casehold",
+        "prompt": "Choose an answer.",
+        "task": {"task_type": "legal_holding_selection", "instruction": "choose"},
+        "gold": {"options": ["Option A", "Option B"], "correct_choice": 1},
+    }
+    policy = _policy()
+    cache_path = tmp_path / "search-utility.jsonl"
+    first = CloudSearchUtilityEstimator(
+        row,
+        type("Cloud", (), {"generate": lambda self, request: "Option B", "model": "test"})(),
+        persistent_utility_cache=JSONLCache(cache_path),
+    )
+    first.estimate(CloudObservation({}, [], {}), policy)
+
+    class FailingCloud:
+        model = "test"
+
+        def generate(self, request: str) -> str:
+            raise AssertionError(f"persistent cache must avoid cloud call: {request}")
+
+    second = CloudSearchUtilityEstimator(
+        row,
+        FailingCloud(),
+        persistent_utility_cache=JSONLCache(cache_path),
+    )
+    result = second.estimate(CloudObservation({}, [], {}), policy)
+
+    assert result.utility == 1.0
+    assert second.diagnostics()["persistent_cache_hits"] == 1
+    assert second.diagnostics()["cloud_calls"] == 0

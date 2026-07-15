@@ -136,6 +136,25 @@ def test_fast_tie_orders_all_retain_above_bootstrap_and_all_local():
         json.dumps(result.to_dict())
 
 
+def test_fast_tie_reuses_static_features_without_changing_result():
+    units = [
+        _unit("I1", "person_name", 0.95, 0.01, "John Smith"),
+        _unit("I2", "symptom", 0.85, 0.75, "cough"),
+    ]
+    allocated = [
+        _allocated(units[0], "local"),
+        _allocated(units[1], "retain", "cough", "raw_content", True),
+    ]
+    estimator = FastTIEEstimator(semantic_backend=FakeSimilarityBackend())
+    first = _estimate(estimator, units, allocated)
+    second = _estimate(estimator, units, allocated)
+
+    assert first.to_dict() == second.to_dict()
+    diagnostics = estimator.diagnostics()
+    assert diagnostics["static_context_cache_hits"] >= 1
+    assert diagnostics["semantic_feature_cache_hits"] >= 2
+
+
 def test_current_medical_bootstrap_unit_features_and_candidate_precompute():
     task = {"task_type": "medical_diagnosis", "domain": "medical", "instruction": "What is the likely diagnosis?"}
     units = [

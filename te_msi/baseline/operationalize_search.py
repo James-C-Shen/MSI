@@ -15,6 +15,7 @@ from te_msi.baseline.operationalize_utility import OperationalizeOpenUtilityJudg
 from te_msi.exposure.fast_tie import FastTIEEstimator
 from te_msi.pipeline.action_comparison import build_source_reconstructed_cloud_request
 from te_msi.pipeline.result_fusion import fuse_with_local_model
+from te_msi.utility.cache import JSONLCache
 
 
 def policy_state_key(policy: AllocationPolicy) -> str:
@@ -44,8 +45,15 @@ class FastTIESearchExposureEstimator(BaseExposureEstimator):
         self.dataset = dataset
         self.options = options or []
         self.calls = 0
+        self.cache: dict[str, ExposureEstimate] = {}
+        self.cache_hits = 0
 
     def estimate(self, cloud_observation: CloudObservation, policy: AllocationPolicy) -> ExposureEstimate:
+        state_key = policy_state_key(policy)
+        cached = self.cache.get(state_key)
+        if cached is not None:
+            self.cache_hits += 1
+            return cached
         request = build_source_reconstructed_cloud_request(
             self.original_prompt,
             self.task,
@@ -62,13 +70,22 @@ class FastTIESearchExposureEstimator(BaseExposureEstimator):
             minimal_cloud_request=request,
         )
         self.calls += 1
-        return ExposureEstimate(
+        estimate = ExposureEstimate(
             total_exposure=float(result.total_exposure),
             details={
                 "fast_tie": result.to_dict(),
                 "minimal_cloud_request": request,
             },
         )
+        self.cache[state_key] = estimate
+        return estimate
+
+    def diagnostics(self) -> dict[str, int]:
+        return {
+            "calls": self.calls,
+            "cache_hits": self.cache_hits,
+            "cache_entries": len(self.cache),
+        }
 
 
 class CloudSearchUtilityEstimator(BaseUtilityEstimator):
@@ -86,6 +103,7 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         information_units: list[dict[str, Any]] | None = None,
         dataset: str | None = None,
         options: list[Any] | None = None,
+        persistent_utility_cache: JSONLCache | None = None,
     ) -> None:
         self.row = row
         self.cloud_client = cloud_client
@@ -99,12 +117,37 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         self.options = options or list((row.get("gold") or {}).get("options") or [])
         self.cache: dict[str, UtilityEstimate] = {}
         self.response_cache: dict[str, tuple[str, str]] = {}
+        self.request_response_cache: dict[str, str] = {}
+        self.persistent_utility_cache = persistent_utility_cache
         self.cloud_calls = 0
         self.cache_hits = 0
+        self.persistent_cache_hits = 0
         self.response_cache_hits = 0
+        self.request_response_cache_hits = 0
+
+    @staticmethod
+    def _request_key(request: str) -> str:
+        return hashlib.sha256(request.encode("utf-8")).hexdigest()
+
+    def _utility_cache_key(self, state_key: str, request: str) -> str:
+        payload = {
+            "sample_id": self.row.get("sample_id"),
+            "dataset": self.dataset,
+            "prompt": self.row.get("prompt", ""),
+            "state_key": state_key,
+            "request": request,
+            "reference_response": self.reference_response,
+            "cloud_model": getattr(self.cloud_client, "model", None),
+            "cloud_base_url": getattr(self.cloud_client, "base_url", None),
+            "local_model": getattr(self.local_client, "model_path", None),
+            "local_max_new_tokens": getattr(self.local_client, "max_new_tokens", None),
+        }
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
     def seed_response(self, policy: AllocationPolicy, response: str, request: str) -> None:
         self.response_cache[policy_state_key(policy)] = (response, request)
+        self.request_response_cache[self._request_key(request)] = response
 
     def estimate(self, cloud_observation: CloudObservation, policy: AllocationPolicy) -> UtilityEstimate:
         key = policy_state_key(policy)
@@ -115,14 +158,33 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         request = str(exposure_details.get("minimal_cloud_request", ""))
         if not request:
             raise ValueError("Fast-TIE exposure evaluation must run before cloud utility evaluation")
+        persistent_key = self._utility_cache_key(key, request)
+        if self.persistent_utility_cache is not None:
+            cached_payload = self.persistent_utility_cache.get(persistent_key)
+            cached_estimate = cached_payload.get("utility_estimate") if cached_payload else None
+            if isinstance(cached_estimate, dict):
+                estimate = UtilityEstimate(
+                    utility=float(cached_estimate.get("utility", 0.0)),
+                    details=dict(cached_estimate.get("details") or {}),
+                )
+                self.cache[key] = estimate
+                self.cache_hits += 1
+                self.persistent_cache_hits += 1
+                return estimate
         seeded = self.response_cache.get(key)
         if seeded is not None:
             self.response_cache_hits += 1
             response, seeded_request = seeded
             request = seeded_request or request
         else:
-            response = self.cloud_client.generate(request)
-            self.cloud_calls += 1
+            request_key = self._request_key(request)
+            response = self.request_response_cache.get(request_key)
+            if response is not None:
+                self.request_response_cache_hits += 1
+            else:
+                response = self.cloud_client.generate(request)
+                self.cloud_calls += 1
+                self.request_response_cache[request_key] = response
         final_response = response
         if self.local_client is not None:
             final_response = fuse_with_local_model(
@@ -153,6 +215,14 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
             },
         )
         self.cache[key] = estimate
+        if self.persistent_utility_cache is not None:
+            self.persistent_utility_cache.put(
+                persistent_key,
+                {
+                    "state_key": key,
+                    "utility_estimate": estimate.to_dict(),
+                },
+            )
         return estimate
 
     def diagnostics(self) -> dict[str, Any]:
@@ -160,9 +230,17 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
             "cloud_calls": self.cloud_calls,
             "local_refine_calls": self.local_client.generate_count if self.local_client is not None else 0,
             "cache_hits": self.cache_hits,
+            "persistent_cache_hits": self.persistent_cache_hits,
             "response_cache_hits": self.response_cache_hits,
+            "request_response_cache_hits": self.request_response_cache_hits,
             "cache_entries": len(self.cache),
             "seeded_responses": len(self.response_cache),
+            "request_response_cache_entries": len(self.request_response_cache),
+            "persistent_utility_cache": (
+                self.persistent_utility_cache.diagnostics()
+                if self.persistent_utility_cache is not None
+                else None
+            ),
         }
 
 

@@ -237,3 +237,60 @@ def test_max_generated_states_is_a_hard_preparation_limit() -> None:
 
     assert policy.metadata["generated_states"] == 5
     assert exposure.calls == 5
+
+
+def test_beam_search_reports_width_and_finds_feasible_state() -> None:
+    units = _units(2)
+
+    def utility_score(actions: dict[str, str]) -> float:
+        return 1.0 if "abstract" in actions.values() else 0.0
+
+    policy = _search(
+        OperationalizePriorityQueueSearcher(
+            max_evaluations=None,
+            search_strategy="beam",
+            beam_width=4,
+        ),
+        units,
+        CountingExposureEstimator(),
+        CountingUtilityEstimator(utility_score),
+    )
+
+    assert policy.metadata["search_algorithm"] == "operationalize_beam_v1"
+    assert policy.metadata["search_strategy"] == "beam"
+    assert policy.metadata["beam_width"] == 4
+    assert policy.metadata["beam_fallback"] is False
+    assert policy.metadata["utility_constraint_satisfied"] is True
+
+
+def test_beam_search_falls_back_to_priority_queue_when_beam_misses_state() -> None:
+    units = _units(2)
+
+    def exposure_score(actions: dict[str, str]) -> float:
+        if actions == {"I1": "abstract", "I2": "obfuscate"}:
+            return 0.10
+        if actions == {"I1": "obfuscate", "I2": "abstract"}:
+            return 0.20
+        return 0.30
+
+    def utility_score(actions: dict[str, str]) -> float:
+        return 1.0 if actions == {"I1": "obfuscate", "I2": "abstract"} else 0.0
+
+    policy = _search(
+        OperationalizePriorityQueueSearcher(
+            max_evaluations=None,
+            search_strategy="beam",
+            beam_width=1,
+        ),
+        units,
+        CountingExposureEstimator(exposure_score),
+        CountingUtilityEstimator(utility_score),
+    )
+
+    assert policy.metadata["beam_fallback"] is True
+    assert policy.metadata["beam_width"] == 1
+    assert policy.metadata["final_action_map"] == {
+        "I1": "obfuscate",
+        "I2": "abstract",
+    }
+    assert policy.utility is not None and policy.utility.utility == 1.0
