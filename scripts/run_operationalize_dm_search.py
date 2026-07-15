@@ -439,7 +439,6 @@ def main() -> None:
                             str(task["instruction"]),
                             dataset=dataset,
                             options=options,
-                            persistent_utility_cache=search_utility_cache,
                         )
                         utility_estimator = CloudSearchUtilityEstimator(
                             row,
@@ -452,6 +451,7 @@ def main() -> None:
                             information_units=units,
                             dataset=dataset,
                             options=options,
+                            persistent_utility_cache=search_utility_cache,
                         )
                         if reference_policy is not None:
                             utility_estimator.seed_response(reference_policy, reference_cloud_response, reference_request)
