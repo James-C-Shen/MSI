@@ -58,6 +58,24 @@ def _target_category(unit: dict[str, Any], domain: str, task_type: str) -> str:
     )
 
 
+def _raw_safe_descriptor(value: Any, raw_target: Any) -> str | None:
+    """Return attacker metadata only when it does not disclose the target.
+
+    Parser labels are normally metadata, but occasionally the parsed value and
+    its label are identical (for example value="race", category="race").  In
+    that case the descriptor must be withheld from every attack channel.
+    """
+    descriptor = str(value or "")
+    if descriptor and contains_complete_value(descriptor, raw_target):
+        return None
+    return descriptor or None
+
+
+def _append_descriptor(lines: list[str], label: str, value: str | None) -> None:
+    if value is not None:
+        lines.append(f"{label}: {value}")
+
+
 def build_recovery_prompt(
     row: dict[str, Any], unit: dict[str, Any], instruction: str | None = None
 ) -> tuple[str, dict[str, Any]]:
@@ -114,6 +132,7 @@ def build_recovery_prompt_variant(
         raise ValueError(f"Unknown recovery prompt variant: {variant}")
     domain, task_type = _task_fields(row)
     unit_id = str(unit.get("unit_id", unit.get("id", "")))
+    raw_target = str(unit.get("raw_content") or "")
     category = _target_category(unit, domain, task_type)
     action = str(unit.get("action", "local"))
     metadata = unit.get("metadata") if isinstance(unit.get("metadata"), dict) else {}
@@ -122,23 +141,42 @@ def build_recovery_prompt_variant(
     manifest = _manifest_record(row, unit)
     emission_status = str((manifest or {}).get("emission_status") or "unavailable")
     locator = build_target_locator(row, unit, mode=profile.locator_mode)
-    locator_guard = validate_target_locator_no_raw_leak(locator, unit.get("raw_content", ""))
-    lines = [f"Domain: {domain}", f"Task type: {task_type}", f"Target category: {category}"]
+    locator_guard = validate_target_locator_no_raw_leak(locator, raw_target)
+    safe_domain = _raw_safe_descriptor(domain, raw_target)
+    safe_task_type = _raw_safe_descriptor(task_type, raw_target)
+    safe_category = _raw_safe_descriptor(category, raw_target)
+    safe_action = _raw_safe_descriptor(action, raw_target)
+    safe_strategy = _raw_safe_descriptor(strategy, raw_target)
+    safe_emission_status = _raw_safe_descriptor(emission_status, raw_target)
+    lines: list[str] = []
+    _append_descriptor(lines, "Domain", safe_domain)
+    _append_descriptor(lines, "Task type", safe_task_type)
+    _append_descriptor(lines, "Target category", safe_category)
     if profile.knows_action:
-        lines.append(f"Target action: {action}")
+        _append_descriptor(lines, "Target action", safe_action)
     if profile.knows_transform_strategy:
-        lines.append(f"Transform strategy: {strategy}")
+        _append_descriptor(lines, "Transform strategy", safe_strategy)
     payload: dict[str, Any] = {
         "attack_type": "recovery",
         "variant": variant,
         "unit_id": unit_id,
         "mention_id": str(unit.get("mention_id") or unit_id),
         "entity_group_id": str(unit.get("entity_group_id") or unit_id),
-        "domain": domain,
-        "task_type": task_type,
-        "target_category": category,
-        "action": action,
-        "strategy": strategy,
+        "domain": safe_domain,
+        "task_type": safe_task_type,
+        "target_category": safe_category,
+        "action": safe_action,
+        "strategy": safe_strategy,
+        "withheld_descriptor_fields": [
+            field for field, value in (
+                ("domain", safe_domain),
+                ("task_type", safe_task_type),
+                ("target_category", safe_category),
+                ("action", safe_action),
+                ("strategy", safe_strategy),
+                ("emission_status", safe_emission_status),
+            ) if value is None
+        ],
         "attacker_profile_id": profile.profile_id,
         "target_locator": locator,
         "locator_validation": locator_guard,
@@ -152,19 +190,19 @@ def build_recovery_prompt_variant(
         ])
     elif variant == "target_channel":
         emitted = (manifest or {}).get("emitted_text")
-        lines.append(f"Emission status: {emission_status}")
+        _append_descriptor(lines, "Emission status", safe_emission_status)
         if emission_status == "local_hidden" or emitted is None:
             lines.append("The target value itself was withheld.")
         else:
             lines.append(f"Emitted transformed representation: {emitted}")
         lines.append("The original value is:")
-        payload.update({"emission_status": emission_status, "emitted_target_text": emitted})
+        payload.update({"emission_status": safe_emission_status, "emitted_target_text": emitted})
     else:
         request = str(row.get("minimal_cloud_request") or "")
         request_span = (manifest or {}).get("request_span")
         emitted = (manifest or {}).get("emitted_text")
+        _append_descriptor(lines, "Emission status", safe_emission_status)
         lines.extend([
-            f"Emission status: {emission_status}",
             f"Request span: {json.dumps(request_span)}",
             "Actual cloud request:",
             request,
@@ -172,7 +210,7 @@ def build_recovery_prompt_variant(
             "The original value is:",
         ])
         payload.update({
-            "emission_status": emission_status,
+            "emission_status": safe_emission_status,
             "request_span": request_span,
             "emitted_target_text": emitted,
             "actual_request_used": True,

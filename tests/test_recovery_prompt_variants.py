@@ -8,3 +8,33 @@ def test_prompt_variants_obey_context_boundaries():
     assert "older adult" in target and "cough" not in target
     assert row["minimal_cloud_request"] in full
     assert validate_recovery_prompt_no_target_leak(full,unit["raw_content"],actual_request=row["minimal_cloud_request"])["passed"]
+
+
+def test_prompt_variants_withhold_descriptors_equal_to_raw_target():
+    row = {
+        "minimal_cloud_request": "The protected attribute is unavailable.",
+        "cloud_observation": {"task": {"domain": "legal", "task_type": "case_analysis"}},
+        "request_emission_manifest": [
+            {"unit_id": "I1", "emission_status": "local_hidden", "emitted_text": None},
+        ],
+    }
+    unit = {
+        "unit_id": "I1",
+        "raw_content": "race",
+        "semantic_category": "race",
+        "action": "local",
+        "metadata": {"transform": {"strategy": "redact"}},
+    }
+
+    for variant in ("prior", "target_channel", "full_observation"):
+        prompt, payload = build_recovery_prompt_variant(row, unit, variant)
+        guard = validate_recovery_prompt_no_target_leak(
+            prompt,
+            unit["raw_content"],
+            actual_request=row["minimal_cloud_request"] if variant == "full_observation" else None,
+            emitted_target_text=payload.get("emitted_target_text") if variant == "target_channel" else None,
+        )
+        assert guard["passed"], (variant, prompt)
+        assert "Target category: race" not in prompt
+        assert payload["target_category"] is None
+        assert "target_category" in payload["withheld_descriptor_fields"]

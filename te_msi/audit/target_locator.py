@@ -30,6 +30,7 @@ def build_target_locator(
     if mode not in {"request_only", "masked_source"}:
         raise ValueError(f"Unknown target locator mode: {mode}")
     unit_id = str(unit.get("mention_id") or unit.get("unit_id") or unit.get("id") or "")
+    raw = str(unit.get("raw_content") or "")
     locator = {
         "mode": mode,
         "mention_ref": _safe_id(unit_id),
@@ -48,10 +49,18 @@ def build_target_locator(
         if str(record.get("mention_id") or record.get("unit_id") or "") == unit_id
     ), None)
     if manifest: locator["emission_status"] = manifest.get("emission_status")
+    # Structured descriptors are normally safe attacker knowledge.  A parser
+    # can nevertheless produce a target whose literal value equals its label
+    # (for example raw="race", semantic_category="race").  Withhold only the
+    # colliding descriptor and retain the final whole-locator fail-closed guard.
+    for field in (
+        "semantic_category", "action", "transform_strategy", "task_role", "emission_status",
+    ):
+        if raw and contains_complete_value(locator.get(field), raw):
+            locator[field] = None
     if mode == "request_only":
         return locator
     source = str(row.get("prompt") or row.get("original_prompt") or "")
-    raw = str(unit.get("raw_content") or "")
     units = (row.get("allocation_policy") or {}).get("allocated_units") or []
     replacements = []
     for other in units:

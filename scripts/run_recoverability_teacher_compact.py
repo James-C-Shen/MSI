@@ -45,6 +45,13 @@ from te_msi.audit.utils import stable_hash
 
 DATASETS = ("medqa", "casehold", "sharegpt", "wildchat")
 NON_TARGET_CATEGORIES = {"task_goal", "prompt_context"}
+LOCATOR_DESCRIPTOR_COLLISION_POLICY = "withhold_exact_raw_collision_v1"
+PROMPT_DESCRIPTOR_COLLISION_POLICY = "withhold_exact_raw_collision_v1"
+RUN_IDENTITY_IGNORED_FIELDS = {
+    "run_config_hash", "run_protocol_hash", "git_commit", "initial_git_commit",
+    "resume_git_commits", "resume_compatibility", "locator_descriptor_collision_policy",
+    "prompt_descriptor_collision_policy",
+}
 
 
 class DeterministicCompactSmokeScorer:
@@ -73,6 +80,72 @@ class DeterministicCompactSmokeScorer:
 def _write_json(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def _protocol_config(value: dict[str, Any]) -> dict[str, Any]:
+    return {key: item for key, item in value.items() if key not in RUN_IDENTITY_IGNORED_FIELDS}
+
+
+def resolve_run_identity(
+    resolved: dict[str, Any],
+    *,
+    existing: dict[str, Any] | None,
+    resume: bool,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Reuse completed shards only for an explicitly safe locator-hardening transition."""
+    current_git = str(resolved.get("git_commit") or "unknown")
+    protocol_hash = stable_hash(_protocol_config(resolved))
+    identity = {
+        "reused_existing_run_config_hash": False,
+        "compatibility_reason": "new_run",
+        "run_protocol_hash": protocol_hash,
+    }
+    compatible_protocol = bool(
+        resume and existing
+        and _protocol_config(existing) == _protocol_config(resolved)
+    )
+    previous_policy = (existing or {}).get("locator_descriptor_collision_policy")
+    current_policy = resolved.get("locator_descriptor_collision_policy")
+    compatible_locator_transition = bool(
+        previous_policy in {None, LOCATOR_DESCRIPTOR_COLLISION_POLICY}
+        and current_policy == LOCATOR_DESCRIPTOR_COLLISION_POLICY
+    )
+    previous_prompt_policy = (existing or {}).get("prompt_descriptor_collision_policy")
+    current_prompt_policy = resolved.get("prompt_descriptor_collision_policy")
+    compatible_prompt_transition = bool(
+        previous_prompt_policy in {None, PROMPT_DESCRIPTOR_COLLISION_POLICY}
+        and current_prompt_policy == PROMPT_DESCRIPTOR_COLLISION_POLICY
+    )
+    if compatible_protocol and compatible_locator_transition and compatible_prompt_transition:
+        previous_hash = str(existing.get("run_config_hash") or "")
+        if not previous_hash:
+            raise ValueError("Existing compatible run config has no run_config_hash")
+        resolved["initial_git_commit"] = existing.get("initial_git_commit") or existing.get("git_commit")
+        prior_resumes = list(existing.get("resume_git_commits") or [])
+        resolved["resume_git_commits"] = list(dict.fromkeys([*prior_resumes, current_git]))
+        resolved["run_config_hash"] = previous_hash
+        identity.update({
+            "reused_existing_run_config_hash": True,
+            "compatibility_reason": (
+                "same_protocol_descriptor_collision_hardening"
+                if previous_policy is None or previous_prompt_policy is None else "same_protocol"
+            ),
+            "previous_git_commit": existing.get("git_commit"),
+            "current_git_commit": current_git,
+        })
+    else:
+        resolved["initial_git_commit"] = current_git
+        resolved["resume_git_commits"] = []
+        resolved["run_config_hash"] = stable_hash(resolved)
+        if resume and existing:
+            identity["compatibility_reason"] = (
+                "descriptor_policy_incompatible"
+                if not compatible_locator_transition or not compatible_prompt_transition
+                else "protocol_config_mismatch"
+            )
+    resolved["run_protocol_hash"] = protocol_hash
+    resolved["resume_compatibility"] = identity
+    return resolved, identity
 
 
 def _read_selected(
@@ -260,11 +333,19 @@ def main() -> int:
         "debug_prompt_samples_per_group": args.debug_prompt_samples_per_group,
         "seed": args.seed, "strict": args.strict, "fake_scorer": args.smoke_fake_scorer,
         "git_commit": git_commit,
+        "locator_descriptor_collision_policy": LOCATOR_DESCRIPTOR_COLLISION_POLICY,
+        "prompt_descriptor_collision_policy": PROMPT_DESCRIPTOR_COLLISION_POLICY,
     }
-    run_config_hash = stable_hash(resolved)
-    resolved["run_config_hash"] = run_config_hash
+    run_config_path = output_root / "safe" / f"run_config_{args.partition}_{args.dataset or 'all'}.json"
+    existing_run_config = None
+    if args.resume and run_config_path.is_file():
+        existing_run_config = json.loads(run_config_path.read_text(encoding="utf-8"))
+    resolved, run_identity = resolve_run_identity(
+        resolved, existing=existing_run_config, resume=args.resume,
+    )
+    run_config_hash = str(resolved["run_config_hash"])
     _write_json(output_root / "run_config.json", resolved)
-    _write_json(output_root / "safe" / f"run_config_{args.partition}_{args.dataset or 'all'}.json", resolved)
+    _write_json(run_config_path, resolved)
     environment = {
         "model_exists": Path(args.model_path).exists(), "available_disk_bytes": shutil.disk_usage(output_root).free,
         "cloud_api_called": False, "token_level_debug_stored": False,
@@ -355,7 +436,7 @@ def main() -> int:
     if debug_rows:
         write_private_jsonl(output_root / "private" / "debug_prompt_samples.jsonl.gz", debug_rows)
     _write_json(output_root / "safe" / f"resume_{args.partition}_{args.dataset or 'all'}.json", {
-        "run_config_hash": run_config_hash, "records": resume_records,
+        "run_config_hash": run_config_hash, "run_identity": run_identity, "records": resume_records,
     })
     shard_index = {
         "format_version": RECOVERY_TEACHER_COMPACT_FORMAT_VERSION,
