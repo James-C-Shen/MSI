@@ -28,9 +28,9 @@ def main() -> None:
     parser.add_argument("--task-type", required=True)
     parser.add_argument("--instruction", required=True)
     parser.add_argument("--checkpoint-dir", default="checkpoints")
-    parser.add_argument("--backbone-path", default="/home/shenchenxi/models/all-MiniLM-L6-v2")
-    parser.add_argument("--cloud-model-path", default="/home/shenchenxi/models/Meta-Llama-3-8B-Instruct")
-    parser.add_argument("--local-model-path", default="/home/shenchenxi/models/Qwen2.5-7B-Instruct")
+    parser.add_argument("--backbone-path", default=os.getenv("MSI_DEPENDENCY_BACKBONE_PATH", ""))
+    parser.add_argument("--cloud-model-path", default=os.getenv("MSI_CLOUD_MODEL_PATH", ""))
+    parser.add_argument("--local-model-path", default=os.getenv("MSI_LOCAL_MODEL_PATH", ""))
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--torch-dtype", default="bf16", choices=["bf16", "fp16", "fp32", "auto"])
     parser.add_argument("--domain", default="auto")
@@ -55,14 +55,15 @@ def main() -> None:
     )
     parser.add_argument(
         "--embedding-model-path",
-        default="/home/shenchenxi/models/all-MiniLM-L6-v2",
+        default=os.getenv("MSI_EMBEDDING_MODEL_PATH"),
     )
-    parser.add_argument("--disable-exposure-embeddings", action="store_true")
+    parser.add_argument("--enable-exposure-embeddings", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--disable-exposure-embeddings", dest="enable_exposure_embeddings", action="store_false")
     parser.add_argument("--disable-indirect-inference", action="store_true")
     parser.add_argument("--disable-joint-exposure", action="store_true")
     parser.add_argument("--disable-metadata-exposure", action="store_true")
-    parser.add_argument("--recoverability-mode", choices=["legacy_v1", "request_aware_v2"], default="legacy_v1")
-    parser.add_argument("--recoverability-total-component", choices=["legacy_proxy", "observation_absolute", "residual_over_direct", "diagnostic_only"], default="legacy_proxy")
+    parser.add_argument("--recoverability-mode", choices=["legacy_v1", "request_aware_v2", "learned_gbt_v1"], default="request_aware_v2")
+    parser.add_argument("--recoverability-total-component", choices=["legacy_proxy", "observation_absolute", "residual_over_direct", "diagnostic_only"], default="residual_over_direct")
     parser.add_argument("--recoverability-calibration-path")
     parser.add_argument("--recoverability-attacker-profile", default="medqa_closed_set_white_box_v1")
     parser.add_argument(
@@ -81,6 +82,10 @@ def main() -> None:
         action="store_true",
         help="Fail if no real MiniLM embeddings are computed",
     )
+    parser.add_argument("--semantic-local-files-only", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--local-exposure-mode", choices=["legacy_indirect_only", "boundary_aware"], default="boundary_aware")
+    parser.add_argument("--exposure-aggregation-level", choices=["mention", "entity"], default="entity")
+    parser.add_argument("--strict-request-aware-recoverability", action="store_true")
     parser.add_argument(
         "--semantic-max-length",
         type=int,
@@ -109,19 +114,23 @@ def main() -> None:
         request_format=args.request_format,
         exposure_estimator=args.exposure_estimator,
         embedding_model_path=args.embedding_model_path,
-        enable_exposure_embeddings=not args.disable_exposure_embeddings,
+        enable_exposure_embeddings=args.enable_exposure_embeddings,
         enable_indirect_inference=not args.disable_indirect_inference,
         enable_joint_exposure=not args.disable_joint_exposure,
         enable_metadata_exposure=not args.disable_metadata_exposure,
         semantic_backend_mode=args.semantic_backend,
         semantic_device=args.semantic_device,
         strict_real_semantic_backend=args.require_real_semantic_backend,
+        semantic_local_files_only=args.semantic_local_files_only,
         strict_category_normalization=args.strict_category_normalization,
         max_unknown_category_rate=args.max_unknown_category_rate,
         recoverability_mode=args.recoverability_mode,
         recoverability_total_component=args.recoverability_total_component,
         recoverability_calibration_path=args.recoverability_calibration_path,
         recoverability_attacker_profile=args.recoverability_attacker_profile,
+        local_exposure_mode=args.local_exposure_mode,
+        exposure_aggregation_level=args.exposure_aggregation_level,
+        strict_request_aware_recoverability=args.strict_request_aware_recoverability,
     )
     result = runner.run(
         prompt=args.prompt,

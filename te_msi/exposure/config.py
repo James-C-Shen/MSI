@@ -40,6 +40,7 @@ class FastTIEConfig:
     recoverability_gbt_fallback: str = "error"
     recoverability_version: str = "recoverability_v2"
     local_exposure_mode: str | None = None
+    strict_request_aware_recoverability: bool = False
 
     # --- New semantic backend controls ---
     semantic_backend_mode: str = "auto"

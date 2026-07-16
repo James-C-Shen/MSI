@@ -63,6 +63,10 @@ Set `MSI_MAX_EVALUATIONS=0` for an unlimited search budget. Use a small value
 while checking the endpoint and parser first, because each searched state can
 invoke one cloud generation and one local refinement generation.
 
+For a local-first search ablation, add `--initial-action-strategy local_first`.
+This only changes the seed state; the default `heuristic` preserves the
+historical initialization behavior.
+
 The search enriches parser-produced IUs before Fast-TIE. Medical and travel
 checkpoints are used when available; unsupported domains use an explicit
 `rule_prior` fallback recorded in the output diagnostics. Compare finite

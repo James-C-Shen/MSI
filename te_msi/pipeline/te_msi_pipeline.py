@@ -18,6 +18,7 @@ from te_msi.allocation.searcher import BootstrapConstrainedActionSearcher, Opera
 from te_msi.allocation.utility_estimator import DependencyCoverageUtilityEstimator, OfflineUtilitySurrogate
 from te_msi.exposure.config import FastTIEConfig
 from te_msi.exposure.fast_tie import FastTIEEstimator
+from te_msi.exposure.versioning import build_runtime_fast_tie_config, frozen_fast_tie_metadata, load_fast_tie_config
 from te_msi.pipeline.model_client import HFChatModelClient
 from te_msi.pipeline.request_builder import CloudRequestBuilder, RequestMode
 from te_msi.pipeline.request_emission import CloudRequestArtifact, enforce_cloud_boundary_consistency
@@ -122,6 +123,20 @@ class TEMSIPipeline:
         action_search_algorithm: str = "bootstrap",
         strict_category_normalization: bool = False,
         max_unknown_category_rate: float = 0.01,
+        fast_tie_config_path: str | None = None,
+        recoverability_mode: str = "request_aware_v2",
+        recoverability_total_component: str = "residual_over_direct",
+        local_exposure_mode: str = "boundary_aware",
+        recoverability_calibration_path: str | None = None,
+        recoverability_attacker_profile_id: str = "medqa_closed_set_white_box_v1",
+        enable_exposure_embeddings: bool = True,
+        embedding_model_path: str | None = None,
+        semantic_backend_mode: str = "auto",
+        semantic_device: str = "cpu",
+        strict_real_semantic_backend: bool = False,
+        semantic_local_files_only: bool = True,
+        exposure_aggregation_level: str = "entity",
+        strict_request_aware_recoverability: bool = False,
     ) -> None:
         if action_search_algorithm not in {"bootstrap", "operationalize_pq"}:
             raise ValueError(f"Unknown action_search_algorithm: {action_search_algorithm}")
@@ -139,6 +154,20 @@ class TEMSIPipeline:
         self.action_search_algorithm = action_search_algorithm
         self.strict_category_normalization = strict_category_normalization
         self.max_unknown_category_rate = max_unknown_category_rate
+        self.fast_tie_config_path = fast_tie_config_path
+        self.recoverability_mode = recoverability_mode
+        self.recoverability_total_component = recoverability_total_component
+        self.local_exposure_mode = local_exposure_mode
+        self.recoverability_calibration_path = recoverability_calibration_path
+        self.recoverability_attacker_profile_id = recoverability_attacker_profile_id
+        self.enable_exposure_embeddings = enable_exposure_embeddings
+        self.embedding_model_path = embedding_model_path
+        self.semantic_backend_mode = semantic_backend_mode
+        self.semantic_device = semantic_device
+        self.strict_real_semantic_backend = strict_real_semantic_backend
+        self.semantic_local_files_only = semantic_local_files_only
+        self.exposure_aggregation_level = exposure_aggregation_level
+        self.strict_request_aware_recoverability = strict_request_aware_recoverability
         if not 0.0 <= self.max_unknown_category_rate <= 1.0:
             raise ValueError("max_unknown_category_rate must be between 0 and 1")
 
@@ -180,10 +209,22 @@ class TEMSIPipeline:
             if self.action_search_algorithm == "operationalize_pq"
             else BootstrapConstrainedActionSearcher()
         )
-        fast_tie_config = FastTIEConfig(
-            enable_semantic_embeddings=False,
-            embedding_model_path=None,
-            semantic_local_files_only=True,
+        frozen_fast_tie_config = load_fast_tie_config(self.fast_tie_config_path)
+        fast_tie_config = build_runtime_fast_tie_config(
+            frozen_fast_tie_config,
+            recoverability_mode=self.recoverability_mode,
+            recoverability_total_component=self.recoverability_total_component,
+            local_exposure_mode=self.local_exposure_mode,
+            recoverability_calibration_path=self.recoverability_calibration_path,
+            recoverability_attacker_profile_id=self.recoverability_attacker_profile_id,
+            enable_semantic_embeddings=self.enable_exposure_embeddings,
+            embedding_model_path=self.embedding_model_path,
+            semantic_backend_mode=self.semantic_backend_mode,
+            semantic_device=self.semantic_device,
+            strict_real_semantic_backend=self.strict_real_semantic_backend,
+            semantic_local_files_only=self.semantic_local_files_only,
+            exposure_aggregation_level=self.exposure_aggregation_level,
+            strict_request_aware_recoverability=self.strict_request_aware_recoverability,
         )
         fast_tie_estimator = FastTIEEstimator(fast_tie_config)
 
@@ -312,6 +353,21 @@ class TEMSIPipeline:
                 ),
                 "request_sha256": artifact.request_hash,
                 "cloud_request_artifact": artifact.to_dict(),
+                "fast_tie_config": frozen_fast_tie_metadata(frozen_fast_tie_config),
+                "fast_tie_runtime_options": {
+                    "recoverability_mode": fast_tie_config.recoverability_mode,
+                    "recoverability_total_component": fast_tie_config.recoverability_total_component,
+                    "local_exposure_mode": fast_tie_config.resolved_local_exposure_mode(),
+                    "recoverability_calibration_path": fast_tie_config.recoverability_calibration_path,
+                    "recoverability_attacker_profile_id": fast_tie_config.recoverability_attacker_profile_id,
+                    "enable_exposure_embeddings": fast_tie_config.enable_semantic_embeddings,
+                    "embedding_model_path": fast_tie_config.embedding_model_path,
+                    "semantic_backend_mode": fast_tie_config.semantic_backend_mode,
+                    "semantic_device": fast_tie_config.semantic_device,
+                    "strict_real_semantic_backend": fast_tie_config.strict_real_semantic_backend,
+                    "semantic_local_files_only": fast_tie_config.semantic_local_files_only,
+                    "exposure_aggregation_level": fast_tie_config.exposure_aggregation_level,
+                },
                 "skip_local_refine": self.skip_local_refine,
                 "threat_model": dict(TE_MSI_THREAT_MODEL),
             },

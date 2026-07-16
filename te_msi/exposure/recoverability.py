@@ -214,6 +214,18 @@ def _same_entity_explanation(
     return ids, actions
 
 
+def _cloud_observation_context(value: Any) -> list[dict[str, Any]]:
+    """Return the visible-unit context from a CloudObservation compatibility shape."""
+
+    if value is None:
+        return []
+    payload = value.to_dict() if hasattr(value, "to_dict") else value
+    if not isinstance(payload, dict):
+        return []
+    visible = payload.get("visible_information_units", [])
+    return [dict(item) for item in visible if isinstance(item, dict)]
+
+
 def estimate_fast_recoverability_v2(
     unit: dict[str, Any], allocated_unit: dict[str, Any], *,
     task: dict[str, Any] | None = None, cloud_request_text: str | None = None,
@@ -225,7 +237,9 @@ def estimate_fast_recoverability_v2(
     attacker_knowledge: Any | None = None, actual_candidate_count: int | None = None,
     calibration: dict[str, Any] | None = None, config: Any | None = None, mode: str = "final",
 ) -> RecoverabilityEstimate:
-    del cloud_observation, all_units, all_allocated_units
+    del all_units, all_allocated_units
+    if hasattr(emission_record, "to_dict"):
+        emission_record = emission_record.to_dict()
     legacy, legacy_metadata = _legacy_estimate(unit, allocated_unit)
     warnings: list[str] = []
     action = normalize_action(allocated_unit.get("action", "local"))
@@ -243,13 +257,30 @@ def estimate_fast_recoverability_v2(
         warnings.append(message)
     raw = normalize_text(unit.get("raw_content", allocated_unit.get("raw_content")))
     request_text = str(cloud_request_text or "")
-    actual_request_available = cloud_request_text is not None and mode == "final"
+    use_actual_request = bool(_get(config, "recoverability_use_actual_request", True))
+    strict_request_boundary = bool(_get(config, "strict_request_aware_recoverability", False))
+    actual_request_available = cloud_request_text is not None and mode == "final" and use_actual_request
     emission_status = str((emission_record or {}).get("emission_status") or "unavailable")
     category = str(unit.get("semantic_category", allocated_unit.get("semantic_category", "unknown")) or "unknown")
     configured_max = _positive_int(_get(attacker_knowledge, "max_candidates"))
     actual_count = _positive_int(actual_candidate_count or _get(attacker_knowledge, "actual_candidate_count"))
     uniform_proxy = 1.0 / configured_max if configured_max else None
     profile_id = _get(attacker_knowledge, "profile_id", _get(config, "recoverability_attacker_profile_id"))
+
+    if mode == "final" and use_actual_request and cloud_request_text is None:
+        message = "request_aware_recoverability_missing_final_request"
+        if strict_request_boundary:
+            raise ValueError(
+                "Request-aware Recoverability requires the final minimal_cloud_request in final mode"
+            )
+        warnings.append(message)
+    if mode == "final" and use_actual_request and emission_record is None:
+        message = "request_aware_recoverability_missing_emission_manifest"
+        if strict_request_boundary:
+            raise ValueError(
+                "Request-aware Recoverability requires an emission_manifest record in final mode"
+            )
+        warnings.append(message)
 
     evidence: RequestBoundaryEvidence | None
     if isinstance(request_boundary_evidence, RequestBoundaryEvidence):
@@ -267,7 +298,26 @@ def estimate_fast_recoverability_v2(
     boundary_checked = bool(evidence and evidence.request_boundary_checked)
     observation_exact = bool(evidence and evidence.raw_in_request)
     explaining_ids, explaining_actions = _same_entity_explanation(unit, allocated_unit, entity_mentions)
-    same_entity = observation_exact and bool(explaining_ids)
+    current_entity_id = str(
+        allocated_unit.get("entity_group_id") or unit.get("entity_group_id") or ""
+    )
+    cloud_visible_context = _cloud_observation_context(cloud_observation)
+    cloud_context_ids = [
+        str(item.get("mention_id") or item.get("id") or "")
+        for item in cloud_visible_context
+        if current_entity_id
+        and str(item.get("entity_group_id") or "") == current_entity_id
+        and str(item.get("content") or item.get("emitted_text") or "")
+        and raw
+        and _contains_complete_value(
+            raw, normalize_text(item.get("content") or item.get("emitted_text"))
+        )
+    ]
+    use_entity_context = bool(_get(config, "recoverability_use_entity_context", True))
+    if not use_entity_context:
+        explaining_ids, explaining_actions = [], []
+        cloud_context_ids = []
+    same_entity = observation_exact and bool(explaining_ids or cloud_context_ids)
     target_exact, target_exact_reason = _target_channel_exact(raw, request_text, emission_record)
     visible_parent = observation_exact and emission_status == "emitted_via_visible_parent"
 
@@ -338,6 +388,18 @@ def estimate_fast_recoverability_v2(
     absolute_residual = max(0.0, observation - direct) if observation is not None else None
     normalized_residual = absolute_residual / (1.0 - direct + epsilon) if absolute_residual is not None else None
     confidence = observation_support / (observation_support + 10.0) if observation_support is not None else None
+    evidence_explaining_ids = list(dict.fromkeys(explaining_ids + cloud_context_ids))
+    if evidence is not None and evidence_explaining_ids:
+        evidence = RequestBoundaryEvidence(
+            raw_in_request=evidence.raw_in_request,
+            full_raw_match=evidence.full_raw_match,
+            partial_coverage=evidence.partial_coverage,
+            request_boundary_checked=evidence.request_boundary_checked,
+            match_spans=evidence.match_spans,
+            match_reason=evidence.match_reason,
+            generic_collision=evidence.generic_collision,
+            explaining_mentions=tuple(evidence_explaining_ids),
+        )
     metadata = {
         "recoverability_mode": "request_aware_v2", "estimation_mode": mode,
         "legacy_metadata": legacy_metadata, "strategy": strategy, "raw_strategy": str(strategy_value or ""),
@@ -348,11 +410,28 @@ def estimate_fast_recoverability_v2(
         "request_boundary_evidence": evidence.to_dict() if evidence else None,
         "explaining_mention_ids": explaining_ids, "explaining_actions": explaining_actions,
         "entity_group_id": allocated_unit.get("entity_group_id", unit.get("entity_group_id")),
+        "cloud_observation_visible_context_count": len(cloud_visible_context),
+        "cloud_observation_same_entity_visible_ids": cloud_context_ids,
         "task_domain": (task or {}).get("domain"), "uncalibrated_proxy": not observation_calibrated,
         "observation_recoverability_available": observation is not None,
+        "request_aware_data_available": bool(actual_request_available and boundary_checked and emission_record is not None),
+        "request_aware_fallback_used": bool(
+            mode == "final"
+            and use_actual_request
+            and observation is not None
+            and not (actual_request_available and boundary_checked and emission_record is not None)
+        ),
+        "request_aware_fallback_reason": (
+            "missing_final_request"
+            if mode == "final" and use_actual_request and cloud_request_text is None
+            else "missing_emission_manifest"
+            if mode == "final" and use_actual_request and emission_record is None
+            else None
+        ),
+        "request_aware_fallback_source": source if mode == "final" and use_actual_request else None,
         "field_semantics": {
             "recovery_gain_over_prior": "positive_part_of_signed_prior_delta",
-            "residual_over_direct": "deprecated_alias_of_absolute_residual_over_direct",
+            "residual_over_direct": "normalized_residual_over_direct",
         },
     }
     return RecoverabilityEstimate(
@@ -363,7 +442,7 @@ def estimate_fast_recoverability_v2(
         normalized_contextual_gain=normalized_context, signed_prior_delta=signed_prior,
         recovery_gain_over_prior=prior_gain, normalized_recovery_gain_over_prior=normalized_prior,
         absolute_residual_over_direct=absolute_residual,
-        normalized_residual_over_direct=normalized_residual, residual_over_direct=absolute_residual,
+        normalized_residual_over_direct=normalized_residual, residual_over_direct=normalized_residual,
         prior_estimate_kind=prior_kind, target_estimate_kind=target_kind,
         observation_estimate_kind=observation_kind, mode=mode, source=source,
         prior_calibrated=prior_calibrated, target_channel_calibrated=target_calibrated,

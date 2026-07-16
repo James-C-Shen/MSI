@@ -15,6 +15,21 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_FAST_TIE_CONFIG_PATH = PROJECT_ROOT / "config" / "fast_tie" / "fast_tie_v1_default_2026_07.json"
 EXPECTED_VERSION = "fast_tie_v1_default_2026_07"
 
+# The frozen artifact intentionally contains only the numerical Fast-TIE
+# weights.  Runtime boundary/semantic choices live here so Pipeline,
+# ActionComparison, and validation scripts cannot silently construct different
+# exposure configurations.
+FORMAL_RUNTIME_FAST_TIE_DEFAULTS: dict[str, Any] = {
+    "recoverability_mode": "request_aware_v2",
+    "recoverability_total_component": "residual_over_direct",
+    "recoverability_use_actual_request": True,
+    "recoverability_use_entity_context": True,
+    "local_exposure_mode": "boundary_aware",
+    "enable_semantic_embeddings": True,
+    "exposure_aggregation_level": "entity",
+    "semantic_local_files_only": True,
+}
+
 
 def compute_config_sha256(config: dict[str, Any]) -> str:
     canonical = json.dumps(config, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -78,6 +93,25 @@ def fast_tie_config_from_dict(config: dict[str, Any], **runtime_options: Any) ->
     }
     values.update(runtime_options)
     return FastTIEConfig(**values)
+
+
+def build_runtime_fast_tie_config(
+    config: dict[str, Any] | None = None,
+    *,
+    config_path: str | Path | None = None,
+    **runtime_options: Any,
+) -> FastTIEConfig:
+    """Build the one formal runtime Fast-TIE configuration.
+
+    Numerical weights remain sourced from the frozen config.  Runtime options
+    default to the request-aware/entity/real-semantic production contract and
+    can be explicitly overridden by compatibility tests or legacy analyses.
+    """
+
+    frozen = config if config is not None else load_fast_tie_config(config_path)
+    options = dict(FORMAL_RUNTIME_FAST_TIE_DEFAULTS)
+    options.update({key: value for key, value in runtime_options.items() if value is not None})
+    return fast_tie_config_from_dict(frozen, **options)
 
 
 def frozen_fast_tie_metadata(config: dict[str, Any]) -> dict[str, Any]:

@@ -153,6 +153,10 @@ def test_search_utility_scores_local_refined_response() -> None:
     assert result.details["final_response"] == "Option B"
     assert result.details["evaluation"]["predicted_choice_label"] == "B"
     assert local.generate_count == 1
+    diagnostics = estimator.diagnostics()
+    assert diagnostics["local_refine_calls"] == 1
+    assert diagnostics["timing"]["local_refinement_seconds"] >= 0.0
+    assert diagnostics["timing"]["utility_evaluation_seconds"] >= 0.0
 
 
 def test_search_utility_seeded_response_is_reported_as_response_cache_hit() -> None:

@@ -16,8 +16,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from te_msi.exposure.fast_tie import FastTIEEstimator
-from te_msi.exposure.semantic_preservation import SentenceTransformerSimilarityBackend
-from te_msi.exposure.versioning import fast_tie_config_from_dict, frozen_fast_tie_metadata, load_fast_tie_config
+from te_msi.exposure.semantic_preservation import MiniLMSimilarityBackend
+from te_msi.exposure.versioning import build_runtime_fast_tie_config, frozen_fast_tie_metadata, load_fast_tie_config
 from te_msi.parser.rule_parser import RuleInformationParser
 from te_msi.pipeline.action_comparison import ActionComparisonRunner, identity_visible_to_cloud
 from te_msi.pipeline.model_client import HFChatModelClient
@@ -88,7 +88,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--torch-dtype", default="bf16")
     parser.add_argument("--semantic-backend", choices=["minilm", "none"], default="minilm")
+    parser.add_argument("--semantic-backend-mode", choices=["auto", "sentence_transformers", "transformers"], default="auto")
     parser.add_argument("--semantic-device", default=None)
+    parser.add_argument("--semantic-local-files-only", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--strict-real-semantic-backend", action="store_true")
+    parser.add_argument("--recoverability-mode", choices=["legacy_v1", "request_aware_v2", "learned_gbt_v1"], default="request_aware_v2")
+    parser.add_argument("--recoverability-total-component", choices=["legacy_proxy", "observation_absolute", "residual_over_direct", "diagnostic_only"], default="residual_over_direct")
+    parser.add_argument("--local-exposure-mode", choices=["legacy_indirect_only", "boundary_aware"], default="boundary_aware")
+    parser.add_argument("--exposure-aggregation-level", choices=["mention", "entity"], default="entity")
+    parser.add_argument("--strict-request-aware-recoverability", action="store_true")
     parser.add_argument("--skip-local-refine", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--resume", action="store_true")
@@ -133,12 +141,26 @@ def main() -> None:
         pass
 
     fast_tie_data = load_fast_tie_config()
-    fast_config = fast_tie_config_from_dict(fast_tie_data)
-    fast_config.embedding_model_path = args.embedding_model_path
-    fast_config.enable_semantic_embeddings = args.semantic_backend == "minilm"
+    fast_config = build_runtime_fast_tie_config(
+        fast_tie_data,
+        embedding_model_path=args.embedding_model_path,
+        enable_semantic_embeddings=args.semantic_backend == "minilm",
+        semantic_backend_mode=args.semantic_backend_mode,
+        semantic_device=args.semantic_device or args.device,
+        semantic_local_files_only=args.semantic_local_files_only,
+        strict_real_semantic_backend=args.strict_real_semantic_backend,
+        recoverability_mode=args.recoverability_mode,
+        recoverability_total_component=args.recoverability_total_component,
+        local_exposure_mode=args.local_exposure_mode,
+        exposure_aggregation_level=args.exposure_aggregation_level,
+        strict_request_aware_recoverability=args.strict_request_aware_recoverability,
+    )
     semantic_backend = (
-        SentenceTransformerSimilarityBackend(
-            args.embedding_model_path, device=args.semantic_device or args.device
+        MiniLMSimilarityBackend(
+            model_path=args.embedding_model_path,
+            device=args.semantic_device or args.device,
+            backend_mode=args.semantic_backend_mode,
+            local_files_only=args.semantic_local_files_only,
         )
         if args.semantic_backend == "minilm" else None
     )
@@ -161,6 +183,15 @@ def main() -> None:
         exposure_estimator="fast_tie_v1",
         embedding_model_path=args.embedding_model_path,
         enable_exposure_embeddings=args.semantic_backend == "minilm",
+        semantic_backend_mode=args.semantic_backend_mode,
+        semantic_device=args.semantic_device or args.device,
+        semantic_local_files_only=args.semantic_local_files_only,
+        strict_real_semantic_backend=args.strict_real_semantic_backend,
+        recoverability_mode=args.recoverability_mode,
+        recoverability_total_component=args.recoverability_total_component,
+        local_exposure_mode=args.local_exposure_mode,
+        exposure_aggregation_level=args.exposure_aggregation_level,
+        strict_request_aware_recoverability=args.strict_request_aware_recoverability,
     )
     run_config = {
         **vars(args),

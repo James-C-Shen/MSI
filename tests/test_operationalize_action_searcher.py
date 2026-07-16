@@ -185,6 +185,43 @@ def test_high_dependency_non_context_starts_from_abstract() -> None:
     assert policy.metadata["final_action_map"] == {"I1": "abstract"}
 
 
+def test_local_first_initial_strategy_overrides_heuristic_seed() -> None:
+    task = {"task_type": "open_ended_chat", "instruction": "answer"}
+    units = [
+        {
+            "id": "I1",
+            "raw_content": "Alice",
+            "semantic_category": "person_name",
+            "privacy_risk": 0.95,
+            "task_dependency": 0.05,
+            "metadata": {"baseline_entity": True},
+        },
+        {
+            "id": "I2",
+            "raw_content": "a travel location",
+            "semantic_category": "location",
+            "privacy_risk": 0.75,
+            "task_dependency": 0.70,
+            "metadata": {"baseline_entity": False},
+        },
+    ]
+    candidates = ActionCandidateGenerator().generate(units, task)
+    policy = OperationalizePriorityQueueSearcher(
+        max_evaluations=1,
+        initial_action_strategy="local_first",
+    ).search(
+        task=task,
+        units=units,
+        candidates=candidates,
+        exposure_estimator=PlaceholderExposureEstimator(),
+        utility_estimator=RetainRequiredUtility(),
+        utility_threshold=0.8,
+    )
+
+    assert policy.metadata["initial_action_strategy"] == "local_first"
+    assert policy.metadata["initial_action_map"] == {"I1": "local", "I2": "local"}
+
+
 def test_exhaustive_best_reports_complete_small_space() -> None:
     task = {"task_type": "open_ended_chat", "instruction": "answer"}
     unit = {

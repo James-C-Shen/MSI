@@ -21,6 +21,7 @@ the selected Recoverability term is zero in `diagnostic_only` mode. Legacy mode
 retains its historical indirect-only LOCAL rule.
 
 The signed fields preserve direction, while gain fields take the positive part.
-`residual_over_direct` remains a deprecated alias of
-`absolute_residual_over_direct`; the normalized residual is separate. A
-`copied_target_proxy` explicitly means full observation context was not modeled.
+`absolute_residual_over_direct` is retained for diagnostics, while the formal
+`residual_over_direct` component is the normalized residual
+`max(0,p_obs-D)/(1-D+ε)`. A `copied_target_proxy` explicitly means full
+observation context was not modeled.

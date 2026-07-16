@@ -20,6 +20,7 @@ from te_msi.allocation.schemas import AllocationPolicy, CloudObservation
 from te_msi.exposure.config import FastTIEConfig
 from te_msi.exposure.fast_tie import FastTIEEstimator
 from te_msi.exposure.versioning import (
+    build_runtime_fast_tie_config,
     fast_tie_config_from_dict,
     frozen_fast_tie_metadata,
     load_fast_tie_config,
@@ -259,12 +260,16 @@ class ActionComparisonRunner:
         semantic_backend_mode: str = "auto",
         semantic_device: str = "cpu",
         strict_real_semantic_backend: bool = False,
+        semantic_local_files_only: bool = True,
         strict_category_normalization: bool = False,
         max_unknown_category_rate: float = 0.01,
-        recoverability_mode: str = "legacy_v1",
-        recoverability_total_component: str = "legacy_proxy",
+        recoverability_mode: str = "request_aware_v2",
+        recoverability_total_component: str = "residual_over_direct",
         recoverability_calibration_path: str | None = None,
         recoverability_attacker_profile: str = "medqa_closed_set_white_box_v1",
+        local_exposure_mode: str = "boundary_aware",
+        exposure_aggregation_level: str = "entity",
+        strict_request_aware_recoverability: bool = False,
     ) -> None:
         self.checkpoint_dir = checkpoint_dir
         self.backbone_path = backbone_path
@@ -291,12 +296,16 @@ class ActionComparisonRunner:
         self.semantic_backend_mode = semantic_backend_mode
         self.semantic_device = semantic_device
         self.strict_real_semantic_backend = strict_real_semantic_backend
+        self.semantic_local_files_only = semantic_local_files_only
         self.strict_category_normalization = strict_category_normalization
         self.max_unknown_category_rate = max_unknown_category_rate
         self.recoverability_mode = recoverability_mode
         self.recoverability_total_component = recoverability_total_component
         self.recoverability_calibration_path = recoverability_calibration_path
         self.recoverability_attacker_profile = recoverability_attacker_profile
+        self.local_exposure_mode = local_exposure_mode
+        self.exposure_aggregation_level = exposure_aggregation_level
+        self.strict_request_aware_recoverability = strict_request_aware_recoverability
         if not 0.0 <= self.max_unknown_category_rate <= 1.0:
             raise ValueError("max_unknown_category_rate must be between 0 and 1")
 
@@ -372,19 +381,25 @@ class ActionComparisonRunner:
         fast_tie_estimator = shared_fast_tie_estimator
         if self.exposure_estimator in {"fast_tie_v1", "both"}:
             if fast_tie_estimator is None:
-                config = fast_tie_config_from_dict(self.fast_tie_config_data)
-                config.embedding_model_path = self.embedding_model_path
-                config.enable_semantic_embeddings = self.enable_exposure_embeddings
-                config.enable_indirect_inference = self.enable_indirect_inference
-                config.enable_joint_exposure = self.enable_joint_exposure
-                config.enable_metadata_exposure = self.enable_metadata_exposure
-                config.recoverability_mode = self.recoverability_mode
-                config.recoverability_total_component = self.recoverability_total_component
-                config.recoverability_calibration_path = self.recoverability_calibration_path
-                config.recoverability_attacker_profile_id = self.recoverability_attacker_profile
-                config.semantic_backend_mode = self.semantic_backend_mode
-                config.semantic_device = self.semantic_device
-                config.strict_real_semantic_backend = self.strict_real_semantic_backend
+                config = build_runtime_fast_tie_config(
+                    self.fast_tie_config_data,
+                    embedding_model_path=self.embedding_model_path,
+                    enable_semantic_embeddings=self.enable_exposure_embeddings,
+                    enable_indirect_inference=self.enable_indirect_inference,
+                    enable_joint_exposure=self.enable_joint_exposure,
+                    enable_metadata_exposure=self.enable_metadata_exposure,
+                    recoverability_mode=self.recoverability_mode,
+                    recoverability_total_component=self.recoverability_total_component,
+                    recoverability_calibration_path=self.recoverability_calibration_path,
+                    recoverability_attacker_profile_id=self.recoverability_attacker_profile,
+                    semantic_backend_mode=self.semantic_backend_mode,
+                    semantic_device=self.semantic_device,
+                    strict_real_semantic_backend=self.strict_real_semantic_backend,
+                    semantic_local_files_only=self.semantic_local_files_only,
+                    local_exposure_mode=self.local_exposure_mode,
+                    exposure_aggregation_level=self.exposure_aggregation_level,
+                    strict_request_aware_recoverability=self.strict_request_aware_recoverability,
+                )
                 if (
                     self.enable_exposure_embeddings
                     and self.embedding_model_path
@@ -393,6 +408,7 @@ class ActionComparisonRunner:
                         self.embedding_model_path,
                         device=self.semantic_device,
                         backend_mode=self.semantic_backend_mode,
+                        local_files_only=self.semantic_local_files_only,
                     )
                 fast_tie_estimator = FastTIEEstimator(
                     config,
@@ -416,7 +432,17 @@ class ActionComparisonRunner:
                         prewarm_texts.append(au.raw_content)
                         prewarm_texts.append(au.transformed_content)
             if prewarm_texts:
-                shared_semantic_backend.prewarm(prewarm_texts)
+                try:
+                    shared_semantic_backend.prewarm(prewarm_texts)
+                except Exception as exc:
+                    if self.strict_real_semantic_backend:
+                        raise
+                    warnings.warn(
+                        "Fast-TIE semantic backend prewarm failed; per-unit strategy-prior fallback will be used: "
+                        f"{type(exc).__name__}: {exc}",
+                        RuntimeWarning,
+                        stacklevel=2,
+                    )
         if self.run_cloud and not self.dry_run:
             cloud_client = shared_cloud_client or HFChatModelClient(
                 self.cloud_model_path, device=self.device, torch_dtype=self.torch_dtype
@@ -595,6 +621,15 @@ class ActionComparisonRunner:
                 "request_format": self.request_format,
                 "exposure_estimator": self.exposure_estimator,
                 "embedding_model_path": self.embedding_model_path,
+                "semantic_backend_mode": self.semantic_backend_mode,
+                "semantic_device": self.semantic_device,
+                "semantic_local_files_only": self.semantic_local_files_only,
+                "strict_real_semantic_backend": self.strict_real_semantic_backend,
+                "recoverability_mode": self.recoverability_mode,
+                "recoverability_total_component": self.recoverability_total_component,
+                "local_exposure_mode": self.local_exposure_mode,
+                "exposure_aggregation_level": self.exposure_aggregation_level,
+                "strict_request_aware_recoverability": self.strict_request_aware_recoverability,
                 "exposure_components": {
                     "semantic_embeddings": self.enable_exposure_embeddings,
                     "indirect_inference": self.enable_indirect_inference,

@@ -45,6 +45,11 @@ class UnitExposureFeatures:
     mention_id: str | None = None
     entity_group_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    # These fields are appended to preserve positional compatibility with the
+    # historical UnitExposureFeatures constructor.
+    recoverability_component_used: str | None = None
+    recoverability_fallback_used: bool = False
+    recoverability_fallback_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -60,6 +65,7 @@ class UnitExposureFeatures:
             "visible_to_cloud": bool(self.visible_to_cloud),
             "direct_visibility": float(self.direct_visibility),
             "recoverability": float(self.recoverability),
+            "recoverability_component_used": self.recoverability_component_used,
             "recoverability_legacy_proxy": self.recoverability_legacy_proxy,
             "prior_recoverability": self.prior_recoverability,
             "prior_recoverability_proxy": self.prior_recoverability_proxy,
@@ -73,6 +79,8 @@ class UnitExposureFeatures:
             "normalized_residual_over_direct": self.normalized_residual_over_direct,
             "residual_over_direct": self.residual_over_direct,
             "recoverability_metadata": dict(self.recoverability_metadata),
+            "recoverability_fallback_used": bool(self.recoverability_fallback_used),
+            "recoverability_fallback_reason": self.recoverability_fallback_reason,
             "nominal_action": self.nominal_action or self.action,
             "local_exposure_mode": self.local_exposure_mode,
             "local_boundary_override_applied": bool(self.local_boundary_override_applied),

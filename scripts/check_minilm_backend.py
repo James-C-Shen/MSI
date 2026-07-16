@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import inspect
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -46,7 +47,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="MiniLM backend diagnostic")
     parser.add_argument(
         "--model-path",
-        default="/home/shenchenxi/models/all-MiniLM-L6-v2",
+        default=os.getenv("MSI_EMBEDDING_MODEL_PATH", ""),
     )
     parser.add_argument("--device", default="cpu")
     parser.add_argument(
