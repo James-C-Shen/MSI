@@ -248,6 +248,23 @@ def main() -> None:
     parser.add_argument("--cloud-response-cache", default=None)
     parser.add_argument("--run-local-refine", action="store_true")
     parser.add_argument(
+        "--failure-aware-repair",
+        action="store_true",
+        help="Refine only candidates whose cloud answer fails the utility threshold",
+    )
+    parser.add_argument(
+        "--phase2-refine-min-redact-rate",
+        type=float,
+        default=0.0,
+        help="Minimum REDACT-equivalent (local or obfuscate) rate required for repair",
+    )
+    parser.add_argument(
+        "--max-phase2-refiner-calls-per-item",
+        type=int,
+        default=0,
+        help="Maximum failure-aware refiner calls per item; 0 means unlimited",
+    )
+    parser.add_argument(
         "--audit-top-k",
         type=int,
         default=0,
@@ -315,6 +332,12 @@ def main() -> None:
         raise ValueError("--audit-attacker-model-path is required when --audit-top-k is enabled")
     if not 0.0 <= args.utility_threshold <= 1.0:
         raise ValueError("--utility-threshold must be in [0, 1]")
+    if not 0.0 <= args.phase2_refine_min_redact_rate <= 1.0:
+        raise ValueError("--phase2-refine-min-redact-rate must be in [0, 1]")
+    if args.max_phase2_refiner_calls_per_item < 0:
+        raise ValueError("--max-phase2-refiner-calls-per-item cannot be negative")
+    if args.failure_aware_repair and not args.run_local_refine:
+        raise ValueError("--failure-aware-repair requires --run-local-refine")
     if not args.embedding_model_path:
         raise ValueError("--embedding-model-path is required; set MSI_EMBEDDING_MODEL_PATH in .env or pass the argument")
     rows = _read_jsonl(Path(args.input))
@@ -479,15 +502,19 @@ def main() -> None:
                                 dataset_override=dataset,
                                 options_override=options,
                             )
-                            reference_response = _refine_reference(
-                                local_client,
-                                row,
-                                reference_policy,
-                                reference_cloud_response,
-                                units,
-                                task,
-                                dataset,
-                                options,
+                            reference_response = (
+                                reference_cloud_response
+                                if args.failure_aware_repair
+                                else _refine_reference(
+                                    local_client,
+                                    row,
+                                    reference_policy,
+                                    reference_cloud_response,
+                                    units,
+                                    task,
+                                    dataset,
+                                    options,
+                                )
                             )
                         reference_seconds = time.perf_counter() - reference_started
                         exposure_estimator = FastTIESearchExposureEstimator(
@@ -510,6 +537,10 @@ def main() -> None:
                             information_units=units,
                             dataset=dataset,
                             options=options,
+                            failure_aware_repair=args.failure_aware_repair,
+                            repair_utility_threshold=args.utility_threshold,
+                            phase2_refine_min_redact_rate=args.phase2_refine_min_redact_rate,
+                            max_phase2_refiner_calls_per_item=args.max_phase2_refiner_calls_per_item,
                         )
                         if reference_policy is not None:
                             utility_estimator.seed_response(reference_policy, reference_cloud_response, reference_request)
