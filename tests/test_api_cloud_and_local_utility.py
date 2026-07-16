@@ -87,6 +87,29 @@ def _observation(policy: AllocationPolicy) -> CloudObservation:
     )
 
 
+def _test_observation(policy: AllocationPolicy) -> CloudObservation:
+    request = str(policy.exposure.details["minimal_cloud_request"])
+    return CloudObservation(
+        task={},
+        request_text=request,
+        request_hash=f"test-{request}",
+        request_mode="test",
+        visible_information_units=(),
+        emission_manifest=(),
+        metadata={},
+    )
+
+
+def _policy_with_action(action: InformationAction, request: str) -> AllocationPolicy:
+    policy = _policy()
+    policy.allocated_units[0].action = action
+    policy.exposure = ExposureEstimate(0.1, {
+        "minimal_cloud_request": request,
+        "request_emission_consistency": {"valid": True},
+    })
+    return policy
+
+
 def test_openai_cloud_client_uses_requested_model() -> None:
     client = FakeOpenAI()
     model = OpenAIChatModelClient(api_key="test", model="gpt-4.1-nano", client=client)
@@ -153,6 +176,54 @@ def test_search_utility_scores_local_refined_response() -> None:
     assert result.details["final_response"] == "Option B"
     assert result.details["evaluation"]["predicted_choice_label"] == "B"
     assert local.generate_count == 1
+
+
+def test_failure_aware_repair_enforces_gate_and_budget() -> None:
+    row = {
+        "dataset": "casehold",
+        "prompt": "Choose an answer.",
+        "task": {"task_type": "legal_holding_selection", "instruction": "choose"},
+        "gold": {"options": ["Option A", "Option B"], "correct_choice": 1},
+        "information_units": [{"id": "I1", "raw_content": "Alice", "span": [0, 5]}],
+    }
+    cloud = type("Cloud", (), {"generate": lambda self, request: "Option A"})()
+    local = FakeLocalClient()
+    estimator = CloudSearchUtilityEstimator(
+        row,
+        cloud,
+        local_client=local,
+        original_prompt=row["prompt"],
+        task=row["task"],
+        information_units=row["information_units"],
+        failure_aware_repair=True,
+        repair_utility_threshold=0.8,
+        phase2_refine_min_redact_rate=0.7,
+        max_phase2_refiner_calls_per_item=1,
+    )
+
+    repaired_policy = _policy()
+    repaired = estimator.estimate(_test_observation(repaired_policy), repaired_policy)
+    assert repaired.utility == 1.0
+    assert repaired.details["baseline_utility"] == 0.0
+    assert repaired.details["repair_success"] is True
+    assert repaired.details["redact_equivalent_rate"] == 1.0
+
+    budget_policy = _policy_with_action(InformationAction.LOCAL, "local request")
+    budget_skipped = estimator.estimate(_test_observation(budget_policy), budget_policy)
+    assert budget_skipped.details["refiner_skip_reason"] == "refiner_budget_exhausted"
+    assert local.generate_count == 1
+
+    low_gate = CloudSearchUtilityEstimator(
+        row,
+        cloud,
+        local_client=FakeLocalClient(),
+        failure_aware_repair=True,
+        repair_utility_threshold=0.8,
+        phase2_refine_min_redact_rate=0.7,
+    )
+    abstract_policy = _policy_with_action(InformationAction.ABSTRACT, "abstract request")
+    low_gate = low_gate.estimate(_test_observation(abstract_policy), abstract_policy)
+    assert low_gate.details["refiner_skip_reason"] == "below_redact_gate"
 
 
 def test_search_utility_seeded_response_is_reported_as_response_cache_hit() -> None:

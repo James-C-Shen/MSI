@@ -492,6 +492,9 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 "utility_constraint_satisfied": formally_feasible,
                 "is_end_task_utility": end_task_utility,
             }
+            repair_trace = self._failure_aware_trace_details(policy)
+            if repair_trace:
+                trace_item["failure_aware_repair"] = repair_trace
             origin = state_origins.get(state)
             if origin is not None:
                 trace_item.update(origin)
@@ -575,6 +578,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                     "old_action": old_action,
                     "new_action": new_action,
                     "transition_type": self._transition_type(old_action, new_action),
+                    "expanded_from_repair_success": bool(repair_trace.get("repair_success", False)),
                 }
                 heapq.heappush(queue, (priority, steps + 1, next(counter), next_state_tuple))
 
@@ -767,6 +771,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                     "abstract": "abstract",
                     "retain": "retain",
                 },
+                "failure_aware_repair": self._failure_aware_diagnostics(utility_estimator),
                 **anchor_metadata,
             }
         )
@@ -1094,6 +1099,46 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         return {
             "cloud_calls": getattr(utility_estimator, "cloud_calls", None),
             "cache_hits": getattr(utility_estimator, "cache_hits", None),
+        }
+
+    @staticmethod
+    def _failure_aware_trace_details(policy: AllocationPolicy) -> dict[str, Any]:
+        details = policy.utility.details if policy.utility is not None else {}
+        if not isinstance(details, dict) or "repair_success" not in details:
+            return {}
+        return {
+            key: details.get(key)
+            for key in (
+                "baseline_utility",
+                "baseline_utility_pass",
+                "refiner_called",
+                "refiner_skip_reason",
+                "refiner_changed_answer",
+                "repair_success",
+                "redact_equivalent_rate",
+                "redact_equivalent_count",
+                "full_pii_denominator",
+            )
+        }
+
+    @classmethod
+    def _failure_aware_diagnostics(cls, utility_estimator: Any) -> dict[str, Any] | None:
+        diagnostics = cls._utility_diagnostics(utility_estimator)
+        if not diagnostics.get("failure_aware_repair"):
+            return None
+        return {
+            key: diagnostics.get(key)
+            for key in (
+                "failure_aware_repair",
+                "repair_utility_threshold",
+                "phase2_refine_min_redact_rate",
+                "max_phase2_refiner_calls_per_item",
+                "failure_aware_refiner_calls",
+                "failure_aware_repair_successes",
+                "failure_aware_skipped_baseline_pass",
+                "failure_aware_skipped_low_redact",
+                "failure_aware_skipped_budget",
+            )
         }
 
     @staticmethod

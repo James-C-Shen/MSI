@@ -8,6 +8,7 @@ from typing import Any
 
 from te_msi.allocation.cloud_observation import SourceReconstructedCloudBoundaryMaterializer
 from te_msi.allocation.exposure_estimator import BaseExposureEstimator
+from te_msi.allocation.actions import InformationAction
 from te_msi.allocation.policy_library import AllRetainPolicy, build_policy_from_rule
 from te_msi.allocation.schemas import AllocationPolicy, CloudObservation, ExposureEstimate, UtilityEstimate
 from te_msi.allocation.utility_estimator import BaseUtilityEstimator
@@ -101,7 +102,17 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         information_units: list[dict[str, Any]] | None = None,
         dataset: str | None = None,
         options: list[Any] | None = None,
+        failure_aware_repair: bool = False,
+        repair_utility_threshold: float = 0.8,
+        phase2_refine_min_redact_rate: float = 0.0,
+        max_phase2_refiner_calls_per_item: int = 0,
     ) -> None:
+        if not 0.0 <= float(repair_utility_threshold) <= 1.0:
+            raise ValueError("repair_utility_threshold must be in [0, 1]")
+        if not 0.0 <= float(phase2_refine_min_redact_rate) <= 1.0:
+            raise ValueError("phase2_refine_min_redact_rate must be in [0, 1]")
+        if int(max_phase2_refiner_calls_per_item) < 0:
+            raise ValueError("max_phase2_refiner_calls_per_item cannot be negative")
         self.row = row
         self.cloud_client = cloud_client
         self.reference_response = reference_response
@@ -114,9 +125,33 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         self.options = options or list((row.get("gold") or {}).get("options") or [])
         self.cache: dict[str, UtilityEstimate] = {}
         self.response_cache: dict[str, tuple[str, str]] = {}
+        self.failure_aware_repair = bool(failure_aware_repair)
+        self.repair_utility_threshold = float(repair_utility_threshold)
+        self.phase2_refine_min_redact_rate = float(phase2_refine_min_redact_rate)
+        self.max_phase2_refiner_calls_per_item = int(max_phase2_refiner_calls_per_item)
         self.cloud_calls = 0
         self.cache_hits = 0
         self.response_cache_hits = 0
+        self.failure_aware_refiner_calls = 0
+        self.failure_aware_repair_successes = 0
+        self.failure_aware_skipped_baseline_pass = 0
+        self.failure_aware_skipped_low_redact = 0
+        self.failure_aware_skipped_budget = 0
+
+    @staticmethod
+    def _redact_equivalent_rate(policy: AllocationPolicy) -> tuple[float, int, int]:
+        """Return the protected rate over the complete baseline-PII denominator."""
+        baseline_entities = [
+            unit for unit in policy.allocated_units
+            if bool((unit.metadata.get("source_unit") or {}).get("metadata", {}).get("baseline_entity"))
+        ]
+        denominator_units = baseline_entities or list(policy.allocated_units)
+        denominator = len(denominator_units)
+        protected = sum(
+            unit.action in {InformationAction.LOCAL, InformationAction.OBFUSCATE}
+            for unit in denominator_units
+        )
+        return (protected / denominator if denominator else 0.0, protected, denominator)
 
     def seed_response(self, policy: AllocationPolicy, response: str, request: str) -> None:
         self.response_cache[policy_state_key(policy)] = (response, request)
@@ -143,8 +178,23 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         else:
             response = self.cloud_client.generate(request)
             self.cloud_calls += 1
+        baseline_evaluation = evaluate_dataset_utility(
+            self.row,
+            response,
+            reference_response=self.reference_response,
+            open_judge=self.open_judge,
+        )
+        baseline_utility = float(baseline_evaluation["utility"])
+        baseline_pass = baseline_utility >= self.repair_utility_threshold
         final_response = response
-        if self.local_client is not None:
+        evaluation = baseline_evaluation
+        refiner_called = False
+        refiner_skip_reason = "local_refiner_disabled"
+        redact_rate, protected_count, pii_denominator = self._redact_equivalent_rate(policy)
+
+        if self.local_client is not None and not self.failure_aware_repair:
+            refiner_called = True
+            refiner_skip_reason = "legacy_always_refine"
             final_response = fuse_with_local_model(
                 local_model_client=self.local_client,
                 original_prompt=self.original_prompt or str(self.row.get("prompt", "")),
@@ -155,12 +205,54 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
                 dataset=self.dataset,
                 options=self.options,
             )
-        evaluation = evaluate_dataset_utility(
-            self.row,
-            final_response,
-            reference_response=self.reference_response,
-            open_judge=self.open_judge,
+            evaluation = evaluate_dataset_utility(
+                self.row,
+                final_response,
+                reference_response=self.reference_response,
+                open_judge=self.open_judge,
+            )
+        elif self.local_client is not None:
+            if baseline_pass:
+                self.failure_aware_skipped_baseline_pass += 1
+                refiner_skip_reason = "baseline_utility_passed"
+            elif redact_rate < self.phase2_refine_min_redact_rate:
+                self.failure_aware_skipped_low_redact += 1
+                refiner_skip_reason = "below_redact_gate"
+            elif (
+                self.max_phase2_refiner_calls_per_item
+                and self.failure_aware_refiner_calls >= self.max_phase2_refiner_calls_per_item
+            ):
+                self.failure_aware_skipped_budget += 1
+                refiner_skip_reason = "refiner_budget_exhausted"
+            else:
+                refiner_called = True
+                refiner_skip_reason = "called"
+                self.failure_aware_refiner_calls += 1
+                final_response = fuse_with_local_model(
+                    local_model_client=self.local_client,
+                    original_prompt=self.original_prompt or str(self.row.get("prompt", "")),
+                    task=self.task,
+                    information_units=self.information_units,
+                    allocation_policy=policy,
+                    cloud_response=response,
+                    dataset=self.dataset,
+                    options=self.options,
+                )
+                evaluation = evaluate_dataset_utility(
+                    self.row,
+                    final_response,
+                    reference_response=self.reference_response,
+                    open_judge=self.open_judge,
+                )
+
+        repair_success = bool(
+            self.failure_aware_repair
+            and refiner_called
+            and not baseline_pass
+            and float(evaluation["utility"]) >= self.repair_utility_threshold
         )
+        if repair_success:
+            self.failure_aware_repair_successes += 1
         estimate = UtilityEstimate(
             utility=float(evaluation["utility"]),
             details={
@@ -172,9 +264,19 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
                     else "reference_based_llm_judge"
                 ),
                 "evaluation": evaluation,
+                "baseline_evaluation": baseline_evaluation,
+                "baseline_utility": baseline_utility,
+                "baseline_utility_pass": baseline_pass,
                 "cloud_response": response,
                 "final_response": final_response,
-                "local_refined": self.local_client is not None,
+                "local_refined": refiner_called,
+                "refiner_called": refiner_called,
+                "refiner_skip_reason": refiner_skip_reason,
+                "refiner_changed_answer": final_response != response,
+                "repair_success": repair_success,
+                "redact_equivalent_rate": redact_rate,
+                "redact_equivalent_count": protected_count,
+                "full_pii_denominator": pii_denominator,
                 "minimal_cloud_request": request,
                 "state_key": key,
             },
@@ -186,6 +288,15 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         return {
             "cloud_calls": self.cloud_calls,
             "local_refine_calls": self.local_client.generate_count if self.local_client is not None else 0,
+            "failure_aware_repair": self.failure_aware_repair,
+            "repair_utility_threshold": self.repair_utility_threshold,
+            "phase2_refine_min_redact_rate": self.phase2_refine_min_redact_rate,
+            "max_phase2_refiner_calls_per_item": self.max_phase2_refiner_calls_per_item,
+            "failure_aware_refiner_calls": self.failure_aware_refiner_calls,
+            "failure_aware_repair_successes": self.failure_aware_repair_successes,
+            "failure_aware_skipped_baseline_pass": self.failure_aware_skipped_baseline_pass,
+            "failure_aware_skipped_low_redact": self.failure_aware_skipped_low_redact,
+            "failure_aware_skipped_budget": self.failure_aware_skipped_budget,
             "cache_hits": self.cache_hits,
             "response_cache_hits": self.response_cache_hits,
             "cache_entries": len(self.cache),

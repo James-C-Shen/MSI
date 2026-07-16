@@ -64,6 +64,26 @@ class AbstractOrRetainUtility:
         })
 
 
+class RepairedInitialStateUtility:
+    def estimate(self, cloud_observation, policy) -> UtilityEstimate:
+        del cloud_observation
+        repaired = policy.allocated_units[0].action == InformationAction.OBFUSCATE
+        return UtilityEstimate(
+            utility=1.0 if repaired else 0.0,
+            details={
+                "baseline_utility": 0.0,
+                "baseline_utility_pass": False,
+                "refiner_called": repaired,
+                "refiner_skip_reason": "called" if repaired else "below_redact_gate",
+                "refiner_changed_answer": repaired,
+                "repair_success": repaired,
+                "redact_equivalent_rate": 1.0 if repaired else 0.0,
+                "redact_equivalent_count": 1 if repaired else 0,
+                "full_pii_denominator": 1,
+            },
+        )
+
+
 class AnchorUtility:
     def __init__(self, retain_utility: float, *, fail_on_retain: bool = False) -> None:
         self.retain_utility = retain_utility
@@ -316,6 +336,34 @@ def test_operationalize_search_retains_multiple_fast_tie_candidates() -> None:
         "abstract",
         "retain",
     ]
+
+
+def test_repaired_state_expands_search_successors() -> None:
+    task = {"task_type": "open_ended_chat", "instruction": "answer"}
+    unit = {
+        "id": "I1",
+        "raw_content": "Alice",
+        "semantic_category": "person_name",
+        "privacy_risk": 0.95,
+        "task_dependency": 0.05,
+        "metadata": {"baseline_entity": True},
+    }
+    candidates = ActionCandidateGenerator().generate([unit], task)
+    policy = OperationalizePriorityQueueSearcher(
+        max_evaluations=2,
+        candidate_top_k=2,
+    ).search(
+        task=task,
+        units=[unit],
+        candidates=candidates,
+        exposure_estimator=PlaceholderExposureEstimator(),
+        utility_estimator=RepairedInitialStateUtility(),
+        utility_threshold=0.8,
+    )
+
+    trace = policy.metadata["search_trace"]
+    assert trace[0]["failure_aware_repair"]["repair_success"] is True
+    assert trace[1]["expanded_from_repair_success"] is True
 
 
 def _anchor_search(utility, *, enabled: bool, candidate_top_k: int = 1):
