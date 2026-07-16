@@ -67,6 +67,13 @@ def _policy() -> AllocationPolicy:
     )
 
 
+def _policy_with_action(action: InformationAction, request: str) -> AllocationPolicy:
+    policy = _policy()
+    policy.allocated_units[0].action = action
+    policy.exposure = ExposureEstimate(0.1, {"minimal_cloud_request": request})
+    return policy
+
+
 def test_openai_cloud_client_uses_requested_model() -> None:
     client = FakeOpenAI()
     model = OpenAIChatModelClient(api_key="test", model="gpt-4.1-nano", client=client)
@@ -133,6 +140,85 @@ def test_search_utility_scores_local_refined_response() -> None:
     assert result.details["final_response"] == "Option B"
     assert result.details["evaluation"]["predicted_choice_label"] == "B"
     assert local.generate_count == 1
+
+
+def test_failure_aware_repair_only_calls_refiner_after_baseline_failure() -> None:
+    row = {
+        "dataset": "casehold",
+        "prompt": "Choose an answer.",
+        "task": {"task_type": "legal_holding_selection", "instruction": "choose"},
+        "gold": {"options": ["Option A", "Option B"], "correct_choice": 1},
+        "information_units": [{"id": "I1", "raw_content": "Alice", "span": [0, 5]}],
+    }
+    cloud = type("Cloud", (), {"generate": lambda self, request: "Option A"})()
+    local = FakeLocalClient()
+    estimator = CloudSearchUtilityEstimator(
+        row,
+        cloud,
+        local_client=local,
+        original_prompt=row["prompt"],
+        task=row["task"],
+        information_units=row["information_units"],
+        failure_aware_repair=True,
+        repair_utility_threshold=0.8,
+        phase2_refine_min_redact_rate=0.7,
+        max_phase2_refiner_calls_per_item=1,
+    )
+
+    repaired = estimator.estimate(CloudObservation({}, [], {}), _policy())
+    assert repaired.utility == 1.0
+    assert repaired.details["baseline_utility"] == 0.0
+    assert repaired.details["refiner_called"] is True
+    assert repaired.details["repair_success"] is True
+    assert repaired.details["redact_equivalent_rate"] == 1.0
+    assert repaired.details["full_pii_denominator"] == 1
+
+    budget_skipped = estimator.estimate(
+        CloudObservation({}, [], {}),
+        _policy_with_action(InformationAction.LOCAL, "local-only request"),
+    )
+    assert budget_skipped.utility == 0.0
+    assert budget_skipped.details["refiner_called"] is False
+    assert budget_skipped.details["refiner_skip_reason"] == "refiner_budget_exhausted"
+    assert local.generate_count == 1
+    assert estimator.diagnostics()["failure_aware_repair_successes"] == 1
+    assert estimator.diagnostics()["failure_aware_skipped_budget"] == 1
+
+
+def test_failure_aware_repair_skips_passing_and_low_redact_states() -> None:
+    row = {
+        "dataset": "casehold",
+        "prompt": "Choose an answer.",
+        "task": {"task_type": "legal_holding_selection", "instruction": "choose"},
+        "gold": {"options": ["Option A", "Option B"], "correct_choice": 1},
+        "information_units": [{"id": "I1", "raw_content": "Alice", "span": [0, 5]}],
+    }
+    local = FakeLocalClient()
+    passing = CloudSearchUtilityEstimator(
+        row,
+        type("Cloud", (), {"generate": lambda self, request: "Option B"})(),
+        local_client=local,
+        failure_aware_repair=True,
+        repair_utility_threshold=0.8,
+    )
+    passing_result = passing.estimate(CloudObservation({}, [], {}), _policy())
+    assert passing_result.details["refiner_skip_reason"] == "baseline_utility_passed"
+    assert local.generate_count == 0
+
+    low_redact = CloudSearchUtilityEstimator(
+        row,
+        type("Cloud", (), {"generate": lambda self, request: "Option A"})(),
+        local_client=local,
+        failure_aware_repair=True,
+        repair_utility_threshold=0.8,
+        phase2_refine_min_redact_rate=0.7,
+    )
+    low_redact_result = low_redact.estimate(
+        CloudObservation({}, [], {}),
+        _policy_with_action(InformationAction.ABSTRACT, "abstract request"),
+    )
+    assert low_redact_result.details["refiner_skip_reason"] == "below_redact_gate"
+    assert local.generate_count == 0
 
 
 def test_search_utility_seeded_response_is_reported_as_response_cache_hit() -> None:
