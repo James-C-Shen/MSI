@@ -6,14 +6,14 @@ import hashlib
 import json
 from typing import Any
 
-from te_msi.allocation.cloud_observation import CloudObservationBuilder
+from te_msi.allocation.cloud_observation import SourceReconstructedCloudBoundaryMaterializer
 from te_msi.allocation.exposure_estimator import BaseExposureEstimator
 from te_msi.allocation.policy_library import AllRetainPolicy, build_policy_from_rule
 from te_msi.allocation.schemas import AllocationPolicy, CloudObservation, ExposureEstimate, UtilityEstimate
 from te_msi.allocation.utility_estimator import BaseUtilityEstimator
 from te_msi.baseline.operationalize_utility import OperationalizeOpenUtilityJudge, evaluate_dataset_utility
 from te_msi.exposure.fast_tie import FastTIEEstimator
-from te_msi.pipeline.action_comparison import build_source_reconstructed_cloud_request
+from te_msi.pipeline.request_emission import enforce_cloud_boundary_consistency
 from te_msi.pipeline.result_fusion import fuse_with_local_model
 
 
@@ -43,16 +43,24 @@ class FastTIESearchExposureEstimator(BaseExposureEstimator):
         self.instruction = instruction
         self.dataset = dataset
         self.options = options or []
+        self.boundary_materializer = SourceReconstructedCloudBoundaryMaterializer(
+            original_prompt=original_prompt,
+            dataset=dataset,
+            options=self.options,
+        )
         self.calls = 0
 
+    def materialize_boundary(
+        self,
+        task: dict[str, Any],
+        policy: AllocationPolicy,
+    ) -> tuple[Any, CloudObservation]:
+        return self.boundary_materializer.materialize(task=task, policy=policy)
+
     def estimate(self, cloud_observation: CloudObservation, policy: AllocationPolicy) -> ExposureEstimate:
-        request = build_source_reconstructed_cloud_request(
-            self.original_prompt,
-            self.task,
-            policy.allocated_units,
-            self.instruction,
-            dataset=self.dataset,
-            options=self.options,
+        request = cloud_observation.request_text
+        boundary = enforce_cloud_boundary_consistency(
+            policy, cloud_observation, request, cloud_observation.emission_manifest,
         )
         result = self.estimator.estimate(
             task=self.task,
@@ -60,6 +68,7 @@ class FastTIESearchExposureEstimator(BaseExposureEstimator):
             allocation_policy=policy,
             cloud_observation=cloud_observation,
             minimal_cloud_request=request,
+            emission_manifest=cloud_observation.emission_manifest,
         )
         self.calls += 1
         return ExposureEstimate(
@@ -67,6 +76,12 @@ class FastTIESearchExposureEstimator(BaseExposureEstimator):
             details={
                 "fast_tie": result.to_dict(),
                 "minimal_cloud_request": request,
+                "request_hash": cloud_observation.request_hash,
+                "request_mode": cloud_observation.request_mode,
+                "request_emission_manifest": [
+                    record.to_dict() for record in cloud_observation.emission_manifest
+                ],
+                "request_emission_consistency": boundary.to_dict(),
             },
         )
 
@@ -115,6 +130,11 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         request = str(exposure_details.get("minimal_cloud_request", ""))
         if not request:
             raise ValueError("Fast-TIE exposure evaluation must run before cloud utility evaluation")
+        if cloud_observation.request_text != request:
+            raise ValueError("Cloud utility and Fast-TIE must use the same CloudRequestArtifact")
+        boundary = exposure_details.get("request_emission_consistency")
+        if not isinstance(boundary, dict) or not boundary.get("valid"):
+            raise ValueError("Cloud utility requires a boundary-validated Fast-TIE request")
         seeded = self.response_cache.get(key)
         if seeded is not None:
             self.response_cache_hits += 1
@@ -144,6 +164,13 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         estimate = UtilityEstimate(
             utility=float(evaluation["utility"]),
             details={
+                "estimator": str(evaluation.get("estimator") or "operationalize_end_task_utility"),
+                "is_end_task_utility": True,
+                "utility_evidence_type": (
+                    "official_end_task_metric"
+                    if self.dataset in {"medqa", "casehold"}
+                    else "reference_based_llm_judge"
+                ),
                 "evaluation": evaluation,
                 "cloud_response": response,
                 "final_response": final_response,
@@ -178,14 +205,12 @@ def build_all_retain_reference(
     task = task_override or row["task"]
     units = units_override or row["information_units"]
     policy = build_policy_from_rule(AllRetainPolicy(), task, units, candidates)
-    observation = CloudObservationBuilder().build(task, policy.allocated_units)
-    request = build_source_reconstructed_cloud_request(
-        str(row["prompt"]),
-        task,
-        policy.allocated_units,
-        str(row["instruction"]),
+    materializer = SourceReconstructedCloudBoundaryMaterializer(
+        original_prompt=str(row["prompt"]),
         dataset=dataset_override or str(row.get("dataset", "")),
         options=options_override or list((row.get("gold") or {}).get("options") or []),
     )
+    artifact, observation = materializer.materialize(task=task, policy=policy)
+    request = artifact.request_text
     response = cloud_client.generate(request)
     return response, policy, observation, request

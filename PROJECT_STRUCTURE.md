@@ -12,7 +12,8 @@ TE-MSI (Task-driven True Exposure-aware Minimum Sufficient Information) 是一�
 → 构建隐私过滤后的云端观测 → 云端 LLM 推理 → 本地融合 → 最终输出
 ```
 
-论文的核心理念：不是"保护所有敏感信息"，而是"只上传 Task 必需的信息"。
+论文的核心理念：在端到端任务效用约束下，选择 TIE 最低的云端可见表示；
+“minimum” 指暴露度而不是 Information Unit 数量。
 Dependency 不是 IU 的固有属性，而是 **Task-conditioned** 的。
 
 ---
@@ -87,7 +88,8 @@ MSI/
 │   │
 │   ├── allocation/             # (5) 动作分配层 (NEW)
 │   │   ├── actions.py          # InformationAction 枚举 (LOCAL/ABSTRACT/OBFUSCATE/RETAIN)
-│   │   ├── schemas.py          # ActionCandidate, AllocationPolicy, TEMSIPipelineResult
+│   │   ├── schemas.py          # AllocationPolicy, MSI outcome/representation, Pipeline result
+│   │   ├── msi_representation.py # 从正式搜索结果和实际云边界物化 MSI
 │   │   ├── candidate_generator.py  # 为每个 IU 生成 4 种动作候选
 │   │   ├── searcher.py         # BootstrapConstrainedActionSearcher (规则策略)
 │   │   ├── transforms.py       # 变换引擎 (500行, 50+ 类别特定策略)

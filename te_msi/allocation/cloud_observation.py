@@ -1,16 +1,53 @@
-"""Cloud observation construction from allocated information units."""
+"""Cloud-boundary materialization and observation compatibility adapters."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
+import warnings
 
-from te_msi.allocation.actions import InformationAction
-from te_msi.allocation.schemas import AllocatedInformationUnit, CloudObservation
-from te_msi.categories import normalize_semantic_category
+from te_msi.allocation.schemas import AllocationPolicy, AllocatedInformationUnit, CloudObservation
+from te_msi.pipeline.request_builder import CloudRequestBuilder, RequestMode
+from te_msi.pipeline.request_emission import CloudRequestArtifact
 
 
 class CloudObservationBuilder:
-    """Build the privacy-filtered observation visible to the cloud model."""
+    """Construct observations only after the final request is materialized."""
+
+    def from_request_artifact(
+        self,
+        *,
+        task: dict[str, Any],
+        artifact: CloudRequestArtifact,
+        allocated_units: list[AllocatedInformationUnit],
+    ) -> CloudObservation:
+        return CloudObservation.from_request_artifact(
+            task=task,
+            artifact=artifact,
+            allocated_units=allocated_units,
+        )
+
+    def build_logical_observation(
+        self,
+        task: dict[str, Any],
+        allocated_units: list[AllocatedInformationUnit],
+    ) -> CloudObservation:
+        """Deprecated pre-request compatibility view backed by a minimal artifact."""
+
+        artifact = CloudRequestBuilder().build(
+            task=task,
+            allocated_units=allocated_units,
+            mode=RequestMode.MINIMAL,
+            strict_validation=False,
+        )
+        observation = self.from_request_artifact(
+            task=task,
+            artifact=artifact,
+            allocated_units=allocated_units,
+        )
+        metadata = dict(observation.metadata)
+        metadata["request_boundary_source"] = "logical_pre_request_legacy"
+        return replace(observation, metadata=metadata)
 
     def build(
         self,
@@ -18,33 +55,95 @@ class CloudObservationBuilder:
         allocated_units: list[AllocatedInformationUnit],
         metadata: dict[str, Any] | None = None,
     ) -> CloudObservation:
-        visible_units: list[dict[str, Any]] = []
-        action_counts = {action.value: 0 for action in InformationAction}
-        for unit in allocated_units:
-            action_counts[unit.action.value] += 1
-            if not unit.visible_to_cloud:
-                continue
-            visible_units.append(
-                {
-                    "id": unit.unit_id,
-                    "semantic_category": normalize_semantic_category(
-                        unit.semantic_category,
-                        text=str(unit.raw_content or ""),
-                        domain=task.get("domain"),
-                        task_type=task.get("task_type"),
-                    ),
-                    "content": unit.transformed_content or "",
-                    "action": unit.action.value,
-                    "privacy_risk": float(unit.privacy_risk),
-                    "task_dependency": float(unit.task_dependency),
-                }
-            )
+        warnings.warn(
+            "CloudObservationBuilder.build() is deprecated; materialize a "
+            "CloudRequestArtifact and call from_request_artifact().",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        observation = self.build_logical_observation(task, allocated_units)
+        if not metadata:
+            return observation
+        merged = dict(observation.metadata)
+        merged["omitted_untrusted_metadata_fields"] = sorted(map(str, metadata))
+        return replace(observation, metadata=merged)
 
-        merged_metadata = {
-            "num_total_units": len(allocated_units),
-            "num_visible_units": len(visible_units),
-            "actions": action_counts,
-        }
-        if metadata:
-            merged_metadata.update(metadata)
-        return CloudObservation(task=dict(task), visible_information_units=visible_units, metadata=merged_metadata)
+
+class BaseCloudBoundaryMaterializer:
+    def materialize(
+        self,
+        *,
+        task: dict[str, Any],
+        policy: AllocationPolicy,
+    ) -> tuple[CloudRequestArtifact, CloudObservation]:
+        raise NotImplementedError
+
+
+class MinimalCloudBoundaryMaterializer(BaseCloudBoundaryMaterializer):
+    def __init__(self, builder: CloudRequestBuilder | None = None) -> None:
+        self.builder = builder or CloudRequestBuilder()
+
+    def materialize(
+        self,
+        *,
+        task: dict[str, Any],
+        policy: AllocationPolicy,
+    ) -> tuple[CloudRequestArtifact, CloudObservation]:
+        artifact = self.builder.build(
+            task=task,
+            allocated_units=policy.allocated_units,
+            mode=RequestMode.MINIMAL,
+            strict_validation=True,
+        )
+        observation = CloudObservation.from_request_artifact(
+            task=task,
+            artifact=artifact,
+            allocated_units=policy.allocated_units,
+        )
+        return artifact, observation
+
+
+class SourceReconstructedCloudBoundaryMaterializer(BaseCloudBoundaryMaterializer):
+    def __init__(
+        self,
+        *,
+        original_prompt: str,
+        dataset: str | None = None,
+        options: list[Any] | tuple[Any, ...] | None = None,
+        local_placeholder_style: str = "generic",
+        strict_overlap: bool = False,
+        resolve_crossing_overlaps: bool = True,
+        builder: CloudRequestBuilder | None = None,
+    ) -> None:
+        self.original_prompt = original_prompt
+        self.dataset = dataset
+        self.options = tuple(str(value) for value in (options or ()))
+        self.local_placeholder_style = local_placeholder_style
+        self.strict_overlap = strict_overlap
+        self.resolve_crossing_overlaps = resolve_crossing_overlaps
+        self.builder = builder or CloudRequestBuilder()
+
+    def materialize(
+        self,
+        *,
+        task: dict[str, Any],
+        policy: AllocationPolicy,
+    ) -> tuple[CloudRequestArtifact, CloudObservation]:
+        artifact = self.builder.build(
+            task=task,
+            allocated_units=policy.allocated_units,
+            mode=RequestMode.SOURCE_RECONSTRUCTED,
+            original_prompt=self.original_prompt,
+            dataset=self.dataset,
+            options=self.options,
+            local_placeholder_style=self.local_placeholder_style,
+            strict_overlap=self.strict_overlap,
+            resolve_crossing_overlaps=self.resolve_crossing_overlaps,
+            strict_validation=True,
+        )
+        observation = CloudObservation.from_request_artifact(
+            task=task,
+            artifact=artifact,
+            allocated_units=policy.allocated_units,
+        )
+        return artifact, observation

@@ -7,6 +7,7 @@ from te_msi.allocation.schemas import AllocatedInformationUnit, AllocationPolicy
 from te_msi.allocation.actions import InformationAction
 from te_msi.baseline.operationalize_search import CloudSearchUtilityEstimator
 from te_msi.pipeline.model_client import OpenAIChatModelClient
+from te_msi.pipeline.request_builder import CloudRequestBuilder
 
 
 class FakeCompletions:
@@ -63,7 +64,26 @@ def _policy() -> AllocationPolicy:
                 metadata={"source_unit": {"id": "I1", "raw_content": "Alice"}},
             )
         ],
-        exposure=ExposureEstimate(0.1, {"minimal_cloud_request": "transformed"}),
+        exposure=ExposureEstimate(0.1, {
+            "minimal_cloud_request": "transformed",
+            "request_emission_consistency": {"valid": True},
+        }),
+    )
+
+
+def _observation(policy: AllocationPolicy) -> CloudObservation:
+    artifact = CloudRequestBuilder().build(
+        task={"task_type": "legal_holding_selection"},
+        allocated_units=policy.allocated_units,
+    )
+    policy.exposure.details.update({
+        "minimal_cloud_request": artifact.request_text,
+        "request_emission_consistency": artifact.validation.to_dict(),
+    })
+    return CloudObservation.from_request_artifact(
+        task={"task_type": "legal_holding_selection"},
+        artifact=artifact,
+        allocated_units=policy.allocated_units,
     )
 
 
@@ -126,7 +146,7 @@ def test_search_utility_scores_local_refined_response() -> None:
         information_units=row["information_units"],
     )
     policy = _policy()
-    observation = CloudObservation({}, [], {})
+    observation = _observation(policy)
     result = estimator.estimate(observation, policy)
     assert result.utility == 1.0
     assert result.details["cloud_response"] == "Option A"
@@ -151,7 +171,7 @@ def test_search_utility_seeded_response_is_reported_as_response_cache_hit() -> N
     policy = _policy()
     estimator.seed_response(policy, "Option B", "seeded request")
 
-    result = estimator.estimate(CloudObservation({}, [], {}), policy)
+    result = estimator.estimate(_observation(policy), policy)
 
     assert result.utility == 1.0
     assert estimator.diagnostics()["cloud_calls"] == 0

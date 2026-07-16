@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the first-version TE-MSI end-cloud cooperative inference pipeline."""
+"""Run the boundary-validated TE-MSI end-cloud inference pipeline."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from te_msi.pipeline.te_msi_pipeline import TEMSIPipeline  # noqa: E402
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the TE-MSI pipeline skeleton")
+    parser = argparse.ArgumentParser(description="Run the boundary-validated TE-MSI pipeline")
     parser.add_argument("--prompt", required=True)
     parser.add_argument("--task-type", required=True)
     parser.add_argument("--instruction", required=True)

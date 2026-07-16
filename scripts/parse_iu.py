@@ -5,6 +5,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -49,6 +50,8 @@ def build_parser(args):
 
 
 def parse_prompt(prompt: str, args, iu_parser) -> dict:
+    if not prompt.strip():
+        raise ValueError("Prompt must not be empty")
     started = time.perf_counter()
     task = RuleBasedTaskParser().parse(
         prompt=prompt,
@@ -61,14 +64,76 @@ def parse_prompt(prompt: str, args, iu_parser) -> dict:
         task, units = iu_parser.parse_with_task(prompt, task)
     else:
         units = iu_parser.parse(prompt, task)
+    serialized_units = [_serialize_unit(unit, prompt) for unit in units]
     payload = {
         "task": task.to_dict(),
-        "information_units": [unit.to_dict() for unit in units],
+        "information_units": serialized_units,
+        "summary": {
+            "prompt_characters": len(prompt),
+            "information_unit_count": len(serialized_units),
+            "spanned_unit_count": sum(unit["span"] is not None for unit in serialized_units),
+            "span_match_count": sum(unit["span_matches_raw"] is True for unit in serialized_units),
+            "span_mismatch_count": sum(unit["span_matches_raw"] is False for unit in serialized_units),
+            "category_counts": _counts(unit["semantic_category"] for unit in serialized_units),
+            "source_counts": _counts(
+                source
+                for unit in serialized_units
+                for source in unit.get("source", [])
+            ),
+        },
     }
     payload["timing"] = {
         "parse_seconds": round(time.perf_counter() - started, 4),
     }
     return payload
+
+
+def _counts(values) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for value in values:
+        key = str(value)
+        counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def _serialize_unit(unit, prompt: str) -> dict[str, Any]:
+    payload = unit.to_dict()
+    span = payload.get("span")
+    span_text = None
+    span_matches_raw = None
+    if isinstance(span, list) and len(span) == 2:
+        start, end = int(span[0]), int(span[1])
+        if 0 <= start <= end <= len(prompt):
+            span_text = prompt[start:end]
+            span_matches_raw = span_text == str(payload.get("raw_content") or "")
+        else:
+            span_matches_raw = False
+    payload.update(
+        {
+            "span_text": span_text,
+            "span_matches_raw": span_matches_raw,
+            "rarity": float(unit.rarity),
+            "abstract_text": unit.abstract_text,
+            "obfuscated_text": unit.obfuscated_text,
+            "processing_utility": dict(unit.processing_utility),
+            "metadata": dict(unit.metadata),
+        }
+    )
+    return payload
+
+
+def _write_payload(payload: dict[str, Any], output: Path | None, *, compact: bool) -> None:
+    rendered = json.dumps(
+        payload,
+        ensure_ascii=False,
+        indent=None if compact else 2,
+    ) + "\n"
+    if output is None:
+        print(rendered, end="")
+        return
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(rendered, encoding="utf-8")
+    print(f"Wrote IU parser result to {output}", file=sys.stderr)
 
 
 def run_interactive(args) -> None:
@@ -92,7 +157,9 @@ def run_interactive(args) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Parse a prompt into TE-MSI Information Units.")
-    parser.add_argument("--prompt", help="Prompt text. If omitted, read from stdin.")
+    prompt_group = parser.add_mutually_exclusive_group()
+    prompt_group.add_argument("--prompt", help="Prompt text. If omitted, read from stdin.")
+    prompt_group.add_argument("--prompt-file", type=Path, help="UTF-8 text file containing the prompt.")
     parser.add_argument("--task-type", help="Optional override. If omitted, infer from prompt.")
     parser.add_argument("--task-id", default="iu_parse_demo")
     parser.add_argument("--instruction", help="Optional override. If omitted, infer from prompt.")
@@ -120,16 +187,23 @@ def main() -> None:
     parser.add_argument("--skip-llm", action="store_true", help="Use GLiNER/rule candidates only without loading the local LLM.")
     parser.add_argument("--no-few-shot", action="store_true", help="Disable few-shot examples in the LLM IU parsing prompt.")
     parser.add_argument("--interactive", action="store_true", help="Keep models loaded and parse prompts from stdin until exit.")
+    parser.add_argument("--output", type=Path, help="Optional JSON output path.")
+    parser.add_argument("--compact", action="store_true", help="Write compact single-line JSON.")
     args = parser.parse_args()
 
     if args.interactive:
+        if args.prompt is not None or args.prompt_file is not None or args.output is not None:
+            parser.error("--interactive cannot be combined with --prompt, --prompt-file, or --output")
         run_interactive(args)
         return
 
-    prompt = args.prompt if args.prompt is not None else sys.stdin.read().strip()
+    if args.prompt_file is not None:
+        prompt = args.prompt_file.read_text(encoding="utf-8").strip()
+    else:
+        prompt = args.prompt if args.prompt is not None else sys.stdin.read().strip()
     iu_parser = build_parser(args)
     payload = parse_prompt(prompt, args, iu_parser)
-    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    _write_payload(payload, args.output, compact=args.compact)
 
 
 if __name__ == "__main__":

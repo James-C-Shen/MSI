@@ -7,6 +7,7 @@ import warnings
 from te_msi.categories import normalize_information_units, summarize_category_normalization
 from te_msi.parser.legal_casehold_parser import LegalCaseHOLDTemplateParser
 from te_msi.parser.legal_parser import GenericLegalParser, LegalDomainDetector
+from te_msi.parser.gliner_policy import AdaptiveGLiNERPolicy
 from te_msi.parser.merger import InformationUnitMergerValidator
 from te_msi.parser.medical_template_parser import MedicalTemplateParser
 from te_msi.parser.regex_extractor import RegexInformationExtractor
@@ -39,6 +40,7 @@ class InformationUnitPipeline:
     generic_legal_parser: GenericLegalParser = field(default_factory=GenericLegalParser)
     strict_category_normalization: bool = False
     max_unknown_category_rate: float = 0.01
+    gliner_policy: AdaptiveGLiNERPolicy = field(default_factory=AdaptiveGLiNERPolicy)
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.max_unknown_category_rate <= 1.0:
@@ -76,13 +78,13 @@ class InformationUnitPipeline:
             legal_task, legal_units = self.generic_legal_parser.parse(prompt, task)
             regex_units = self.regex_extractor.parse(prompt, legal_task)
             regex_units = [unit for unit in regex_units if unit.semantic_category != "prompt_content"]
-            gliner_units = self.gliner_extractor.parse(prompt, legal_task) if self.gliner_extractor is not None else []
+            gliner_units = self._extract_gliner(prompt, legal_task, legal_units + regex_units)
             units = self.merger.merge(prompt, legal_units + regex_units, gliner_units, [])
             return self._normalize_output(legal_task, units)
 
         local_task = self._infer_local_task(prompt, task)
         regex_units = self.regex_extractor.parse(prompt, local_task)
-        gliner_units = self.gliner_extractor.parse(prompt, local_task) if self.gliner_extractor is not None else []
+        gliner_units = self._extract_gliner(prompt, local_task, regex_units)
         candidates = self.merger.merge(prompt, regex_units, gliner_units, [])
 
         semantic_task = local_task
@@ -95,6 +97,32 @@ class InformationUnitPipeline:
 
         units = self.merger.merge(prompt, regex_units, gliner_units, semantic_units)
         return self._normalize_output(semantic_task, units)
+
+    def _extract_gliner(
+        self,
+        prompt: str,
+        task: Task,
+        deterministic_units: list[InformationUnit],
+    ) -> list[InformationUnit]:
+        if self.gliner_extractor is None:
+            task.metadata["gliner_invocation"] = {
+                "invoked": False,
+                "reason": "backend_disabled",
+                "deterministic_unit_count": len(deterministic_units),
+                "precise_unit_count": 0,
+                "model_call_count": 0,
+            }
+            return []
+        decision = self.gliner_policy.decide(prompt, task, deterministic_units)
+        task.metadata["gliner_invocation"] = {**decision.to_dict(), "model_call_count": 0}
+        if not decision.invoke:
+            return []
+        units = self.gliner_extractor.parse(prompt, task)
+        prediction_metadata = getattr(self.gliner_extractor, "last_prediction_metadata", {}) or {}
+        task.metadata["gliner_invocation"]["model_call_count"] = int(
+            prediction_metadata.get("window_count", 1)
+        )
+        return units
 
     def _normalize_output(self, task: Task, units: list[InformationUnit]) -> tuple[Task, list[InformationUnit]]:
         normalized = normalize_information_units(

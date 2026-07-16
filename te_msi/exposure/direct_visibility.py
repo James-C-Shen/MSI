@@ -16,6 +16,10 @@ import difflib
 import re
 from typing import Any
 
+from te_msi.allocation.actions import (
+    InformationAction,
+    normalize_action as normalize_information_action,
+)
 from te_msi.categories import normalize_semantic_category
 from te_msi.exposure.utils import (
     clamp,
@@ -24,38 +28,13 @@ from te_msi.exposure.utils import (
 )
 
 
-VALID_ACTIONS = {
-    "local",
-    "abstract",
-    "obfuscate",
-    "retain",
-}
+VALID_ACTIONS = {action.value for action in InformationAction}
 
 
 # Stable behavior contract for the request-boundary-aware estimator. Bumping
 # this value requires a corresponding acceptance review; it is intentionally
 # independent of the broader Fast-TIE estimator version.
 DIRECT_VISIBILITY_ESTIMATOR_VERSION = "direct_visibility_v2"
-
-
-ACTION_ALIASES = {
-    "0": "local",
-    "1": "abstract",
-    "2": "obfuscate",
-    "3": "retain",
-
-    "cloud": "retain",
-
-    "action.local": "local",
-    "action.abstract": "abstract",
-    "action.obfuscate": "obfuscate",
-    "action.retain": "retain",
-
-    "informationaction.local": "local",
-    "informationaction.abstract": "abstract",
-    "informationaction.obfuscate": "obfuscate",
-    "informationaction.retain": "retain",
-}
 
 
 DIRECT_VISIBILITY_PRIORS = {
@@ -211,17 +190,14 @@ def parse_bool(
 
 
 def normalize_action(value: Any) -> str:
-    """Normalize enum, integer, and string action representations."""
+    """Return a canonical action while preserving unknown-action auditing."""
 
-    if hasattr(value, "value"):
-        value = value.value
-
-    normalized = str(value or "local").strip().lower()
-
-    return ACTION_ALIASES.get(
-        normalized,
-        normalized,
-    )
+    try:
+        return normalize_information_action(value).value
+    except ValueError:
+        if hasattr(value, "value"):
+            value = value.value
+        return str(value).strip().lower()
 
 
 def _raw_content(

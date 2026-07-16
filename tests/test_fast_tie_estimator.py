@@ -2,11 +2,11 @@ import json
 import math
 
 from te_msi.allocation.candidate_generator import ActionCandidateGenerator
-from te_msi.allocation.cloud_observation import CloudObservationBuilder
+from te_msi.allocation.schemas import CloudObservation
 from te_msi.allocation.policy_library import BootstrapPolicyWrapper, build_policy_from_rule
 from te_msi.exposure.config import FastTIEConfig
 from te_msi.exposure.fast_tie import FastTIEEstimator, combine_unit_exposure
-from te_msi.pipeline.te_msi_pipeline import build_minimal_cloud_request
+from te_msi.pipeline.request_builder import CloudRequestBuilder
 
 
 class FakeSimilarityBackend:
@@ -149,10 +149,18 @@ def test_current_medical_bootstrap_unit_features_and_candidate_precompute():
     ]
     candidates = ActionCandidateGenerator().generate(units, task)
     allocation = build_policy_from_rule(BootstrapPolicyWrapper(), task, units, candidates)
-    observation = CloudObservationBuilder().build(task, allocation.allocated_units)
-    request = build_minimal_cloud_request(observation, task["instruction"])
+    artifact = CloudRequestBuilder().build(
+        task=task, allocated_units=allocation.allocated_units,
+    )
+    observation = CloudObservation.from_request_artifact(
+        task=task, artifact=artifact, allocated_units=allocation.allocated_units,
+    )
+    request = artifact.request_text
     estimator = FastTIEEstimator(semantic_backend=FakeSimilarityBackend())
-    result = estimator.estimate(task, units, allocation, observation, request)
+    result = estimator.estimate(
+        task, units, allocation, observation, request,
+        emission_manifest=artifact.emission_manifest,
+    )
     by_id = {unit.unit_id: unit for unit in result.unit_exposures}
     assert by_id["I1"].direct_visibility == 0.0
     assert by_id["I2"].direct_visibility == 0.35

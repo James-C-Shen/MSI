@@ -40,3 +40,30 @@ def test_repeated_source_occurrences_are_materialized_before_grouping() -> None:
     assert len(expanded) == 2
     assert expanded[1]["id"] == "I1_M2"
     assert expanded[0]["entity_group_id"] == expanded[1]["entity_group_id"]
+
+
+def test_repeated_expansion_does_not_create_mentions_inside_existing_units() -> None:
+    units = [
+        _unit("I1", "University of Munich", "organization", [10, 30]),
+        _unit("I2", "Technical University", "organization", [0, 20]),
+    ]
+
+    expanded = expand_repeated_mentions(
+        units,
+        "Technical University of Munich",
+    )
+
+    assert [unit["span"] for unit in expanded if unit["raw_content"] == "University of Munich"] == [
+        [10, 30]
+    ]
+
+
+def test_repeated_expansion_skips_surface_forms_with_multiple_categories() -> None:
+    units = [
+        _unit("I1", "Island", "location", [0, 6]),
+        _unit("I2", "Island", "attraction_preference", [20, 26]),
+    ]
+
+    expanded = expand_repeated_mentions(units, "Island then Island then Island")
+
+    assert len(expanded) == 2

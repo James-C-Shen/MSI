@@ -119,6 +119,17 @@ def assign_entity_groups(
 def expand_repeated_mentions(units: list[dict[str, Any]], prompt: str) -> list[dict[str, Any]]:
     """Materialize exact repeated source occurrences that an extractor emitted only once."""
     expanded = list(units)
+    value_categories: dict[str, set[str]] = {}
+    occupied_spans: list[tuple[int, int]] = []
+    for unit in units:
+        normalized = normalize_entity_value(unit.get("raw_content"))
+        category = normalize_semantic_category(
+            unit.get("semantic_category"), text=str(unit.get("raw_content", ""))
+        )
+        value_categories.setdefault(normalized, set()).add(category)
+        span = unit.get("span")
+        if isinstance(span, (list, tuple)) and len(span) == 2:
+            occupied_spans.append((int(span[0]), int(span[1])))
     occupied = {
         (normalize_entity_value(unit.get("raw_content")), normalize_semantic_category(unit.get("semantic_category")), tuple(unit.get("span") or ()))
         for unit in units
@@ -130,10 +141,28 @@ def expand_repeated_mentions(units: list[dict[str, Any]], prompt: str) -> list[d
             continue
         category = normalize_semantic_category(unit.get("semantic_category"), text=raw)
         normalized = normalize_entity_value(raw)
-        if not _can_group(normalized, category) or not raw:
+        if (
+            not _can_group(normalized, category)
+            or not raw
+            # A repeated surface form with multiple observed meanings (for
+            # example ``Island`` as location and attraction preference) is
+            # not safe to propagate to unlabelled occurrences.
+            or len(value_categories.get(normalized, ())) != 1
+        ):
             continue
         pattern = re.compile(rf"(?<!\w){re.escape(raw)}(?!\w)", re.IGNORECASE) if raw.isascii() else re.compile(re.escape(raw))
-        missing = [match.span() for match in pattern.finditer(prompt) if (normalized, category, tuple(match.span())) not in occupied]
+        missing = [
+            match.span()
+            for match in pattern.finditer(prompt)
+            if (normalized, category, tuple(match.span())) not in occupied
+            # Never create a synthetic mention inside or across a mention
+            # already produced by the parser.  Existing coverage is enough
+            # for boundary sanitization and avoids fabricated crossings.
+            and not any(
+                match.start() < occupied_end and occupied_start < match.end()
+                for occupied_start, occupied_end in occupied_spans
+            )
+        ]
         for index, span in enumerate(missing, start=2):
             clone = copy.deepcopy(unit)
             source_id = str(unit.get("id", unit.get("unit_id", "I")))
@@ -146,6 +175,7 @@ def expand_repeated_mentions(units: list[dict[str, Any]], prompt: str) -> list[d
             }
             expanded.append(clone)
             occupied.add((normalized, category, tuple(span)))
+            occupied_spans.append(tuple(span))
     return sorted(expanded, key=lambda unit: ((unit.get("span") or [10**9])[0], str(unit.get("id", ""))))
 
 

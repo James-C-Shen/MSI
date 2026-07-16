@@ -20,6 +20,10 @@ except ImportError:  # Keep unittest discovery usable in lightweight environment
         def integration(target):
             return target
 
+        requires_api = integration
+        requires_model = integration
+        gpu = integration
+
     class _FallbackPytest:
         mark = _FallbackMark()
 
@@ -70,6 +74,9 @@ def _require_real_paths() -> tuple[Path, Path, Path]:
 
 
 @pytest.mark.integration
+@pytest.mark.requires_api
+@pytest.mark.requires_model
+@pytest.mark.gpu
 class ActionComparisonRealCloudTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

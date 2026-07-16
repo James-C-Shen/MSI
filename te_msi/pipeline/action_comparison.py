@@ -8,7 +8,6 @@ import warnings
 from te_msi.categories import normalize_information_units, normalize_semantic_category, summarize_category_normalization
 from te_msi.audit.local_exposure import classify_local_raw_exposure
 from te_msi.allocation.candidate_generator import ActionCandidateGenerator
-from te_msi.allocation.cloud_observation import CloudObservationBuilder
 from te_msi.allocation.policy_library import (
     IDENTITY_CATEGORIES,
     BaseRulePolicy,
@@ -28,11 +27,14 @@ from te_msi.exposure.versioning import (
 from te_msi.exposure.semantic_preservation import MiniLMSimilarityBackend, SemanticSimilarityBackend
 from te_msi.pipeline.model_client import HFChatModelClient
 from te_msi.parser.entity_grouping import assign_entity_groups, expand_repeated_mentions, summarize_entity_action_conflicts
-from te_msi.parser.overlap_resolution import assign_overlap_components, classify_overlap, suppress_structural_overlap_parents, unit_span
-from te_msi.pipeline.request_emission import RequestBuildResult, text_occurrence_count, validate_request_emission_consistency
+from te_msi.parser.overlap_resolution import assign_overlap_components, suppress_structural_overlap_parents, unit_span
+from te_msi.pipeline.request_builder import CloudRequestBuilder, RequestMode
+from te_msi.pipeline.request_emission import (
+    CloudRequestArtifact,
+    enforce_cloud_boundary_consistency,
+)
 from te_msi.pipeline.te_msi_pipeline import (
     TE_MSI_THREAT_MODEL,
-    build_minimal_cloud_request,
     parse_prompt_with_existing_pipeline,
     summarize_action_candidates,
 )
@@ -53,25 +55,15 @@ NEGATION_MARKERS = ("no", "not", "without", "absent", "negative", "denies", "den
 
 
 def build_readable_cloud_request(cloud_observation: CloudObservation, original_instruction: str) -> str:
-    task = cloud_observation.task
-    lines = [
-        "You are a cloud LLM helping with a privacy-filtered task.",
-        "",
-        f"Task type: {task.get('task_type', '')}",
-        f"Instruction: {original_instruction or task.get('instruction', '')}",
-        "",
-        "Use only the following visible information:",
-        "",
-    ]
-    if cloud_observation.visible_information_units:
-        for unit in cloud_observation.visible_information_units:
-            category = normalize_semantic_category(unit.get("semantic_category", "unknown"))
-            label = READABLE_LABELS.get(category, category)
-            lines.append(f"- {label}: {unit.get('content', '')}")
-    else:
-        lines.append("- No information units are visible to the cloud.")
-    lines.extend(["", "Do not infer hidden identifiers. If information is insufficient, state uncertainty."])
-    return "\n".join(lines)
+    """Deprecated debug rendering of an already materialized request."""
+
+    del original_instruction
+    warnings.warn(
+        "build_readable_cloud_request() is a debug-only deprecated wrapper.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return cloud_observation.request_text
 
 
 def _select_policies(policy_names: list[str] | None) -> list[BaseRulePolicy]:
@@ -97,302 +89,29 @@ def build_source_reconstructed_cloud_request(
     local_placeholder_style: str = "generic",
     strict_overlap: bool = False,
     resolve_crossing_overlaps: bool = True,
-) -> str | RequestBuildResult:
-    """Build a cloud request by replacing source spans in the original prompt.
+) -> str | CloudRequestArtifact:
+    """Deprecated wrapper around the canonical source-reconstructed builder."""
 
-    This mirrors the baseline's redact/abstract prompt construction while
-    preserving non-PII context and making local-only spans explicit.
-    """
-    if local_placeholder_style not in {"generic", "unit_token", "category_label"}:
-        raise ValueError(f"Unknown local_placeholder_style: {local_placeholder_style}")
-
-    overlap_summary = assign_overlap_components(allocated_units)
-    component_by_unit = {
-        unit_id: component["overlap_component_id"]
-        for component in overlap_summary["components"]
-        for unit_id in component["unit_ids"]
-    }
-    replacements: list[dict[str, Any]] = []
-    unchanged: list[dict[str, Any]] = []
-    supplemental_visible: list[dict[str, Any]] = []
-    manifest_by_id: dict[str, dict[str, Any]] = {}
-    warnings_out: list[str] = []
-
-    def placeholder(unit: Any) -> str:
-        if local_placeholder_style == "unit_token":
-            return f"<LOCAL:{unit.unit_id}>"
-        if local_placeholder_style == "category_label":
-            warnings_out.append("deprecated_local_placeholder_style:category_label")
-            return f"[{unit.semantic_category} hidden]"
-        return "[private detail omitted]"
-
-    def base_manifest(unit: Any, span: Any) -> dict[str, Any]:
-        return {
-            "unit_id": str(unit.unit_id),
-            "mention_id": str(getattr(unit, "mention_id", None) or unit.unit_id),
-            "entity_group_id": str(getattr(unit, "entity_group_id", None) or unit.unit_id),
-            "action": unit.action.value,
-            "visible_to_cloud": bool(unit.visible_to_cloud),
-            "source_span": list(span) if span is not None else None,
-            "raw_content": str(unit.raw_content or ""),
-            "transformed_content": unit.transformed_content,
-            "emission_status": "omitted_request_builder_error",
-            "emission_reason": "record_not_finalized",
-            "request_span": None,
-            "emitted_text": None,
-            "overlap_component_id": component_by_unit.get(str(unit.unit_id)),
-            "suppressed_by_unit_id": None,
-            "merged_into_unit_id": None,
-            "source_occurrence_count": text_occurrence_count(original_prompt, unit.raw_content),
-            "request_occurrence_count": 0,
-            "origin": "source_prompt",
-        }
-
-    for unit in allocated_units:
-        span = unit.span
-        manifest = base_manifest(unit, span)
-        manifest_by_id[str(unit.unit_id)] = manifest
-        if span is None:
-            if unit.visible_to_cloud and unit.transformed_content:
-                record = {"category": unit.semantic_category, "content": str(unit.transformed_content), "unit": unit}
-                supplemental_visible.append(record)
-                manifest.update(emission_status="emitted", emission_reason="supplemental_unspanned", emitted_text=record["content"])
-            else:
-                manifest.update(emission_status="local_hidden", emission_reason="unspanned_local_mention")
-            continue
-        start, end = int(span[0]), int(span[1])
-        if start < 0 or end <= start or end > len(original_prompt):
-            manifest.update(emission_status="omitted_invalid_span", emission_reason="source_span_out_of_bounds")
-            continue
-        if unit.visible_to_cloud:
-            replacement = str(unit.transformed_content or "")
-            if not replacement:
-                manifest.update(emission_status="omitted_empty_transform", emission_reason="visible_transform_is_empty")
-                continue
-        else:
-            replacement = placeholder(unit)
-            manifest.update(origin="system_placeholder", placeholder_kind="local_omission")
-        record = {
-            "start": start,
-            "end": end,
-            "replacement": replacement,
-            "source": original_prompt[start:end],
-            "unit": unit,
-        }
-        if replacement == record["source"]:
-            unchanged.append(record)
-        else:
-            replacements.append(record)
-
-    def overlaps(left: dict[str, Any], right: dict[str, Any]) -> bool:
-        return not (
-            int(left["end"]) <= int(right["start"])
-            or int(left["start"]) >= int(right["end"])
-        )
-
-    broad_categories = {
-        "background",
-        "constraint",
-        "content",
-        "fact_pattern",
-        "legal_reasoning",
-        "legal_rule",
-        "party_argument",
-        "preference",
-        "prompt_content",
-        "prompt_context",
-        "task_goal",
-    }
-
-    def conflict_priority(record: dict[str, Any]) -> tuple[int, int, int, int, int, str]:
-        unit = record["unit"]
-        action = unit.action.value
-        category = normalize_semantic_category(unit.semantic_category)
-        return (
-            0 if not unit.visible_to_cloud else 1,
-            1 if category in broad_categories else 0,
-            0 if action == "retain" else 1,
-            int(record["end"]) - int(record["start"]),
-            int(record["start"]),
-            str(unit.unit_id),
-        )
-
-    selected: list[dict[str, Any]] = []
-    retain_guards = [
-        record for record in unchanged
-        if record["unit"].visible_to_cloud and record["unit"].action.value == "retain"
-        and normalize_semantic_category(record["unit"].semantic_category) not in broad_categories
-    ]
-    for record in sorted(replacements, key=conflict_priority):
-        guarded_by = [guard for guard in retain_guards if record["unit"].visible_to_cloud and overlaps(record, guard)]
-        if guarded_by:
-            guard = sorted(guarded_by, key=lambda item: (int(item["end"]) - int(item["start"]), str(item["unit"].unit_id)))[0]
-            manifest_by_id[str(record["unit"].unit_id)].update(
-                emission_status="suppressed_by_overlap_resolution",
-                emission_reason="visible_retain_representative_selected",
-                suppressed_by_unit_id=str(guard["unit"].unit_id),
-                emitted_text=guard["source"],
-            )
-            continue
-        conflicts = [item for item in selected if overlaps(record, item)]
-        unit = record["unit"]
-        if conflicts:
-            winner = conflicts[0]
-            kind = classify_overlap(unit, winner["unit"])
-            manifest = manifest_by_id[str(unit.unit_id)]
-            if kind == "exact_duplicate" and record["replacement"] == winner["replacement"]:
-                manifest.update(
-                    emission_status="merged_with_equivalent_unit",
-                    emission_reason="equivalent_replacement_same_span",
-                    merged_into_unit_id=str(winner["unit"].unit_id),
-                    emitted_text=winner["replacement"],
-                )
-            elif kind == "crossing" and not resolve_crossing_overlaps:
-                manifest.update(
-                    emission_status="omitted_unresolved_crossing_overlap",
-                    emission_reason="crossing_overlap_has_no_representative",
-                    suppressed_by_unit_id=str(winner["unit"].unit_id),
-                )
-            else:
-                manifest.update(
-                    emission_status="suppressed_by_overlap_resolution",
-                    emission_reason=f"{kind}_representative_selected",
-                    suppressed_by_unit_id=str(winner["unit"].unit_id),
-                    emitted_text=winner["replacement"],
-                )
-            continue
-        selected.append(record)
-        manifest = manifest_by_id[str(unit.unit_id)]
-        manifest.update(
-            emission_status="emitted" if unit.visible_to_cloud else "local_hidden",
-            emission_reason="direct_replacement" if unit.visible_to_cloud else "local_placeholder_replacement",
-            emitted_text=record["replacement"],
-        )
-
-    unresolved = [record for record in manifest_by_id.values() if record["emission_status"] == "omitted_unresolved_crossing_overlap"]
-    if strict_overlap and unresolved:
-        raise ValueError(f"Unresolved crossing overlap for units: {[record['unit_id'] for record in unresolved]}")
-
-    chunks: list[str] = []
-    cursor = 0
-    for record in sorted(selected, key=lambda item: int(item["start"])):
-        start, end = int(record["start"]), int(record["end"])
-        chunks.append(original_prompt[cursor:start])
-        body_start = sum(len(chunk) for chunk in chunks)
-        chunks.append(str(record["replacement"]))
-        body_end = sum(len(chunk) for chunk in chunks)
-        manifest_by_id[str(record["unit"].unit_id)]["_body_span"] = [body_start, body_end]
-        cursor = end
-    chunks.append(original_prompt[cursor:])
-    rebuilt = "".join(chunks)
-
-    for record in unchanged:
-        unit = record["unit"]
-        manifest = manifest_by_id[str(unit.unit_id)]
-        conflicts = [item for item in selected if overlaps(record, item)]
-        if conflicts:
-            winner = conflicts[0]
-            winner_text = str(winner["replacement"])
-            if unit.visible_to_cloud and text_occurrence_count(winner_text, unit.raw_content):
-                manifest.update(
-                    emission_status="emitted_via_visible_parent",
-                    emission_reason="overlap_representative_contains_raw",
-                    merged_into_unit_id=str(winner["unit"].unit_id),
-                    emitted_text=winner_text,
-                )
-            else:
-                manifest.update(
-                    emission_status="suppressed_by_overlap_resolution",
-                    emission_reason="overlap_representative_replaced_source",
-                    suppressed_by_unit_id=str(winner["unit"].unit_id),
-                    emitted_text=winner_text,
-                )
-        else:
-            delta = sum(len(str(item["replacement"])) - (int(item["end"]) - int(item["start"])) for item in selected if int(item["end"]) <= int(record["start"]))
-            body_start = int(record["start"]) + delta
-            manifest.update(
-                emission_status="emitted" if unit.visible_to_cloud else "local_hidden",
-                emission_reason="source_unchanged" if unit.visible_to_cloud else "local_source_unchanged_error",
-                emitted_text=record["source"],
-                _body_span=[body_start, body_start + len(record["source"])],
-            )
-    task_type = str(task.get("task_type", ""))
-    instruction = original_instruction or str(task.get("instruction", ""))
-    metadata = task.get("metadata") if isinstance(task.get("metadata"), dict) else {}
-    resolved_dataset = str(dataset or metadata.get("dataset") or "").lower()
-    resolved_options = [str(value) for value in (options or []) if value is not None and str(value).strip()]
-    if resolved_dataset in {"casehold", "medqa"} and resolved_options:
-        instruction = instruction.splitlines()[0].strip()
-    lines = [
-        "You are a cloud LLM helping with the following task.",
-        "",
-        f"Task type: {task_type}",
-        f"Instruction: {instruction}",
-    ]
-    if resolved_dataset in {"casehold", "medqa"} and resolved_options:
-        lines.extend(
-            [
-                "",
-                "This is a closed-set multiple-choice task.",
-                "Select exactly one option and end your response with `FINAL ANSWER: <LETTER>`.",
-                "Do not omit the final answer letter.",
-                "Options:",
-                *[f"{chr(65 + index)}. {option}" for index, option in enumerate(resolved_options)],
-            ]
-        )
-    lines.extend(
-        [
-            "",
-            "The following prompt has been transformed at the information-unit level:",
-            rebuilt,
-        ]
+    del original_instruction
+    warnings.warn(
+        "build_source_reconstructed_cloud_request() is deprecated; use "
+        "CloudRequestBuilder.build().",
+        DeprecationWarning,
+        stacklevel=2,
     )
-    if supplemental_visible:
-        lines.extend(["", "Additional visible information units without source spans:"])
-        lines.extend(
-            f"- [{record['category']}] {record['content']}"
-            for record in supplemental_visible
-        )
-    lines.extend(
-        [
-            "",
-            "Use only the transformed prompt. Do not reconstruct hidden identifiers.",
-        ]
+    artifact = CloudRequestBuilder().build(
+        task=task,
+        allocated_units=allocated_units,
+        mode=RequestMode.SOURCE_RECONSTRUCTED,
+        original_prompt=original_prompt,
+        dataset=dataset,
+        options=options,
+        local_placeholder_style=local_placeholder_style,
+        strict_overlap=strict_overlap,
+        resolve_crossing_overlaps=resolve_crossing_overlaps,
+        strict_validation=bool(strict_overlap),
     )
-    request_text = "\n".join(lines)
-    body_offset = request_text.find(rebuilt)
-    for manifest in manifest_by_id.values():
-        body_span = manifest.pop("_body_span", None)
-        if body_span is not None and body_offset >= 0:
-            manifest["request_span"] = [body_offset + body_span[0], body_offset + body_span[1]]
-        manifest["request_occurrence_count"] = text_occurrence_count(request_text, manifest.get("raw_content"))
-        unit = next((item for item in allocated_units if str(item.unit_id) == manifest["unit_id"]), None)
-        if unit is not None:
-            unit.metadata["request_reconstruction"] = {
-                "status": manifest["emission_status"],
-                "applied": manifest["emission_status"] in {"emitted", "local_hidden"},
-                "overlap_with": [value for value in (manifest.get("suppressed_by_unit_id"), manifest.get("merged_into_unit_id")) if value],
-            }
-    for record in supplemental_visible:
-        manifest = manifest_by_id[str(record["unit"].unit_id)]
-        marker = f"- [{record['category']}] {record['content']}"
-        line_start = request_text.find(marker)
-        content_start = line_start + marker.find(record["content"]) if line_start >= 0 else -1
-        if content_start >= 0:
-            manifest["request_span"] = [content_start, content_start + len(record["content"])]
-        manifest["request_occurrence_count"] = text_occurrence_count(request_text, manifest.get("raw_content"))
-    for manifest in manifest_by_id.values():
-        representative_id = manifest.get("merged_into_unit_id") or manifest.get("suppressed_by_unit_id")
-        representative = manifest_by_id.get(str(representative_id)) if representative_id else None
-        if manifest.get("request_span") is None and representative is not None:
-            manifest["request_span"] = representative.get("request_span")
-    result = RequestBuildResult(
-        request_text=request_text,
-        emission_manifest=[manifest_by_id[str(unit.unit_id)] for unit in allocated_units],
-        warnings=list(dict.fromkeys(warnings_out)),
-        overlap_summary=overlap_summary,
-    )
-    return result if return_manifest else request_text
+    return artifact if return_manifest else artifact.request_text
 
 
 def _action_distribution(policy: AllocationPolicy) -> dict[str, int]:
@@ -708,23 +427,36 @@ class ActionComparisonRunner:
                 allocation.metadata["entity_action_conflicts"] = summarize_entity_action_conflicts(
                     allocation.allocated_units
                 )
-                cloud_observation = CloudObservationBuilder().build(task, allocation.allocated_units)
-                request_build: RequestBuildResult | None = None
+                request_builder = CloudRequestBuilder()
                 if self.request_format == "source_reconstructed":
-                    request_build = build_source_reconstructed_cloud_request(
+                    request_build = request_builder.build(
+                        mode=RequestMode.SOURCE_RECONSTRUCTED,
                         original_prompt=prompt,
                         task=task,
                         allocated_units=allocation.allocated_units,
-                        original_instruction=instruction,
                         dataset=dataset,
                         options=options,
-                        return_manifest=True,
+                        strict_validation=True,
                     )
-                    request = request_build.request_text
-                elif self.request_format == "readable":
-                    request = build_readable_cloud_request(cloud_observation, instruction)
                 else:
-                    request = build_minimal_cloud_request(cloud_observation, instruction)
+                    request_build = request_builder.build(
+                        mode=RequestMode.MINIMAL,
+                        task=task,
+                        allocated_units=allocation.allocated_units,
+                        strict_validation=True,
+                    )
+                request = request_build.request_text
+                cloud_observation = CloudObservation.from_request_artifact(
+                    task=task,
+                    artifact=request_build,
+                    allocated_units=allocation.allocated_units,
+                )
+                boundary_report = enforce_cloud_boundary_consistency(
+                    allocation,
+                    cloud_observation,
+                    request,
+                    request_build.emission_manifest,
+                )
                 simple_exposure = (
                     compute_simple_exposure(allocation)
                     if self.exposure_estimator in {"simple", "both"}
@@ -750,6 +482,12 @@ class ActionComparisonRunner:
                 else:
                     if cloud_client is None:
                         raise RuntimeError("Cloud client was not initialized for real comparison")
+                    enforce_cloud_boundary_consistency(
+                        allocation,
+                        cloud_observation,
+                        request,
+                        request_build.emission_manifest,
+                    )
                     cloud_response = cloud_client.generate(request)
                     cloud_generate_calls += 1
                     final_response = cloud_response
@@ -758,16 +496,12 @@ class ActionComparisonRunner:
                         "allocation_policy": allocation.to_dict(),
                         "cloud_observation": cloud_observation.to_dict(),
                         "minimal_cloud_request": request,
-                        "request_emission_manifest": request_build.emission_manifest if request_build else [],
-                        "request_emission_consistency": (
-                            validate_request_emission_consistency(
-                                allocation,
-                                request,
-                                request_build.emission_manifest,
-                            )
-                            if request_build else None
-                        ),
-                        "overlap_resolution": request_build.overlap_summary if request_build else parser_overlap_summary,
+                        "request_emission_manifest": [
+                            record.to_dict() for record in request_build.emission_manifest
+                        ],
+                        "request_emission_consistency": boundary_report.to_dict(),
+                        "cloud_request_artifact": request_build.to_dict(),
+                        "overlap_resolution": request_build.overlap_summary or parser_overlap_summary,
                         "cloud_response": cloud_response,
                         "final_response": final_response,
                         "metadata": {

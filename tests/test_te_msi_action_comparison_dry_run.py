@@ -182,10 +182,16 @@ class ActionComparisonDryRunTests(unittest.TestCase):
         single_units = [{field: unit[field] for field in fields} for unit in single["allocation_policy"]["allocated_units"]]
         comparison_units = [{field: unit[field] for field in fields} for unit in comparison["allocation_policy"]["allocated_units"]]
         self.assertEqual(comparison_units, single_units)
-        self.assertEqual(
-            comparison["cloud_observation"]["visible_information_units"],
-            single["cloud_observation"]["visible_information_units"],
-        )
+        boundary_fields = ("id", "content", "semantic_category", "action")
+        comparison_visible = [
+            {field: unit[field] for field in boundary_fields}
+            for unit in comparison["cloud_observation"]["visible_information_units"]
+        ]
+        single_visible = [
+            {field: unit[field] for field in boundary_fields}
+            for unit in single["cloud_observation"]["visible_information_units"]
+        ]
+        self.assertEqual(comparison_visible, single_visible)
         self.assertEqual(comparison["minimal_cloud_request"], single["minimal_cloud_request"])
 
     def test_simple_exposure_ordering_and_summary(self) -> None:

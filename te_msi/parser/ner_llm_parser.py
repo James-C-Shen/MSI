@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Protocol
 
 from te_msi.parser.gliner_extractor import DEFAULT_GLINER_MODEL, GLiNERCandidateExtractor
+from te_msi.parser.gliner_policy import AdaptiveGLiNERPolicy
 from te_msi.parser.iu_pipeline import InformationUnitPipeline
 from te_msi.parser.legal_casehold_parser import LegalCaseHOLDTemplateParser, LegalLLMSemanticParser
 from te_msi.parser.legal_parser import GenericLegalParser
@@ -169,6 +170,7 @@ class NERLLMInformationParser:
         legal_window_before: int = 8,
         legal_window_after: int = 3,
         debug_llm: bool = False,
+        adaptive_gliner: bool = True,
     ) -> None:
         self.llm_client = llm_client if llm_client is not None or not use_llm else TransformersLLMClient()
         self.fallback_parser = fallback_parser or RuleInformationParser()
@@ -204,6 +206,7 @@ class NERLLMInformationParser:
             semantic_parser=self.semantic_parser if self.use_llm else None,
             legal_casehold_parser=self.legal_casehold_parser,
             generic_legal_parser=self.generic_legal_parser,
+            gliner_policy=AdaptiveGLiNERPolicy(enabled=adaptive_gliner),
         )
 
     def preload(self) -> None:

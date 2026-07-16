@@ -15,11 +15,16 @@ from te_msi.parser.ner_llm_parser import (
 from te_msi.parser.rule_parser import RuleInformationParser
 from te_msi.parser.task_parser import RuleBasedTaskParser
 from te_msi.parser.task_semantic_parser import RuleBasedTaskSemanticParser
-from te_msi.schemas import Action, InformationUnit, Task
+from te_msi.allocation.actions import InformationAction
+from te_msi.schemas import InformationUnit, Task
+
+# Deprecated public alias retained for historical imports.
+Action = InformationAction
 
 __all__ = [
     # Schemas
     "Action",
+    "InformationAction",
     "InformationUnit",
     "Task",
     # Parser

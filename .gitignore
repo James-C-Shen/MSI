@@ -19,9 +19,6 @@ checkpoints/
 *.pth
 data/*.jsonl
 
-# Temporary / garbage
-install.cmd
-
 # Virtual environments
 .venv/
 venv/
@@ -31,4 +28,3 @@ env/
 .env
 .env.*
 !.env.example
-

@@ -27,6 +27,7 @@ from te_msi.utility.cache import JSONLCache
 from te_msi.config.env import load_project_env
 from te_msi.dependency.runtime_enricher import RuntimeDependencyEnricher
 from te_msi.parser.ner_llm_parser import NERLLMInformationParser
+from te_msi.parser.overlap_resolution import select_allocation_units
 from te_msi.schemas import Task
 
 
@@ -89,6 +90,7 @@ def _build_production_parser(args: argparse.Namespace) -> NERLLMInformationParse
         gliner_device=args.gliner_device,
         use_llm=False,
         enable_gliner=args.enable_gliner,
+        adaptive_gliner=not args.always_run_gliner,
     )
     parser.preload()
     return parser
@@ -109,10 +111,20 @@ def _parse_with_production_parser(
         metadata=dict(source_task.get("metadata") or {}),
     )
     parsed_task, parsed_units = iu_parser.parse_with_task(str(row["prompt"]), task)
+    serialized_units = [
+        {**unit.to_dict(), "metadata": dict(unit.metadata)}
+        for unit in parsed_units
+    ]
+    atomic_units = select_allocation_units(serialized_units)
+    parsed_task.metadata["iu_atomization"] = {
+        "all_unit_count": len(serialized_units),
+        "atomic_unit_count": len(atomic_units),
+        "suppressed_nested_unit_count": len(serialized_units) - len(atomic_units),
+    }
     units, dependency_diagnostics = dependency_enricher.enrich(
         parsed_task.to_dict(),
         str(row["prompt"]),
-        [unit.to_dict() for unit in parsed_units],
+        atomic_units,
         dataset=str(row.get("dataset", "")).lower(),
     )
     return parsed_task.to_dict(), units, dependency_diagnostics
@@ -156,6 +168,7 @@ def main() -> None:
     parser.add_argument("--dependency-backbone-path", default=os.getenv("MSI_DEPENDENCY_BACKBONE_PATH", ""))
     parser.add_argument("--dependency-device", default=os.getenv("MSI_DEPENDENCY_DEVICE", "cpu"))
     parser.add_argument("--enable-gliner", action="store_true")
+    parser.add_argument("--always-run-gliner", action="store_true")
     parser.add_argument("--gliner-model-path", default=os.getenv("MSI_GLINER_MODEL_PATH", "urchade/gliner_multi-v2.1"))
     parser.add_argument("--gliner-threshold", type=float, default=float(os.getenv("MSI_GLINER_THRESHOLD", "0.45")))
     parser.add_argument("--gliner-threshold-config", default=None)

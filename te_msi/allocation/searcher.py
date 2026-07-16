@@ -10,11 +10,21 @@ from typing import Any
 
 from te_msi.categories import normalize_semantic_category, summarize_category_normalization
 from te_msi.allocation.actions import InformationAction
-from te_msi.allocation.cloud_observation import CloudObservationBuilder
+from te_msi.allocation.cloud_observation import (
+    BaseCloudBoundaryMaterializer,
+    MinimalCloudBoundaryMaterializer,
+)
 from te_msi.allocation.exposure_estimator import BaseExposureEstimator
-from te_msi.allocation.schemas import ActionCandidate, AllocatedInformationUnit, AllocationPolicy
+from te_msi.allocation.schemas import (
+    ActionCandidate,
+    AllocatedInformationUnit,
+    AllocationPolicy,
+    MSISearchOutcome,
+    MSIStatus,
+)
 from te_msi.allocation.transforms import transform_information_unit
 from te_msi.allocation.utility_estimator import BaseUtilityEstimator
+from te_msi.pipeline.request_emission import RequestArtifactValidationError
 
 
 IDENTITY_CATEGORIES = {
@@ -36,7 +46,73 @@ NEIGHBOR_MODES = frozenset({"ordered_forward", "all_actions"})
 TRANSFORMED_ACTIONS = frozenset({"abstract", "obfuscate"})
 
 
+def _materialize_boundary(
+    *,
+    task: dict[str, Any],
+    policy: AllocationPolicy,
+    exposure_estimator: BaseExposureEstimator,
+    default_materializer: BaseCloudBoundaryMaterializer,
+) -> tuple[Any, Any]:
+    materialize = getattr(exposure_estimator, "materialize_boundary", None)
+    if callable(materialize):
+        return materialize(task, policy)
+    return default_materializer.materialize(task=task, policy=policy)
+
+
+def _communication_cost(policy: AllocationPolicy) -> float:
+    details = policy.exposure.details if policy.exposure and isinstance(policy.exposure.details, dict) else {}
+    explicit = details.get("communication_cost")
+    if explicit is not None:
+        return float(explicit)
+    request = details.get("minimal_cloud_request")
+    return float(len(request)) if isinstance(request, str) else math.inf
+
+
+def msi_policy_selection_key(
+    policy: AllocationPolicy,
+    state: tuple[str, ...] | None = None,
+) -> tuple[Any, ...]:
+    """Order feasible policies by TIE first; support size is only a tie-break."""
+    if policy.exposure is None:
+        raise ValueError("MSI policy selection requires exposure")
+    utility = float(policy.utility.utility) if policy.utility is not None else -math.inf
+    canonical_state = state or tuple(
+        policy.action_map[unit_id].value for unit_id in sorted(policy.action_map)
+    )
+    return (
+        float(policy.exposure.total_exposure),
+        _communication_cost(policy),
+        policy.support_size,
+        -utility,
+        tuple(canonical_state),
+    )
+
+
+def _fallback_selection_key(
+    policy: AllocationPolicy,
+    state: tuple[str, ...] | None = None,
+) -> tuple[Any, ...]:
+    utility = float(policy.utility.utility) if policy.utility is not None else -math.inf
+    exposure = float(policy.exposure.total_exposure) if policy.exposure is not None else math.inf
+    canonical_state = state or tuple(
+        policy.action_map[unit_id].value for unit_id in sorted(policy.action_map)
+    )
+    return (-utility, exposure, policy.support_size, tuple(canonical_state))
+
+
 class BaseConstrainedActionSearcher:
+    def search_outcome(
+        self,
+        task: dict[str, Any],
+        units: list[dict[str, Any]],
+        candidates: dict[str, list[ActionCandidate]],
+        exposure_estimator: BaseExposureEstimator,
+        utility_estimator: BaseUtilityEstimator,
+        utility_threshold: float,
+        **kwargs: Any,
+    ) -> MSISearchOutcome:
+        raise NotImplementedError
+
     def search(
         self,
         task: dict[str, Any],
@@ -45,8 +121,17 @@ class BaseConstrainedActionSearcher:
         exposure_estimator: BaseExposureEstimator,
         utility_estimator: BaseUtilityEstimator,
         utility_threshold: float,
+        **kwargs: Any,
     ) -> AllocationPolicy:
-        raise NotImplementedError
+        return self.search_outcome(
+            task=task,
+            units=units,
+            candidates=candidates,
+            exposure_estimator=exposure_estimator,
+            utility_estimator=utility_estimator,
+            utility_threshold=utility_threshold,
+            **kwargs,
+        ).selected_policy
 
 
 class BootstrapConstrainedActionSearcher(BaseConstrainedActionSearcher):
@@ -55,7 +140,13 @@ class BootstrapConstrainedActionSearcher(BaseConstrainedActionSearcher):
     TODO: replace with Beam Search, MCTS, or constrained optimization.
     """
 
-    def search(
+    def __init__(
+        self,
+        boundary_materializer: BaseCloudBoundaryMaterializer | None = None,
+    ) -> None:
+        self.boundary_materializer = boundary_materializer or MinimalCloudBoundaryMaterializer()
+
+    def search_outcome(
         self,
         task: dict[str, Any],
         units: list[dict[str, Any]],
@@ -63,25 +154,63 @@ class BootstrapConstrainedActionSearcher(BaseConstrainedActionSearcher):
         exposure_estimator: BaseExposureEstimator,
         utility_estimator: BaseUtilityEstimator,
         utility_threshold: float,
-    ) -> AllocationPolicy:
+    ) -> MSISearchOutcome:
         allocated_units = [self._allocate_unit(unit, candidates) for unit in units]
         policy = AllocationPolicy(
             name="bootstrap_rule_based_policy",
             allocated_units=allocated_units,
-            metadata={"search_algorithm": "bootstrap_rule_based_placeholder"},
+            metadata={"search_algorithm": "bootstrap_rule_based_v1"},
         )
-        observation = CloudObservationBuilder().build(task, allocated_units)
+        _, observation = _materialize_boundary(
+            task=task,
+            policy=policy,
+            exposure_estimator=exposure_estimator,
+            default_materializer=self.boundary_materializer,
+        )
         policy.exposure = exposure_estimator.estimate(observation, policy)
         policy.utility = utility_estimator.estimate(observation, policy)
-        satisfied = policy.utility.utility >= utility_threshold
+        satisfied = policy.satisfies_utility(utility_threshold)
         policy.metadata.update(
             {
                 "utility_threshold": float(utility_threshold),
-                "utility_constraint_satisfied": bool(satisfied),
+                "utility_constraint_satisfied": bool(
+                    policy.has_end_task_utility and satisfied
+                ),
+                "raw_utility_threshold_satisfied": bool(satisfied),
                 "note": "Bootstrap searcher does not optimize constraints yet.",
             }
         )
-        return policy
+        if not policy.has_end_task_utility:
+            status = MSIStatus.UNEVALUATED
+            msi_policy = None
+            fallback_policy = policy
+            scope = "utility_not_end_task"
+            feasible_count = 0
+        elif satisfied:
+            status = MSIStatus.APPROXIMATE
+            msi_policy = policy
+            fallback_policy = None
+            scope = "bootstrap_single_policy"
+            feasible_count = 1
+        else:
+            status = MSIStatus.INFEASIBLE
+            msi_policy = None
+            fallback_policy = policy
+            scope = "bootstrap_single_policy"
+            feasible_count = 0
+        return MSISearchOutcome(
+            selected_policy=policy,
+            msi_policy=msi_policy,
+            fallback_policy=fallback_policy,
+            status=status,
+            utility_threshold=float(utility_threshold),
+            evaluated_states=1,
+            evaluated_feasible_states=feasible_count,
+            search_complete=False,
+            optimality_guarantee=False,
+            optimality_scope=scope,
+            metadata={"global_constraint_infeasibility_proven": False},
+        )
 
     def _allocate_unit(
         self,
@@ -118,6 +247,8 @@ class BootstrapConstrainedActionSearcher(BaseConstrainedActionSearcher):
         metadata["transform"] = transform_metadata
         return AllocatedInformationUnit(
             unit_id=unit_id,
+            mention_id=str(unit.get("mention_id") or unit_id),
+            entity_group_id=str(unit.get("entity_group_id") or unit_id),
             raw_content=str(unit.get("raw_content", unit.get("text", ""))),
             semantic_category=category,
             privacy_risk=float(unit.get("privacy_risk", 0.0) or 0.0),
@@ -157,6 +288,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         neighbor_mode: str = "ordered_forward",
         max_generated_states: int | None = None,
         evaluate_all_retain_anchor: bool = False,
+        boundary_materializer: BaseCloudBoundaryMaterializer | None = None,
     ) -> None:
         if max_evaluations is not None and max_evaluations < 1:
             raise ValueError("max_evaluations must be positive")
@@ -175,8 +307,9 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             int(max_generated_states) if max_generated_states is not None else None
         )
         self.evaluate_all_retain_anchor = bool(evaluate_all_retain_anchor)
+        self.boundary_materializer = boundary_materializer or MinimalCloudBoundaryMaterializer()
 
-    def search(
+    def search_outcome(
         self,
         task: dict[str, Any],
         units: list[dict[str, Any]],
@@ -185,28 +318,74 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         utility_estimator: BaseUtilityEstimator,
         utility_threshold: float,
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
-    ) -> AllocationPolicy:
+    ) -> MSISearchOutcome:
         action_orders = {
             self._unit_id(unit): self._action_expansion_order(unit)
             for unit in units
         }
-        initial = tuple(
+        unit_action_orders = tuple(
+            action_orders[self._unit_id(unit)] for unit in units
+        )
+        decision_groups = self._entity_decision_groups(units, unit_action_orders)
+        initial_actions = [
             self._initial_action(unit, action_orders[self._unit_id(unit)])
             for unit in units
-        )
+        ]
+        for group in decision_groups:
+            order = unit_action_orders[group[0]]
+            group_action = max(
+                (initial_actions[index] for index in group),
+                key=order.index,
+            )
+            for index in group:
+                initial_actions[index] = group_action
+        initial = tuple(initial_actions)
         queue: list[tuple[float, int, int, tuple[str, ...]]] = []
         counter = itertools.count()
         prepared: dict[tuple[str, ...], tuple[AllocationPolicy, Any]] = {}
         utility_cache: dict[tuple[str, ...], Any] = {}
         state_origins: dict[tuple[str, ...], dict[str, Any]] = {}
+        boundary_rejected_states: set[tuple[str, ...]] = set()
+        boundary_rejections: list[dict[str, Any]] = []
         utility_diagnostics_start = self._utility_diagnostics(utility_estimator)
+
+        def reject_boundary_state(
+            state: tuple[str, ...],
+            exc: RequestArtifactValidationError,
+            *,
+            parent_state: tuple[str, ...] | None = None,
+            transition: tuple[int, str, str] | None = None,
+        ) -> None:
+            boundary_rejected_states.add(state)
+            record: dict[str, Any] = {
+                "state": self._state_map(units, state),
+                "error_type": type(exc).__name__,
+                "reason": str(exc),
+            }
+            if parent_state is not None:
+                record["parent_state"] = self._state_map(units, parent_state)
+            if transition is not None:
+                index, old_action, new_action = transition
+                record.update(
+                    {
+                        "changed_unit_id": self._unit_id(units[index]),
+                        "old_action": old_action,
+                        "new_action": new_action,
+                    }
+                )
+            boundary_rejections.append(record)
 
         def prepare_state(state: tuple[str, ...]) -> tuple[AllocationPolicy, Any]:
             cached = prepared.get(state)
             if cached is not None:
                 return cached
             policy = self._build_policy(task, units, candidates, state)
-            observation = CloudObservationBuilder().build(task, policy.allocated_units)
+            _, observation = _materialize_boundary(
+                task=task,
+                policy=policy,
+                exposure_estimator=exposure_estimator,
+                default_materializer=self.boundary_materializer,
+            )
             policy.exposure = exposure_estimator.estimate(observation, policy)
             prepared[state] = (policy, observation)
             return policy, observation
@@ -219,13 +398,78 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             policy.utility = cached
             return cached
 
-        initial_policy, _ = prepare_state(initial)
-        heapq.heappush(queue, (float(initial_policy.exposure.total_exposure), 0, next(counter), initial))
+        initial_state_materializable = True
+        search_seed_states: list[tuple[str, ...]] = []
+        try:
+            initial_policy, _ = prepare_state(initial)
+            heapq.heappush(
+                queue,
+                (float(initial_policy.exposure.total_exposure), 0, next(counter), initial),
+            )
+            search_seed_states.append(initial)
+        except RequestArtifactValidationError as exc:
+            initial_state_materializable = False
+            reject_boundary_state(initial, exc)
+
+            # Find the nearest materializable action frontier. Boundary-invalid
+            # states are traversed structurally but are never evaluated for
+            # exposure or utility and never enter the priority queue.
+            frontier: list[tuple[tuple[str, ...], int]] = [(initial, 0)]
+            seed_seen = {initial}
+            ordered_action_values = tuple(
+                action_orders[self._unit_id(unit)] for unit in units
+            )
+            while frontier and not search_seed_states:
+                next_frontier: list[tuple[tuple[str, ...], int]] = []
+                for parent_state, parent_steps in frontier:
+                    for candidate_state, index, old_action, new_action in self._generate_neighbors(
+                        parent_state,
+                        ordered_action_values,
+                        decision_groups,
+                    ):
+                        if candidate_state in seed_seen:
+                            continue
+                        seed_seen.add(candidate_state)
+                        transition = (index, old_action, new_action)
+                        try:
+                            candidate_policy, _ = prepare_state(candidate_state)
+                        except RequestArtifactValidationError as candidate_exc:
+                            reject_boundary_state(
+                                candidate_state,
+                                candidate_exc,
+                                parent_state=parent_state,
+                                transition=transition,
+                            )
+                            next_frontier.append((candidate_state, parent_steps + 1))
+                            continue
+                        state_origins[candidate_state] = {
+                            "parent_state": self._state_map(units, parent_state),
+                            "changed_unit_id": self._unit_id(units[index]),
+                            "old_action": old_action,
+                            "new_action": new_action,
+                            "transition_type": self._transition_type(old_action, new_action),
+                            "seeded_after_boundary_rejection": True,
+                        }
+                        heapq.heappush(
+                            queue,
+                            (
+                                float(candidate_policy.exposure.total_exposure),
+                                parent_steps + 1,
+                                next(counter),
+                                candidate_state,
+                            ),
+                        )
+                        search_seed_states.append(candidate_state)
+                frontier = next_frontier
+            if not search_seed_states:
+                raise RequestArtifactValidationError(
+                    "No materializable action state is reachable from the initial policy"
+                ) from exc
         visited: set[tuple[str, ...]] = set()
         evaluations: list[dict[str, Any]] = []
-        best: tuple[float, float, AllocationPolicy] | None = None
-        satisfied_policy: AllocationPolicy | None = None
+        evaluated_candidates: list[tuple[AllocationPolicy, Any, tuple[str, ...]]] = []
         feasible_candidates: list[tuple[AllocationPolicy, Any, tuple[str, ...]]] = []
+        search_terminated_reason = "queue_exhausted"
 
         while queue and (
             self.max_evaluations is None or len(evaluations) < self.max_evaluations
@@ -238,11 +482,15 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             evaluate_utility(state, policy, observation)
             utility = float(policy.utility.utility)
             exposure = float(policy.exposure.total_exposure)
+            end_task_utility = policy.has_end_task_utility
+            formally_feasible = end_task_utility and policy.satisfies_utility(utility_threshold)
+            evaluated_candidates.append((policy, observation, state))
             trace_item: dict[str, Any] = {
                 "state": self._state_map(units, state),
                 "utility": utility,
                 "exposure": exposure,
-                "utility_constraint_satisfied": utility >= float(utility_threshold),
+                "utility_constraint_satisfied": formally_feasible,
+                "is_end_task_utility": end_task_utility,
             }
             origin = state_origins.get(state)
             if origin is not None:
@@ -271,20 +519,17 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                         "exposure_evaluations": len(prepared),
                         "utility": utility,
                         "exposure": exposure,
-                        "utility_constraint_satisfied": utility >= float(utility_threshold),
+                        "utility_constraint_satisfied": formally_feasible,
                     }
                 )
-            if best is None or (utility, -exposure) > (best[0], -best[1]):
-                best = (utility, exposure, policy)
-            if utility >= float(utility_threshold):
-                if satisfied_policy is None:
-                    satisfied_policy = policy
+            if formally_feasible:
                 feasible_candidates.append((policy, observation, state))
                 # The original search returns at the first feasible state.
                 # A larger candidate_top_k deliberately keeps searching so a
                 # later Audit-TIE stage can rerank several Fast-TIE-feasible
                 # states.
                 if len(feasible_candidates) >= self.candidate_top_k:
+                    search_terminated_reason = "candidate_top_k_reached"
                     break
 
             ordered_action_values = tuple(
@@ -293,15 +538,35 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             for next_state_tuple, index, old_action, new_action in self._generate_neighbors(
                 state,
                 ordered_action_values,
+                decision_groups,
             ):
-                if next_state_tuple in visited or next_state_tuple in prepared:
+                if (
+                    next_state_tuple in visited
+                    or next_state_tuple in prepared
+                    or next_state_tuple in boundary_rejected_states
+                ):
                     continue
                 if (
                     self.max_generated_states is not None
                     and len(prepared) >= self.max_generated_states
                 ):
                     break
-                next_policy, _ = prepare_state(next_state_tuple)
+                try:
+                    next_policy, _ = prepare_state(next_state_tuple)
+                except RequestArtifactValidationError as exc:
+                    # Some independently assigned actions cannot coexist at a
+                    # single source span. For example, retaining a parent span
+                    # verbatim while keeping a nested child LOCAL is impossible
+                    # to materialize without either violating RETAIN semantics
+                    # or leaking the LOCAL value. Such a state is outside the
+                    # valid cloud-request search space, not a fatal run error.
+                    reject_boundary_state(
+                        next_state_tuple,
+                        exc,
+                        parent_state=state,
+                        transition=(index, old_action, new_action),
+                    )
+                    continue
                 priority = float(next_policy.exposure.total_exposure)
                 state_origins[next_state_tuple] = {
                     "parent_state": self._state_map(units, state),
@@ -313,7 +578,29 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 }
                 heapq.heappush(queue, (priority, steps + 1, next(counter), next_state_tuple))
 
-        selected = satisfied_policy or (best[2] if best is not None else self._build_policy(task, units, candidates, initial))
+        if (
+            search_terminated_reason == "queue_exhausted"
+            and queue
+            and self.max_evaluations is not None
+            and len(evaluations) >= self.max_evaluations
+        ):
+            search_terminated_reason = "max_evaluations_reached"
+
+        ranked_feasible = sorted(
+            feasible_candidates,
+            key=lambda item: msi_policy_selection_key(item[0], item[2]),
+        )
+        end_task_candidates = [item for item in evaluated_candidates if item[0].has_end_task_utility]
+        fallback_pool = end_task_candidates or evaluated_candidates
+        if ranked_feasible:
+            selected = ranked_feasible[0][0]
+        elif fallback_pool:
+            selected = min(
+                fallback_pool,
+                key=lambda item: _fallback_selection_key(item[0], item[2]),
+            )[0]
+        else:
+            selected = self._build_policy(task, units, candidates, initial)
         search_prepared_count = len(prepared)
         utility_diagnostics_before_anchor = self._utility_diagnostics(utility_estimator)
         anchor_metadata: dict[str, Any] = {}
@@ -400,8 +687,11 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 }
             )
         candidate_snapshots: list[dict[str, Any]] = []
+        discovery_ranks = {
+            id(item[0]): rank for rank, item in enumerate(feasible_candidates, start=1)
+        }
         for rank, (candidate_policy, candidate_observation, candidate_state) in enumerate(
-            feasible_candidates, start=1
+            ranked_feasible, start=1
         ):
             allocation = candidate_policy.to_dict()
             candidate_metadata = dict(allocation.get("metadata") or {})
@@ -412,6 +702,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             candidate_snapshots.append(
                 {
                     "fast_tie_rank": rank,
+                    "discovery_rank": discovery_ranks[id(candidate_policy)],
                     "state": self._state_map(units, candidate_state),
                     "allocation_policy": allocation,
                     "cloud_observation": candidate_observation.to_dict(),
@@ -427,7 +718,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 "search_algorithm": "operationalize_priority_queue_v1",
                 "utility_threshold": float(utility_threshold),
                 "utility_constraint_satisfied": bool(
-                    selected.utility is not None and selected.utility.utility >= float(utility_threshold)
+                    selected.has_end_task_utility and selected.satisfies_utility(utility_threshold)
                 ),
                 "max_evaluations": self.max_evaluations,
                 "max_generated_states": self.max_generated_states,
@@ -438,14 +729,32 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 "exposure_evaluations": search_prepared_count,
                 "visited_states": len(visited),
                 "generated_states": search_prepared_count,
+                "boundary_rejected_states": len(boundary_rejected_states),
+                "boundary_rejections": boundary_rejections,
+                "initial_state_materializable": initial_state_materializable,
+                "search_seed_states": [
+                    self._state_map(units, state) for state in search_seed_states
+                ],
                 "queue_priority": "actual_exposure_estimator",
                 "neighbor_mode": self.neighbor_mode,
                 "action_expansion_order": list(ACTION_EXPANSION_ORDER),
                 "action_expansion_orders": {
                     unit_id: list(order) for unit_id, order in action_orders.items()
                 },
+                "entity_decision_group_count": len(decision_groups),
+                "grouped_mention_count": sum(
+                    len(group) for group in decision_groups if len(group) > 1
+                ),
+                "entity_grouped_action_search": True,
                 "assumes_monotonic_exposure": False,
                 "optimality_guarantee": False,
+                "msi_definition": "action_conditioned_minimum_exposure_v1",
+                "selection_rule": "minimum_tie_among_evaluated_feasible_policies",
+                "search_space_complete": False,
+                "global_optimality_guarantee": False,
+                "minimum_refers_to": "tie",
+                "support_size_is_only_tiebreaker": True,
+                "search_terminated_reason": search_terminated_reason,
                 "category_normalization_summary": summarize_category_normalization(units),
                 "initial_action_map": self._state_map(units, initial),
                 "final_action_map": self._state_map(
@@ -461,7 +770,140 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 **anchor_metadata,
             }
         )
-        return selected
+        if ranked_feasible:
+            status = MSIStatus.APPROXIMATE
+            msi_policy = selected
+            fallback_policy = None
+            scope = "evaluated_feasible_states"
+        elif end_task_candidates:
+            status = MSIStatus.INFEASIBLE
+            msi_policy = None
+            fallback_policy = selected
+            scope = "evaluated_states"
+        else:
+            status = MSIStatus.UNEVALUATED
+            msi_policy = None
+            fallback_policy = selected
+            scope = "utility_not_end_task"
+        return MSISearchOutcome(
+            selected_policy=selected,
+            msi_policy=msi_policy,
+            fallback_policy=fallback_policy,
+            status=status,
+            utility_threshold=float(utility_threshold),
+            evaluated_states=len(evaluations),
+            evaluated_feasible_states=len(ranked_feasible),
+            search_complete=False,
+            optimality_guarantee=False,
+            optimality_scope=scope,
+            metadata={
+                "msi_definition": "action_conditioned_minimum_exposure_v1",
+                "selection_rule": "minimum_tie_among_evaluated_feasible_policies",
+                "global_constraint_infeasibility_proven": False,
+                "search_terminated_reason": search_terminated_reason,
+                "boundary_rejected_states": len(boundary_rejected_states),
+            },
+        )
+
+    def exhaustive_search_outcome(
+        self,
+        task: dict[str, Any],
+        units: list[dict[str, Any]],
+        candidates: dict[str, list[ActionCandidate]],
+        exposure_estimator: BaseExposureEstimator,
+        utility_estimator: BaseUtilityEstimator,
+        utility_threshold: float,
+        max_states: int = 256,
+    ) -> MSISearchOutcome:
+        """Enumerate candidate actions; exact means exact in this finite space."""
+        action_orders = tuple(self._action_expansion_order(unit) for unit in units)
+        decision_groups = self._entity_decision_groups(units, action_orders)
+        decision_action_orders = tuple(action_orders[group[0]] for group in decision_groups)
+        total_states = math.prod(len(order) for order in decision_action_orders)
+        complete = total_states <= max_states
+        evaluated: list[tuple[AllocationPolicy, tuple[str, ...]]] = []
+        feasible: list[tuple[AllocationPolicy, tuple[str, ...]]] = []
+        boundary_rejections: list[dict[str, Any]] = []
+        for decision_state in itertools.islice(itertools.product(*decision_action_orders), max_states):
+            expanded_state = ["local"] * len(units)
+            for group, action in zip(decision_groups, decision_state):
+                for index in group:
+                    expanded_state[index] = action
+            state_tuple = tuple(expanded_state)
+            policy = self._build_policy(task, units, candidates, state_tuple)
+            try:
+                _, observation = _materialize_boundary(
+                    task=task,
+                    policy=policy,
+                    exposure_estimator=exposure_estimator,
+                    default_materializer=self.boundary_materializer,
+                )
+            except RequestArtifactValidationError as exc:
+                boundary_rejections.append(
+                    {
+                        "state": self._state_map(units, state_tuple),
+                        "error_type": type(exc).__name__,
+                        "reason": str(exc),
+                    }
+                )
+                continue
+            policy.exposure = exposure_estimator.estimate(observation, policy)
+            policy.utility = utility_estimator.estimate(observation, policy)
+            evaluated.append((policy, state_tuple))
+            if policy.has_end_task_utility and policy.satisfies_utility(utility_threshold):
+                feasible.append((policy, state_tuple))
+        if not evaluated:
+            raise ValueError("Exhaustive search evaluated no states")
+        end_task = [item for item in evaluated if item[0].has_end_task_utility]
+        all_states_have_end_task_utility = len(end_task) == len(evaluated)
+        if feasible:
+            selected = min(feasible, key=lambda item: msi_policy_selection_key(*item))[0]
+            status = (
+                MSIStatus.EXACT
+                if complete and all_states_have_end_task_utility
+                else MSIStatus.APPROXIMATE
+            )
+            msi_policy = selected
+            fallback = None
+            scope = (
+                "full_candidate_action_space"
+                if status is MSIStatus.EXACT else "enumerated_state_prefix"
+            )
+            guarantee = status is MSIStatus.EXACT
+        else:
+            pool = end_task or evaluated
+            selected = min(pool, key=lambda item: _fallback_selection_key(*item))[0]
+            status = MSIStatus.INFEASIBLE if end_task else MSIStatus.UNEVALUATED
+            msi_policy = None
+            fallback = selected
+            scope = "full_candidate_action_space" if complete else (
+                "enumerated_state_prefix" if end_task else "utility_not_end_task"
+            )
+            guarantee = False
+        return MSISearchOutcome(
+            selected_policy=selected,
+            msi_policy=msi_policy,
+            fallback_policy=fallback,
+            status=status,
+            utility_threshold=float(utility_threshold),
+            evaluated_states=len(evaluated),
+            evaluated_feasible_states=len(feasible),
+            search_complete=complete,
+            optimality_guarantee=guarantee,
+            optimality_scope=scope,
+            metadata={
+                "total_candidate_states": total_states,
+                "materializable_states": len(evaluated),
+                "boundary_rejected_states": len(boundary_rejections),
+                "boundary_rejections": boundary_rejections,
+                "global_constraint_infeasibility_proven": bool(
+                    complete and all_states_have_end_task_utility
+                    and status is MSIStatus.INFEASIBLE
+                ),
+                "all_states_have_end_task_utility": all_states_have_end_task_utility,
+                "exact_scope": "enumerated_candidate_action_space",
+            },
+        )
 
     def exhaustive_best(
         self,
@@ -473,42 +915,26 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         utility_threshold: float,
         max_states: int = 256,
     ) -> dict[str, Any]:
-        """Enumerate a small action space to measure heuristic optimality.
-
-        This is intentionally bounded and is used as an evaluation oracle for
-        small IU sets. It does not replace the priority queue for production
-        search.
-        """
-        action_orders = [self._action_expansion_order(unit) for unit in units]
-        total_states = math.prod(len(order) for order in action_orders)
-        complete = total_states <= max_states
-        best_feasible: tuple[float, float, AllocationPolicy] | None = None
-        best_any: tuple[float, float, AllocationPolicy] | None = None
-        evaluated = 0
-        for state in itertools.islice(itertools.product(*action_orders), max_states):
-            policy = self._build_policy(task, units, candidates, tuple(state))
-            observation = CloudObservationBuilder().build(task, policy.allocated_units)
-            policy.exposure = exposure_estimator.estimate(observation, policy)
-            policy.utility = utility_estimator.estimate(observation, policy)
-            exposure = float(policy.exposure.total_exposure)
-            utility = float(policy.utility.utility)
-            evaluated += 1
-            if best_any is None or (utility, -exposure) > (best_any[0], -best_any[1]):
-                best_any = (utility, exposure, policy)
-            if utility >= float(utility_threshold) and (
-                best_feasible is None
-                or (exposure, -utility) < (best_feasible[0], -best_feasible[1])
-            ):
-                best_feasible = (exposure, utility, policy)
-        selected = best_feasible[2] if best_feasible is not None else best_any[2] if best_any is not None else None
+        """Compatibility wrapper around :meth:`exhaustive_search_outcome`."""
+        outcome = self.exhaustive_search_outcome(
+            task, units, candidates, exposure_estimator, utility_estimator,
+            utility_threshold, max_states,
+        )
+        selected = outcome.selected_policy
+        feasible = outcome.feasible
+        exposure = float(selected.exposure.total_exposure) if selected.exposure else None
+        utility = float(selected.utility.utility) if selected.utility else None
         return {
             "policy": selected,
-            "complete": complete,
-            "total_states": total_states,
-            "evaluated_states": evaluated,
-            "feasible": best_feasible is not None,
-            "optimal_exposure": best_feasible[0] if best_feasible is not None else None,
-            "optimal_utility": best_feasible[1] if best_feasible is not None else best_any[0] if best_any is not None else None,
+            "complete": outcome.search_complete,
+            "total_states": outcome.metadata.get("total_candidate_states"),
+            "evaluated_states": outcome.evaluated_states,
+            "feasible": feasible,
+            "optimal_exposure": exposure if feasible and outcome.search_complete else None,
+            "exact_optimal_exposure": exposure if feasible and outcome.search_complete else None,
+            "best_observed_feasible_exposure": exposure if feasible else None,
+            "optimal_utility": utility,
+            "search_outcome": outcome.to_dict(),
         }
 
     @staticmethod
@@ -574,13 +1000,19 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         self,
         state: tuple[str, ...],
         action_orders: tuple[tuple[str, ...], ...],
+        decision_groups: tuple[tuple[int, ...], ...] | None = None,
     ) -> list[tuple[tuple[str, ...], int, str, str]]:
-        """Generate unique one-unit action changes for the configured mode."""
+        """Generate unique action changes, binding mentions of one entity."""
 
         neighbors: list[tuple[tuple[str, ...], int, str, str]] = []
         seen: set[tuple[str, ...]] = set()
-        for index, action_order in enumerate(action_orders):
+        groups = decision_groups or tuple((index,) for index in range(len(state)))
+        for group in groups:
+            index = group[0]
+            action_order = action_orders[index]
             current_action = state[index]
+            if any(state[member] != current_action for member in group):
+                raise ValueError("Entity-grouped search state contains inconsistent mention actions")
             if current_action not in action_order:
                 raise ValueError(
                     f"Current action {current_action!r} is absent from its expansion order"
@@ -594,7 +1026,8 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 )
             for candidate_action in candidate_actions:
                 next_state = list(state)
-                next_state[index] = candidate_action
+                for member in group:
+                    next_state[member] = candidate_action
                 next_state_tuple = tuple(next_state)
                 if next_state_tuple == state or next_state_tuple in seen:
                     continue
@@ -603,6 +1036,34 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                     (next_state_tuple, index, current_action, candidate_action)
                 )
         return neighbors
+
+    @staticmethod
+    def _entity_decision_groups(
+        units: list[dict[str, Any]],
+        action_orders: tuple[tuple[str, ...], ...],
+    ) -> tuple[tuple[int, ...], ...]:
+        """Group exact repeated mentions when their candidate spaces agree."""
+
+        buckets: dict[str, list[int]] = {}
+        order: list[str] = []
+        for index, unit in enumerate(units):
+            group_id = str(unit.get("entity_group_id") or "").strip()
+            key = f"entity:{group_id}" if group_id else f"mention:{index}"
+            if key not in buckets:
+                buckets[key] = []
+                order.append(key)
+            buckets[key].append(index)
+
+        groups: list[tuple[int, ...]] = []
+        for key in order:
+            members = tuple(buckets[key])
+            if len(members) > 1 and any(
+                action_orders[index] != action_orders[members[0]] for index in members[1:]
+            ):
+                groups.extend((index,) for index in members)
+            else:
+                groups.append(members)
+        return tuple(groups)
 
     @staticmethod
     def _transition_type(old_action: str, new_action: str) -> str:
@@ -666,6 +1127,8 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             allocated_units.append(
                 AllocatedInformationUnit(
                     unit_id=unit_id,
+                    mention_id=str(unit.get("mention_id") or unit_id),
+                    entity_group_id=str(unit.get("entity_group_id") or unit_id),
                     raw_content=str(unit.get("raw_content", unit.get("text", ""))),
                     semantic_category=self._category(unit),
                     privacy_risk=float(unit.get("privacy_risk", 0.0) or 0.0),

@@ -9,6 +9,7 @@ from te_msi.allocation.searcher import (
     ACTION_LADDER,
     OperationalizePriorityQueueSearcher,
 )
+from te_msi.pipeline.request_emission import RequestArtifactValidationError
 
 
 class CountingExposureEstimator:
@@ -32,7 +33,36 @@ class CountingUtilityEstimator:
         del cloud_observation
         self.calls += 1
         actions = {unit.unit_id: unit.action.value for unit in policy.allocated_units}
-        return UtilityEstimate(utility=self.score(actions), details={"actions": actions})
+        return UtilityEstimate(utility=self.score(actions), details={
+            "actions": actions,
+            "estimator": "test_end_task_utility",
+            "is_end_task_utility": True,
+            "utility_evidence_type": "official_end_task_metric",
+        })
+
+
+class RejectRetainBoundaryExposure(CountingExposureEstimator):
+    def materialize_boundary(self, task, policy):
+        del task
+        actions = {unit.unit_id: unit.action.value for unit in policy.allocated_units}
+        if actions.get("I1") == "retain":
+            raise RequestArtifactValidationError(
+                "Request artifact validation failed: "
+                "[{'code': 'unexplained_retain_omission', 'unit_id': 'I1'}]"
+            )
+        return None, {"actions": actions}
+
+
+class RejectInitialBoundaryExposure(CountingExposureEstimator):
+    def materialize_boundary(self, task, policy):
+        del task
+        actions = {unit.unit_id: unit.action.value for unit in policy.allocated_units}
+        if actions.get("I1") == "obfuscate":
+            raise RequestArtifactValidationError(
+                "Request artifact validation failed: "
+                "[{'code': 'local_raw_leak', 'unit_id': 'I1'}]"
+            )
+        return None, {"actions": actions}
 
 
 def _units(count: int = 2) -> list[dict[str, object]]:
@@ -136,6 +166,38 @@ def test_all_actions_visited_and_prepared_caches_evaluate_each_state_once() -> N
     assert utility.calls == 16
 
 
+def test_repeated_entity_mentions_share_one_search_decision() -> None:
+    units = _units(2)
+    for unit in units:
+        unit["raw_content"] = "Alice"
+        unit["entity_group_id"] = "E_person_name_alice"
+        unit["mention_id"] = str(unit["id"])
+    exposure = CountingExposureEstimator()
+    utility = CountingUtilityEstimator()
+
+    policy = _search(
+        OperationalizePriorityQueueSearcher(
+            max_evaluations=None,
+            neighbor_mode="all_actions",
+        ),
+        units,
+        exposure,
+        utility,
+    )
+
+    assert policy.metadata["entity_decision_group_count"] == 1
+    assert policy.metadata["grouped_mention_count"] == 2
+    assert policy.metadata["generated_states"] == 4
+    assert exposure.calls == utility.calls == 4
+    assert all(
+        item["state"]["I1"] == item["state"]["I2"]
+        for item in policy.metadata["search_trace"]
+    )
+    assert {unit.entity_group_id for unit in policy.allocated_units} == {
+        "E_person_name_alice"
+    }
+
+
 def test_all_actions_priority_queue_uses_actual_non_monotonic_exposure() -> None:
     units = _units(2)
 
@@ -237,3 +299,44 @@ def test_max_generated_states_is_a_hard_preparation_limit() -> None:
 
     assert policy.metadata["generated_states"] == 5
     assert exposure.calls == 5
+
+
+def test_boundary_invalid_neighbor_is_rejected_without_aborting_search() -> None:
+    units = _units(1)
+    exposure = RejectRetainBoundaryExposure()
+
+    policy = _search(
+        OperationalizePriorityQueueSearcher(
+            max_evaluations=None,
+            neighbor_mode="ordered_forward",
+        ),
+        units,
+        exposure,
+        CountingUtilityEstimator(),
+    )
+
+    assert policy.metadata["boundary_rejected_states"] == 1
+    rejection = policy.metadata["boundary_rejections"][0]
+    assert rejection["state"] == {"I1": "retain"}
+    assert rejection["changed_unit_id"] == "I1"
+    assert "unexplained_retain_omission" in rejection["reason"]
+    assert policy.metadata["generated_states"] == 2
+
+
+def test_boundary_invalid_initial_state_seeds_nearest_valid_frontier() -> None:
+    units = _units(1)
+
+    policy = _search(
+        OperationalizePriorityQueueSearcher(
+            max_evaluations=1,
+            neighbor_mode="ordered_forward",
+        ),
+        units,
+        RejectInitialBoundaryExposure(),
+        CountingUtilityEstimator(),
+    )
+
+    assert policy.metadata["initial_state_materializable"] is False
+    assert policy.metadata["boundary_rejected_states"] == 1
+    assert policy.metadata["search_seed_states"] == [{"I1": "abstract"}]
+    assert policy.metadata["final_action_map"] == {"I1": "abstract"}

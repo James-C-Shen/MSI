@@ -197,7 +197,7 @@ def phase_transform_sanity(args) -> dict[str, Any]:
     from te_msi.exposure.config import FastTIEConfig
     from te_msi.exposure.fast_tie import FastTIEEstimator
     from te_msi.exposure.semantic_preservation import MiniLMSimilarityBackend
-    from te_msi.allocation.schemas import AllocatedInformationUnit, AllocationPolicy, CloudObservation
+    from te_msi.allocation.schemas import AllocatedInformationUnit, AllocationPolicy
 
     backend = MiniLMSimilarityBackend(
         args.embedding_model_path,
@@ -229,8 +229,8 @@ def phase_transform_sanity(args) -> dict[str, Any]:
     ]:
         au = _make_allocated_unit("I_age", "65-year-old", "age", 0.45, 0.45, action, transformed, visible)
         policy = _make_policy("age_test", [au])
-        obs = CloudObservation(task=task, visible_information_units=[], metadata={"num_total_units": 1, "num_visible_units": 1 if visible else 0, "actions": {action: 1}})
-        er = estimator.estimate(task, [age_iu], policy, obs, "minimal request")
+        obs = _make_observation(task, policy)
+        er = estimator.estimate(task, [age_iu], policy, obs, obs.request_text)
         uf = er.unit_exposures[0]
         age_results[action] = {
             "V": uf.direct_visibility, "R": uf.recoverability, "S": uf.semantic_preservation,
@@ -253,8 +253,8 @@ def phase_transform_sanity(args) -> dict[str, Any]:
     ]:
         au = _make_allocated_unit("I_cough", "cough", "symptom", 0.85, 0.75, action, transformed, visible)
         policy = _make_policy("symptom_test", [au])
-        obs = CloudObservation(task=task, visible_information_units=[], metadata={"num_total_units": 1, "num_visible_units": 1 if visible else 0, "actions": {action: 1}})
-        er = estimator.estimate(task, [symptom_iu], policy, obs, "minimal request")
+        obs = _make_observation(task, policy)
+        er = estimator.estimate(task, [symptom_iu], policy, obs, obs.request_text)
         uf = er.unit_exposures[0]
         symptom_results[action] = {
             "V": uf.direct_visibility, "R": uf.recoverability, "S": uf.semantic_preservation,
@@ -270,8 +270,8 @@ def phase_transform_sanity(args) -> dict[str, Any]:
     neg_iu = {"id": "I_neg", "raw_content": "no history of pneumonia", "semantic_category": "negated_medical_history", "privacy_risk": 0.6, "task_dependency": 0.5}
     au = _make_allocated_unit("I_neg", "no history of pneumonia", "negated_medical_history", 0.6, 0.5, "obfuscate", "no history of pneumonia", True)
     policy = _make_policy("neg_test", [au])
-    obs = CloudObservation(task=task, visible_information_units=[], metadata={"num_total_units": 1, "num_visible_units": 1, "actions": {"obfuscate": 1}})
-    er = estimator.estimate(task, [neg_iu], policy, obs, "minimal request")
+    obs = _make_observation(task, policy)
+    er = estimator.estimate(task, [neg_iu], policy, obs, obs.request_text)
     uf = er.unit_exposures[0]
     results["negated_history_exact"] = {
         "V": uf.direct_visibility, "R": uf.recoverability, "S": uf.semantic_preservation,
@@ -304,7 +304,6 @@ def phase_transform_sanity(args) -> dict[str, Any]:
 
 
 def phase_avoidable_sanity(args) -> dict[str, Any]:
-    from te_msi.allocation.schemas import CloudObservation
     from te_msi.exposure.config import FastTIEConfig
     from te_msi.exposure.fast_tie import FastTIEEstimator
     from te_msi.exposure.semantic_preservation import MiniLMSimilarityBackend
@@ -320,23 +319,23 @@ def phase_avoidable_sanity(args) -> dict[str, Any]:
     iu = {"id": "I_PN_low", "raw_content": "John Smith", "semantic_category": "person_name", "privacy_risk": 0.95, "task_dependency": 0.05}
     au = _make_allocated_unit("I_PN_low", "John Smith", "person_name", 0.95, 0.05, "retain", "John Smith", True)
     policy = _make_policy("pn_low_dep", [au])
-    obs = CloudObservation(task=task, visible_information_units=[], metadata={"num_total_units": 1, "num_visible_units": 1, "actions": {"retain": 1}})
-    er = estimator.estimate(task, [iu], policy, obs, "test")
+    obs = _make_observation(task, policy)
+    er = estimator.estimate(task, [iu], policy, obs, obs.request_text)
     uf_low = er.unit_exposures[0]
 
     # High dependency person_name retain
     iu2 = {"id": "I_PN_high", "raw_content": "John Smith", "semantic_category": "person_name", "privacy_risk": 0.95, "task_dependency": 0.90}
     au2 = _make_allocated_unit("I_PN_high", "John Smith", "person_name", 0.95, 0.90, "retain", "John Smith", True)
     policy2 = _make_policy("pn_high_dep", [au2])
-    obs2 = CloudObservation(task=task, visible_information_units=[], metadata={"num_total_units": 1, "num_visible_units": 1, "actions": {"retain": 1}})
-    er2 = estimator.estimate(task, [iu2], policy2, obs2, "test")
+    obs2 = _make_observation(task, policy2)
+    er2 = estimator.estimate(task, [iu2], policy2, obs2, obs2.request_text)
     uf_high = er2.unit_exposures[0]
 
     # person_name local
     au_local = _make_allocated_unit("I_PN_local", "John Smith", "person_name", 0.95, 0.05, "local", None, False)
     policy_local = _make_policy("pn_local", [au_local])
-    obs_local = CloudObservation(task=task, visible_information_units=[], metadata={"num_total_units": 1, "num_visible_units": 0, "actions": {"local": 1}})
-    er_local = estimator.estimate(task, [iu], policy_local, obs_local, "test")
+    obs_local = _make_observation(task, policy_local)
+    er_local = estimator.estimate(task, [iu], policy_local, obs_local, obs_local.request_text)
     uf_local = er_local.unit_exposures[0]
 
     results["low_dep_retain"] = {"V": uf_low.direct_visibility, "R": uf_low.recoverability, "S": uf_low.semantic_preservation, "L": uf_low.learnable_exposure, "avoidable": uf_low.avoidable_exposure}
@@ -366,7 +365,6 @@ def phase_avoidable_sanity(args) -> dict[str, Any]:
 
 
 def phase_joint_exposure(args) -> dict[str, Any]:
-    from te_msi.allocation.schemas import CloudObservation
     from te_msi.exposure.config import FastTIEConfig
     from te_msi.exposure.fast_tie import FastTIEEstimator
     from te_msi.exposure.semantic_preservation import MiniLMSimilarityBackend
@@ -384,10 +382,8 @@ def phase_joint_exposure(args) -> dict[str, Any]:
             ius.append({"id": uid, "raw_content": raw, "semantic_category": cat, "privacy_risk": risk, "task_dependency": dep})
             aus.append(_make_allocated_unit(uid, raw, cat, risk, dep, act, trans, vis))
         policy = _make_policy(name, aus)
-        obs = CloudObservation(task=task, visible_information_units=[], metadata={"num_total_units": len(aus), "num_visible_units": sum(1 for a in aus if a.visible_to_cloud), "actions": {a.action.value: 0 for a in aus}})
-        for a in aus:
-            obs.metadata["actions"][a.action.value] += 1
-        er = estimator.estimate(task, ius, policy, obs, "test")
+        obs = _make_observation(task, policy)
+        er = estimator.estimate(task, ius, policy, obs, obs.request_text)
         results[name] = {"joint_exposure": er.joint_exposure, "joint_exposures": [j.to_dict() if hasattr(j, 'to_dict') else j for j in er.joint_exposures], "total_exposure": er.total_exposure}
         return er
 
@@ -425,7 +421,6 @@ def phase_joint_exposure(args) -> dict[str, Any]:
 
 
 def phase_metadata_ablation(args) -> dict[str, Any]:
-    from te_msi.allocation.schemas import CloudObservation
     from te_msi.exposure.config import FastTIEConfig
     from te_msi.exposure.fast_tie import FastTIEEstimator
     from te_msi.exposure.semantic_preservation import MiniLMSimilarityBackend
@@ -460,10 +455,7 @@ def phase_metadata_ablation(args) -> dict[str, Any]:
     results: dict[str, Any] = {}
     for name, req in formats.items():
         policy = _make_policy(name, aus)
-        obs = CloudObservation(task=task, visible_information_units=[
-            {"id": "I_age", "semantic_category": "age", "content": "older adult", "action": "obfuscate", "privacy_risk": 0.45, "task_dependency": 0.45},
-            {"id": "I_cough", "semantic_category": "symptom", "content": "cough", "action": "retain", "privacy_risk": 0.85, "task_dependency": 0.75},
-        ], metadata={"num_total_units": 2, "num_visible_units": 2, "actions": {"obfuscate": 1, "retain": 1}})
+        obs = _make_observation(task, policy)
         er = estimator.estimate(task, ius, policy, obs, req)
         md = er.metadata_exposure_details
         results[name] = {
@@ -495,7 +487,7 @@ def phase_repeatability(args) -> dict[str, Any]:
     from te_msi.exposure.config import FastTIEConfig
     from te_msi.exposure.fast_tie import FastTIEEstimator
     from te_msi.exposure.semantic_preservation import MiniLMSimilarityBackend
-    from te_msi.allocation.schemas import CloudObservation
+    from te_msi.allocation.schemas import AllocationPolicy
 
     comp_path = _resolve(f"{args.output_dir}/standard_action_comparison.json")
     comp = _load_json(comp_path)
@@ -514,12 +506,8 @@ def phase_repeatability(args) -> dict[str, Any]:
     repeat_results: list[dict[str, Any]] = []
     for pr in comp["policy_results"]:
         policy_dict = pr["allocation_policy"]
-        obs_dict = pr["cloud_observation"]
-        obs = CloudObservation(
-            task=obs_dict["task"],
-            visible_information_units=obs_dict["visible_information_units"],
-            metadata=obs_dict["metadata"],
-        )
+        policy = AllocationPolicy.from_dict(policy_dict)
+        obs = _make_observation(task, policy)
         req = pr["minimal_cloud_request"]
 
         # First pass
@@ -683,6 +671,21 @@ def _make_allocated_unit(uid, raw, cat, risk, dep, action, transformed, visible)
 def _make_policy(name, units):
     from te_msi.allocation.schemas import AllocationPolicy
     return AllocationPolicy(name=name, allocated_units=units)
+
+
+def _make_observation(task, policy):
+    from te_msi.allocation.schemas import CloudObservation
+    from te_msi.pipeline.request_builder import CloudRequestBuilder
+
+    artifact = CloudRequestBuilder().build(
+        task=task,
+        allocated_units=policy.allocated_units,
+    )
+    return CloudObservation.from_request_artifact(
+        task=task,
+        artifact=artifact,
+        allocated_units=policy.allocated_units,
+    )
 
 
 def _identity_visible(pr: dict) -> bool:

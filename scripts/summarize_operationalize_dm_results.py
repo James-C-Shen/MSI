@@ -68,6 +68,16 @@ def main() -> None:
         datasets = sorted({str(row.get("dataset", "unknown")) for row in rows})
         for dataset in datasets:
             subset = [row for row in rows if str(row.get("dataset", "unknown")) == dataset]
+            statuses = [str(row.get("msi_status") or "unevaluated") for row in subset]
+            msi_rows = [
+                row for row, status in zip(subset, statuses)
+                if status in {"exact", "approximate"} and isinstance(row.get("msi_representation"), dict)
+            ]
+            fallback_rows = [
+                row for row, status in zip(subset, statuses)
+                if status in {"infeasible", "unevaluated"}
+                and isinstance(row.get("fallback_policy"), dict)
+            ]
             fast_values = [
                 float((row.get("fast_tie") or {}).get("total_exposure"))
                 for row in subset
@@ -81,6 +91,38 @@ def main() -> None:
                 "budget": budget,
                 "dataset": dataset,
                 "rows": len(subset),
+                "total_samples": len(subset),
+                "exact_msi_count": statuses.count("exact"),
+                "approximate_msi_count": statuses.count("approximate"),
+                "infeasible_count": statuses.count("infeasible"),
+                "unevaluated_count": statuses.count("unevaluated"),
+                "end_task_evaluated_count": sum(
+                    status in {"exact", "approximate", "infeasible"} for status in statuses
+                ),
+                "feasible_rate_among_end_task_evaluated": _mean([
+                    float(status in {"exact", "approximate"})
+                    for status in statuses
+                    if status in {"exact", "approximate", "infeasible"}
+                ]),
+                "mean_msi_tie": _mean([
+                    float(row["msi_representation"]["total_exposure"]) for row in msi_rows
+                ]),
+                "mean_msi_utility": _mean([
+                    float(row["msi_representation"]["utility"]) for row in msi_rows
+                ]),
+                "mean_msi_support_size": _mean([
+                    float(row["msi_representation"]["support_size"]) for row in msi_rows
+                ]),
+                "mean_fallback_tie": _mean([
+                    float(row["fallback_policy"]["exposure"]["total_exposure"])
+                    for row in fallback_rows
+                    if (row["fallback_policy"].get("exposure") or {}).get("total_exposure") is not None
+                ]),
+                "mean_fallback_utility": _mean([
+                    float(row["fallback_policy"]["utility"]["utility"])
+                    for row in fallback_rows
+                    if (row["fallback_policy"].get("utility") or {}).get("utility") is not None
+                ]),
                 "mean_fast_tie": mean_fast,
                 "mean_utility": mean_utility,
                 "utility_pass_rate": _mean([

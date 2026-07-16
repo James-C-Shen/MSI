@@ -14,6 +14,8 @@ except ImportError:
         def integration(target):
             return target
 
+        requires_model = integration
+
     class _FallbackPytest:
         mark = _FallbackMark()
 
@@ -23,6 +25,7 @@ from te_msi.exposure.semantic_preservation import SentenceTransformerSimilarityB
 
 
 @pytest.mark.integration
+@pytest.mark.requires_model
 class FastTIERealEmbeddingSmokeTests(unittest.TestCase):
     def test_real_similarity_loads_once_and_uses_cache(self) -> None:
         if os.environ.get("RUN_TEMSI_REAL_EMBEDDINGS") != "1":

@@ -62,7 +62,11 @@ class _OfflineUtility:
         self.calls += 1
         state = tuple(unit.action.value for unit in policy.allocated_units)
         feasible = state == ("local", "abstract") or "retain" in state
-        return UtilityEstimate(utility=1.0 if feasible else 0.0, details={})
+        return UtilityEstimate(utility=1.0 if feasible else 0.0, details={
+            "estimator": "offline_acceptance_fixture",
+            "is_end_task_utility": False,
+            "utility_evidence_type": "dry_run",
+        })
 
 
 def _search_row(mode: str) -> dict[str, Any]:

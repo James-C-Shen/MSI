@@ -17,7 +17,12 @@ class RetainRequiredUtility:
         )
         return UtilityEstimate(
             utility=1.0 if retained else 0.0,
-            details={"requires_baseline_entity_retain": True},
+            details={
+                "requires_baseline_entity_retain": True,
+                "estimator": "test_end_task_utility",
+                "is_end_task_utility": True,
+                "utility_evidence_type": "official_end_task_metric",
+            },
         )
 
 
@@ -40,7 +45,10 @@ class AnyAbstractUtility:
     def estimate(self, cloud_observation, policy) -> UtilityEstimate:
         del cloud_observation
         passed = any(unit.action == InformationAction.ABSTRACT for unit in policy.allocated_units)
-        return UtilityEstimate(utility=1.0 if passed else 0.0, details={})
+        return UtilityEstimate(utility=1.0 if passed else 0.0, details={
+            "estimator": "test_end_task_utility", "is_end_task_utility": True,
+            "utility_evidence_type": "official_end_task_metric",
+        })
 
 
 class AbstractOrRetainUtility:
@@ -50,7 +58,10 @@ class AbstractOrRetainUtility:
             unit.action in {InformationAction.ABSTRACT, InformationAction.RETAIN}
             for unit in policy.allocated_units
         )
-        return UtilityEstimate(utility=1.0 if passed else 0.0, details={})
+        return UtilityEstimate(utility=1.0 if passed else 0.0, details={
+            "estimator": "test_end_task_utility", "is_end_task_utility": True,
+            "utility_evidence_type": "official_end_task_metric",
+        })
 
 
 class AnchorUtility:
@@ -75,7 +86,10 @@ class AnchorUtility:
             utility = 0.85
         else:
             utility = 0.0
-        return UtilityEstimate(utility=utility, details={})
+        return UtilityEstimate(utility=utility, details={
+            "estimator": "test_end_task_utility", "is_end_task_utility": True,
+            "utility_evidence_type": "official_end_task_metric",
+        })
 
     def diagnostics(self) -> dict[str, int]:
         return {"cloud_calls": self.cloud_calls, "cache_hits": 0}

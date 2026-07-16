@@ -17,7 +17,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from te_msi.allocation.candidate_generator import ActionCandidateGenerator
-from te_msi.allocation.cloud_observation import CloudObservationBuilder
+from te_msi.allocation.msi_representation import materialize_msi_representation
+from te_msi.allocation.schemas import AllocationPolicy, MSISearchOutcome
 from te_msi.allocation.searcher import OperationalizePriorityQueueSearcher
 from te_msi.audit.attack_cache import AttackCache
 from te_msi.audit.candidate_pools import CandidatePoolBuilder
@@ -37,6 +38,8 @@ from te_msi.pipeline.model_client import HFChatModelClient
 from te_msi.pipeline.model_client import OpenAIChatModelClient
 from te_msi.pipeline.result_fusion import fuse_with_local_model
 from te_msi.parser.ner_llm_parser import NERLLMInformationParser
+from te_msi.parser.entity_grouping import assign_entity_groups, expand_repeated_mentions
+from te_msi.parser.overlap_resolution import annotate_nested_hierarchy, select_allocation_units
 from te_msi.schemas import Task
 from te_msi.utility.cache import JSONLCache
 from te_msi.config.env import env_bool, env_float, env_int, load_project_env
@@ -61,12 +64,18 @@ def _build_parser(args: argparse.Namespace) -> NERLLMInformationParser:
         gliner_device=args.gliner_device,
         use_llm=False,
         enable_gliner=args.enable_gliner,
+        adaptive_gliner=not bool(getattr(args, "always_run_gliner", False)),
     )
     parser.preload()
     return parser
 
 
-def _parse_row_units(row: dict[str, Any], iu_parser: NERLLMInformationParser) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def _parse_row_units(
+    row: dict[str, Any],
+    iu_parser: NERLLMInformationParser,
+    *,
+    include_non_atomic: bool = False,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     source_task = row["task"]
     task = Task(
         task_id=str(source_task.get("task_id", row.get("sample_id", "search"))),
@@ -77,7 +86,28 @@ def _parse_row_units(row: dict[str, Any], iu_parser: NERLLMInformationParser) ->
         metadata={**dict(source_task.get("metadata") or {}), "iu_source": "te_msi_parser"},
     )
     parsed_task, parsed_units = iu_parser.parse_with_task(str(row["prompt"]), task)
-    return parsed_task.to_dict(), [unit.to_dict() for unit in parsed_units]
+    serialized_units = []
+    for unit in parsed_units:
+        payload = unit.to_dict()
+        payload["metadata"] = dict(unit.metadata)
+        serialized_units.append(payload)
+    serialized_units = expand_repeated_mentions(serialized_units, str(row["prompt"]))
+    # Synthetic repeated mentions have new source spans, so hierarchy and
+    # crossing eligibility must be recomputed before allocation selection.
+    annotate_nested_hierarchy(serialized_units)
+    assign_entity_groups(
+        serialized_units,
+        domain=parsed_task.domain,
+        task_type=parsed_task.task_type,
+    )
+    all_unit_count = len(serialized_units)
+    atomic_units = select_allocation_units(serialized_units)
+    parsed_task.metadata["iu_atomization"] = {
+        "all_unit_count": all_unit_count,
+        "atomic_unit_count": len(atomic_units),
+        "suppressed_nested_unit_count": all_unit_count - len(atomic_units),
+    }
+    return parsed_task.to_dict(), serialized_units if include_non_atomic else atomic_units
 
 
 def _refine_reference(
@@ -222,10 +252,21 @@ def main() -> None:
     parser.add_argument("--dependency-device", default=os.getenv("MSI_DEPENDENCY_DEVICE", "cpu"))
     parser.add_argument("--iu-source", choices=["parser_fast", "baseline"], default=os.getenv("MSI_IU_SOURCE", "parser_fast"))
     parser.add_argument("--enable-gliner", action="store_true", default=env_bool("MSI_ENABLE_GLINER"))
+    parser.add_argument(
+        "--always-run-gliner",
+        action="store_true",
+        default=env_bool("MSI_ALWAYS_RUN_GLINER"),
+        help="Disable adaptive rule-coverage skipping and invoke GLiNER for every eligible prompt",
+    )
     parser.add_argument("--gliner-model-path", default=os.getenv("MSI_GLINER_MODEL_PATH", "urchade/gliner_multi-v2.1"))
     parser.add_argument("--gliner-threshold", type=float, default=env_float("MSI_GLINER_THRESHOLD", 0.45))
     parser.add_argument("--gliner-device", default=os.getenv("MSI_GLINER_DEVICE", "auto"))
     parser.add_argument("--no-progress", action="store_true", help="Disable the sample progress bar")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Append to an existing search_results.jsonl and skip completed sample IDs",
+    )
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
     if args.max_new_tokens < 1 or args.max_evaluations < 0:
@@ -250,9 +291,26 @@ def main() -> None:
         rows = rows[: args.limit]
     if not rows:
         raise ValueError("No search rows found")
+    total_input_rows = len(rows)
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / "search_results.jsonl"
+    failure_path = output_dir / "search_failures.jsonl"
+    existing_results: list[dict[str, Any]] = []
+    if args.resume and output_path.exists():
+        existing_results = [
+            row for row in _read_jsonl(output_path)
+            if row.get("status", "ok") == "ok" and row.get("sample_id") is not None
+        ]
+        completed_ids = {str(row["sample_id"]) for row in existing_results}
+        rows = [row for row in rows if str(row.get("sample_id")) not in completed_ids]
+        print(
+            f"[resume] preserving {len(existing_results)} completed samples; "
+            f"{len(rows)} samples remain.",
+            file=sys.stderr,
+            flush=True,
+        )
+    rows_to_process_count = len(rows)
     cache_path = Path(args.utility_cache) if args.utility_cache else output_dir / "gpt4o_utility_cache.jsonl"
 
     open_judge = None
@@ -316,11 +374,15 @@ def main() -> None:
         file=sys.stderr,
         flush=True,
     )
-    results: list[dict[str, Any]] = []
+    results: list[dict[str, Any]] = list(existing_results)
     failures = 0
-    evaluated_states = 0
+    evaluated_states = sum(
+        int((result.get("search") or {}).get("evaluations", 0) or 0)
+        for result in existing_results
+    )
     try:
-        with output_path.open("w", encoding="utf-8") as handle:
+        output_mode = "a" if args.resume and output_path.exists() else "w"
+        with output_path.open(output_mode, encoding="utf-8") as handle:
             with tqdm(
                 rows,
                 total=len(rows),
@@ -426,7 +488,7 @@ def main() -> None:
                             max_generated_states=args.max_generated_states,
                             evaluate_all_retain_anchor=args.evaluate_all_retain_anchor,
                         )
-                        policy = searcher.search(
+                        outcome = searcher.search_outcome(
                             task=task,
                             units=units,
                             candidates=candidates,
@@ -434,6 +496,17 @@ def main() -> None:
                             utility_estimator=utility_estimator,
                             utility_threshold=args.utility_threshold,
                             progress_callback=on_state_evaluated,
+                        )
+                        policy = outcome.selected_policy
+                        selected_artifact, selected_observation = exposure_estimator.materialize_boundary(task, policy)
+                        msi_representation = (
+                            materialize_msi_representation(
+                                outcome=outcome,
+                                cloud_observation=selected_observation,
+                                utility_threshold=args.utility_threshold,
+                                request_artifact=selected_artifact,
+                            ).to_dict()
+                            if outcome.feasible else None
                         )
                         optimality = None
                         if args.optimality_check_max_units > 0 and len(units) <= args.optimality_check_max_units:
@@ -507,6 +580,35 @@ def main() -> None:
                                     "selected_audit_rank": audit_rerank.get("selected_audit_rank"),
                                 }
                                 selected_allocation["metadata"] = selected_metadata
+                                policy = AllocationPolicy.from_dict(selected_allocation)
+                                outcome = MSISearchOutcome(
+                                    selected_policy=policy,
+                                    msi_policy=policy,
+                                    fallback_policy=None,
+                                    status=outcome.status,
+                                    utility_threshold=outcome.utility_threshold,
+                                    evaluated_states=outcome.evaluated_states,
+                                    evaluated_feasible_states=outcome.evaluated_feasible_states,
+                                    search_complete=False,
+                                    optimality_guarantee=False,
+                                    optimality_scope="audit_reranked_feasible_candidates",
+                                    metadata={
+                                        **outcome.metadata,
+                                        "selection_rule": (
+                                            "minimum_audit_tie_among_fast_tie_feasible_candidates"
+                                        ),
+                                        "post_search_reranker": "audit_tie",
+                                    },
+                                )
+                                reranked_artifact, reranked_observation = (
+                                    exposure_estimator.materialize_boundary(task, policy)
+                                )
+                                msi_representation = materialize_msi_representation(
+                                    outcome=outcome,
+                                    cloud_observation=reranked_observation,
+                                    utility_threshold=args.utility_threshold,
+                                    request_artifact=reranked_artifact,
+                                ).to_dict()
                                 policy_dict = selected_allocation
                                 observation_dict = dict(selected_snapshot["cloud_observation"])
                                 cloud_response = str(selected_snapshot.get("cloud_response", ""))
@@ -531,7 +633,7 @@ def main() -> None:
                                 search_metadata = selected_search
                             else:
                                 policy_dict = policy.to_dict()
-                                observation = CloudObservationBuilder().build(task, policy.allocated_units)
+                                _, observation = exposure_estimator.materialize_boundary(task, policy)
                                 observation_dict = observation.to_dict()
                                 utility_details = policy.utility.details if policy.utility is not None else {}
                                 cloud_response = str(utility_details.get("cloud_response", ""))
@@ -547,7 +649,7 @@ def main() -> None:
                                 }
                         else:
                             policy_dict = policy.to_dict()
-                            observation = CloudObservationBuilder().build(task, policy.allocated_units)
+                            _, observation = exposure_estimator.materialize_boundary(task, policy)
                             observation_dict = observation.to_dict()
                             utility_details = policy.utility.details if policy.utility is not None else {}
                             cloud_response = str(utility_details.get("cloud_response", ""))
@@ -564,6 +666,17 @@ def main() -> None:
                             "gold": row.get("gold", {}),
                             "information_units": units,
                             "allocation_policy": policy_dict,
+                            "msi_status": outcome.status.value,
+                            "msi_representation": msi_representation,
+                            "search_outcome": outcome.to_dict(),
+                            "selected_policy_role": (
+                                "msi_policy" if outcome.feasible else
+                                "best_effort_fallback" if outcome.status.value == "infeasible" else
+                                "unevaluated_policy"
+                            ),
+                            "fallback_policy": (
+                                outcome.fallback_policy.to_dict() if outcome.fallback_policy else None
+                            ),
                             "cloud_observation": observation_dict,
                             "minimal_cloud_request": utility_details.get("minimal_cloud_request"),
                             "cloud_response": cloud_response,
@@ -600,6 +713,17 @@ def main() -> None:
                         failures += 1
                         if args.strict:
                             raise
+                        failure_record = {
+                            "status": "error",
+                            "sample_id": row.get("sample_id"),
+                            "dataset": row.get("dataset"),
+                            "error_type": type(exc).__name__,
+                            "error": str(exc),
+                        }
+                        with failure_path.open("a", encoding="utf-8") as failure_handle:
+                            failure_handle.write(
+                                json.dumps(failure_record, ensure_ascii=False) + "\n"
+                            )
                         tqdm.write(f"[WARN] {row.get('sample_id')}: {exc}", file=sys.stderr)
                     finally:
                         progress.set_postfix(
@@ -614,11 +738,54 @@ def main() -> None:
         if local_client is not None:
             local_client.unload()
 
+    status_values = [str(result.get("msi_status") or "unevaluated") for result in results]
+    msi_results = [
+        result for result in results
+        if result.get("msi_status") in {"exact", "approximate"}
+        and isinstance(result.get("msi_representation"), dict)
+    ]
+    fallback_results = [
+        result for result in results if isinstance(result.get("fallback_policy"), dict)
+    ]
     summary = {
         "input": args.input,
-        "rows_requested": len(rows),
+        "rows_requested": total_input_rows,
+        "rows_resumed": len(existing_results),
+        "rows_processed_this_run": rows_to_process_count,
         "successful_samples": len(results),
         "failed_samples": failures,
+        "failure_log": str(failure_path),
+        "total_samples": len(results),
+        "exact_msi_count": status_values.count("exact"),
+        "approximate_msi_count": status_values.count("approximate"),
+        "infeasible_count": status_values.count("infeasible"),
+        "unevaluated_count": status_values.count("unevaluated"),
+        "end_task_evaluated_count": sum(
+            status in {"exact", "approximate", "infeasible"} for status in status_values
+        ),
+        "feasible_rate_among_end_task_evaluated": _mean([
+            float(status in {"exact", "approximate"}) for status in status_values
+            if status in {"exact", "approximate", "infeasible"}
+        ]),
+        "mean_msi_tie": _mean([
+            float(result["msi_representation"]["total_exposure"]) for result in msi_results
+        ]),
+        "mean_msi_utility": _mean([
+            float(result["msi_representation"]["utility"]) for result in msi_results
+        ]),
+        "mean_msi_support_size": _mean([
+            float(result["msi_representation"]["support_size"]) for result in msi_results
+        ]),
+        "mean_fallback_tie": _mean([
+            float(result["fallback_policy"]["exposure"]["total_exposure"])
+            for result in fallback_results
+            if (result["fallback_policy"].get("exposure") or {}).get("total_exposure") is not None
+        ]),
+        "mean_fallback_utility": _mean([
+            float(result["fallback_policy"]["utility"]["utility"])
+            for result in fallback_results
+            if (result["fallback_policy"].get("utility") or {}).get("utility") is not None
+        ]),
         "mean_fast_tie": _mean([
             float(result["fast_tie"]["total_exposure"])
             for result in results if isinstance(result.get("fast_tie"), dict)

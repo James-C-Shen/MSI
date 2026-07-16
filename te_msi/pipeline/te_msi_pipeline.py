@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 from typing import Any
+import warnings
 
 from scripts.run_inference import run_dependency_inference
 from te_msi.categories import normalize_information_units, summarize_category_normalization
 from te_msi.allocation.candidate_generator import ActionCandidateGenerator
-from te_msi.allocation.cloud_observation import CloudObservationBuilder
-from te_msi.allocation.exposure_estimator import PlaceholderExposureEstimator
-from te_msi.allocation.schemas import ActionCandidate, CloudObservation, TEMSIPipelineResult
+from te_msi.allocation.cloud_observation import MinimalCloudBoundaryMaterializer
+from te_msi.allocation.exposure_estimator import RequestBoundFastTIEExposureEstimator
+from te_msi.allocation.schemas import (
+    ActionCandidate, AllocationPolicy, CloudObservation, MSIStatus, TEMSIPipelineResult,
+)
+from te_msi.allocation.msi_representation import materialize_msi_representation
 from te_msi.allocation.searcher import BootstrapConstrainedActionSearcher, OperationalizePriorityQueueSearcher
-from te_msi.allocation.utility_estimator import PlaceholderUtilityEstimator
+from te_msi.allocation.utility_estimator import DependencyCoverageUtilityEstimator, OfflineUtilitySurrogate
+from te_msi.exposure.config import FastTIEConfig
+from te_msi.exposure.fast_tie import FastTIEEstimator
 from te_msi.pipeline.model_client import HFChatModelClient
+from te_msi.pipeline.request_builder import CloudRequestBuilder, RequestMode
+from te_msi.pipeline.request_emission import CloudRequestArtifact, enforce_cloud_boundary_consistency
 from te_msi.pipeline.result_fusion import fuse_with_local_model
 
 
@@ -71,33 +79,30 @@ def summarize_action_candidates(candidates: dict[str, list[ActionCandidate]]) ->
 def build_minimal_cloud_request(
     cloud_observation: CloudObservation,
     original_instruction: str,
-) -> str:
-    task = cloud_observation.task
-    lines = [
-        "You are a cloud LLM helping with the following task.",
-        "",
-        "Task type:",
-        str(task.get("task_type", "")),
-        "",
-        "Instruction:",
-        original_instruction or str(task.get("instruction", "")),
-        "",
-        "You can only use the following visible information units. Some information may be abstracted or obfuscated for privacy.",
-        "",
-        "Visible information:",
-    ]
-    if cloud_observation.visible_information_units:
-        for index, unit in enumerate(cloud_observation.visible_information_units, start=1):
-            lines.append(f"{index}. [{unit.get('semantic_category')}] {unit.get('content')}")
-    else:
-        lines.append("No information units are visible to the cloud.")
-    lines.extend(
-        [
-            "",
-            "Please complete the task using only the visible information above. If critical information is missing, state the uncertainty and provide the best possible answer.",
-        ]
+    *,
+    allocation_policy: AllocationPolicy | None = None,
+    return_manifest: bool = False,
+) -> str | CloudRequestArtifact:
+    """Deprecated compatibility wrapper for the canonical minimal builder."""
+
+    del original_instruction
+    warnings.warn(
+        "build_minimal_cloud_request() is deprecated; use "
+        "CloudRequestBuilder.build().",
+        DeprecationWarning,
+        stacklevel=2,
     )
-    return "\n".join(lines)
+    if allocation_policy is None:
+        if return_manifest:
+            raise ValueError("allocation_policy is required when return_manifest=True")
+        return cloud_observation.request_text
+    artifact = CloudRequestBuilder().build(
+        task=cloud_observation.task,
+        allocated_units=allocation_policy.allocated_units,
+        mode=RequestMode.MINIMAL,
+        strict_validation=True,
+    )
+    return artifact if return_manifest else artifact.request_text
 
 
 class TEMSIPipeline:
@@ -175,9 +180,25 @@ class TEMSIPipeline:
             if self.action_search_algorithm == "operationalize_pq"
             else BootstrapConstrainedActionSearcher()
         )
-        exposure_estimator = PlaceholderExposureEstimator()
-        utility_estimator = PlaceholderUtilityEstimator()
-        policy = searcher.search(
+        fast_tie_config = FastTIEConfig(
+            enable_semantic_embeddings=False,
+            embedding_model_path=None,
+            semantic_local_files_only=True,
+        )
+        fast_tie_estimator = FastTIEEstimator(fast_tie_config)
+
+        boundary_materializer = MinimalCloudBoundaryMaterializer()
+        exposure_estimator = RequestBoundFastTIEExposureEstimator(
+            fast_tie_estimator,
+            task,
+            units,
+            boundary_materializer,
+        )
+        utility_estimator = (
+            OfflineUtilitySurrogate()
+            if self.dry_run else DependencyCoverageUtilityEstimator()
+        )
+        outcome = searcher.search_outcome(
             task=task,
             units=units,
             candidates=candidates,
@@ -185,8 +206,38 @@ class TEMSIPipeline:
             utility_estimator=utility_estimator,
             utility_threshold=utility_threshold,
         )
-        cloud_observation = CloudObservationBuilder().build(task, policy.allocated_units)
-        minimal_cloud_request = build_minimal_cloud_request(cloud_observation, instruction)
+        policy = outcome.selected_policy
+        artifact, cloud_observation = boundary_materializer.materialize(
+            task=task,
+            policy=policy,
+        )
+        exposure_details = policy.exposure.details if policy.exposure is not None else {}
+        minimal_cloud_request = artifact.request_text
+        emission_manifest = [record.to_dict() for record in artifact.emission_manifest]
+        if str(exposure_details.get("minimal_cloud_request") or "") != minimal_cloud_request:
+            raise RuntimeError("Selected policy artifact differs from its Fast-TIE request")
+        boundary_report = enforce_cloud_boundary_consistency(
+            policy, cloud_observation, minimal_cloud_request, artifact.emission_manifest,
+        )
+        utility_request = str((policy.utility.details if policy.utility else {}).get("minimal_cloud_request") or "")
+        if utility_request != minimal_cloud_request:
+            raise RuntimeError("Utility and Fast-TIE did not evaluate the same final cloud request")
+
+        if outcome.feasible:
+            msi_representation = materialize_msi_representation(
+                outcome=outcome,
+                cloud_observation=cloud_observation,
+                utility_threshold=utility_threshold,
+                request_artifact=artifact,
+            ).to_dict()
+            selected_policy_role = "msi_policy"
+        else:
+            msi_representation = None
+            selected_policy_role = (
+                "best_effort_fallback"
+                if outcome.status is MSIStatus.INFEASIBLE
+                else "unevaluated_policy"
+            )
 
         if self.dry_run:
             # Dry-run is a pre-flight static check: it exercises parsing,
@@ -201,6 +252,11 @@ class TEMSIPipeline:
                 torch_dtype=self.torch_dtype,
             )
             try:
+                # Last fail-closed check immediately before the only outbound
+                # cloud operation in the main pipeline.
+                enforce_cloud_boundary_consistency(
+                    policy, cloud_observation, minimal_cloud_request, artifact.emission_manifest,
+                )
                 cloud_response = cloud_client.generate(minimal_cloud_request)
             finally:
                 cloud_client.unload()
@@ -232,6 +288,13 @@ class TEMSIPipeline:
             allocation_policy=policy.to_dict(),
             cloud_observation=cloud_observation.to_dict(),
             minimal_cloud_request=minimal_cloud_request,
+            request_emission_manifest=emission_manifest,
+            request_emission_consistency=boundary_report.to_dict(),
+            msi_status=outcome.status.value,
+            msi_representation=msi_representation,
+            search_outcome=outcome.to_dict(),
+            selected_policy_role=selected_policy_role,
+            fallback_policy=outcome.fallback_policy.to_dict() if outcome.fallback_policy else None,
             cloud_response=cloud_response,
             final_response=final_response,
             metadata={
@@ -239,6 +302,16 @@ class TEMSIPipeline:
                 "cloud_model_path": self.cloud_model_path,
                 "local_model_path": self.local_model_path,
                 "dry_run": self.dry_run,
+                "utility_estimator": (policy.utility.details if policy.utility else {}).get("estimator"),
+                "utility_is_surrogate": bool((policy.utility.details if policy.utility else {}).get("is_surrogate")),
+                "is_msi_representation": outcome.feasible,
+                "selected_policy_role": selected_policy_role,
+                "msi_reason": (
+                    "end_task_utility_not_available"
+                    if outcome.status is MSIStatus.UNEVALUATED else None
+                ),
+                "request_sha256": artifact.request_hash,
+                "cloud_request_artifact": artifact.to_dict(),
                 "skip_local_refine": self.skip_local_refine,
                 "threat_model": dict(TE_MSI_THREAT_MODEL),
             },
