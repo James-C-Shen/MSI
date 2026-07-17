@@ -117,6 +117,11 @@ def main() -> None:
             "type_minimized_hit_at_1": baseline_summary["metrics"]["type_minimized"]["hit_at_1"] - msi_summary["metrics"]["type_minimized"]["hit_at_1"],
             "span_minimized_correct_recovery_rate": baseline_summary["metrics"]["span_minimized"]["correct_recovery_rate"] - msi_summary["metrics"]["span_minimized"]["correct_recovery_rate"],
         },
+        "communication_size_reduction_msi_vs_baseline": (
+            1.0 - msi_summary["text"]["mean_minimized_chars"] / baseline_summary["text"]["mean_minimized_chars"]
+            if baseline_summary["text"]["mean_minimized_chars"]
+            else None
+        ),
     }
     output = Path(args.output_dir)
     output.mkdir(parents=True, exist_ok=True)
