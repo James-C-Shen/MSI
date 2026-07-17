@@ -50,11 +50,30 @@ def _parse_dataset_gpu(values: list[str]) -> dict[str, str]:
     return mapping
 
 
-def _count_lines(path: Path) -> int:
+def _count_statuses(path: Path) -> tuple[int, int]:
+    """Return (successful, failed) records in the primary child output.
+
+    ``run_recovery_attacks.py`` also mirrors failed records into a separate
+    ``*_errors.jsonl`` diagnostic file.  That file must not be added to the
+    primary output count, or progress would appear to exceed the input size.
+    """
     if not path.exists():
-        return 0
+        return 0, 0
+    successful = failed = 0
     with path.open("r", encoding="utf-8") as handle:
-        return sum(1 for line in handle if line.strip())
+        for line in handle:
+            if not line.strip():
+                continue
+            try:
+                status = json.loads(line).get("status")
+            except json.JSONDecodeError:
+                failed += 1
+                continue
+            if status == "ok":
+                successful += 1
+            else:
+                failed += 1
+    return successful, failed
 
 
 def _write_split(path: Path, records: list[dict[str, Any]]) -> None:
@@ -207,8 +226,7 @@ def main() -> int:
             for dataset in datasets:
                 item = children[dataset]
                 process = item["process"]
-                success = _count_lines(item["output"])
-                errors = _count_lines(item["errors"])
+                success, errors = _count_statuses(item["output"])
                 processed = success + errors
                 total = item["records"]
                 state = "done" if process.poll() is not None else "running"
