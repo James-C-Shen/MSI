@@ -54,17 +54,19 @@ text, requested targets, prompt version, decoding configuration, and seed.
 Successful hash matches use an append-only cache. Output JSONL is flushed per
 attack and `--resume` skips existing attack ids.
 
-Example local attacker:
+Example single local HF attacker:
 
 ```bash
 python scripts/run_recovery_attacks.py \
   --attack-input outputs/recovery_audit/input/attack_inputs.jsonl \
   --backend-a hf --model-a /models/Qwen2.5-7B-Instruct \
-  --backend-b hf --model-b /models/Llama-3.1-8B-Instruct \
-  --device-a cuda --device-b cuda \
+  --device-a cuda \
   --cache-dir outputs/recovery_audit/cache \
   --output-dir outputs/recovery_audit/runs
 ```
+
+Add `--backend-b hf --model-b /models/Llama-3.1-8B-Instruct --device-b cuda:1`
+to run two independent local attackers.
 
 Example local plus remote independent attacker:
 
@@ -119,4 +121,3 @@ python scripts/check_recovery_attack_acceptance.py \
 Low measured recovery is empirical evidence under the configured attackers,
 not a formal privacy guarantee. The experiment primarily validates Fast-TIE
 Recoverability and part of its indirect-inference component.
-
