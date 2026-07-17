@@ -54,8 +54,20 @@ def write_aggregate_outputs(output_dir: str | Path, detailed: list[dict[str, Any
         with (root / name).open("w", encoding="utf-8", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=fields); writer.writeheader(); writer.writerows(rows)
     attackers = sorted({str(record.get("attacker_model")) for record in detailed})
-    attacker_rates = {attacker: _primary_metric([record for record in detailed if str(record.get("attacker_model")) == attacker]) for attacker in attackers}
-    summary = {"record_count": len(detailed), "aggregates": aggregates, "attacker_primary_metrics": attacker_rates, "mean_across_attackers": sum(attacker_rates.values()) / len(attacker_rates) if attacker_rates else 0.0, "worst_case_recovery": max(attacker_rates.values(), default=0.0), "bootstrap_samples": bootstrap_samples, "bootstrap_seed": seed}
+    attack_types = sorted({str(record.get("attack_type")) for record in detailed})
+    attacker_rates = {
+        attack_type: {
+            attacker: _primary_metric([
+                record for record in detailed
+                if str(record.get("attacker_model")) == attacker and str(record.get("attack_type")) == attack_type
+            ])
+            for attacker in attackers
+        }
+        for attack_type in attack_types
+    }
+    means = {attack_type: sum(values.values()) / len(values) if values else 0.0 for attack_type, values in attacker_rates.items()}
+    worst = {attack_type: max(values.values(), default=0.0) for attack_type, values in attacker_rates.items()}
+    summary = {"record_count": len(detailed), "aggregates": aggregates, "attacker_primary_metrics": attacker_rates, "mean_across_attackers": means, "worst_case_recovery": worst, "bootstrap_samples": bootstrap_samples, "bootstrap_seed": seed}
     (root / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     (root / "bootstrap_results.json").write_text(json.dumps(aggregates["overall"], ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     return summary
