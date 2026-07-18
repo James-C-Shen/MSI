@@ -58,6 +58,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--candidate-count", type=int, default=16)
     parser.add_argument("--attacker-profile", default="medqa_calibration_pool_white_box_v3")
     parser.add_argument("--locator-mode", default="request_only")
+    parser.add_argument(
+        "--target-leakage-policy", choices=("error", "skip"), default="skip",
+        help="Keep the prompt-leakage guard enabled; exclude only invalid Teacher rows when set to skip.",
+    )
     parser.add_argument("--partition", choices=PARTITIONS)
     parser.add_argument("--dataset", choices=("medqa", "casehold", "sharegpt", "wildchat"))
     parser.add_argument("--sample-ids", nargs="*")
@@ -97,6 +101,7 @@ def _teacher_command(args, partition: str, *, smoke: bool = False) -> list[str]:
         ]
         if args.dataset:
             command.extend(("--dataset", args.dataset))
+    command.extend(("--target-leakage-policy", args.target_leakage_policy))
     # The historical fixed IDs can disappear from a regenerated split.  A bounded,
     # per-dataset smoke run is instead representative of the current corpus.
     samples = args.sample_ids or (SMOKE_SAMPLE_IDS if smoke and not args.teacher_gpus else None)

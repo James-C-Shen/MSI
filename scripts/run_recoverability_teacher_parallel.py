@@ -103,6 +103,7 @@ def _command(args: argparse.Namespace, dataset: str, worker_root: Path) -> list[
         "--candidate-count", str(args.candidate_count),
         "--attacker-profile", args.attacker_profile,
         "--locator-mode", args.locator_mode,
+        "--target-leakage-policy", args.target_leakage_policy,
         "--model-path", args.model_path,
         "--device", "cuda",
         "--dtype", args.dtype,
@@ -138,6 +139,7 @@ def main() -> int:
     parser.add_argument("--candidate-count", type=int, default=16)
     parser.add_argument("--attacker-profile", default="medqa_calibration_pool_white_box_v3")
     parser.add_argument("--locator-mode", default="request_only", choices=("request_only", "masked_source"))
+    parser.add_argument("--target-leakage-policy", choices=("error", "skip"), default="error")
     parser.add_argument("--model-path", required=True)
     parser.add_argument("--dtype", default="bf16")
     parser.add_argument("--attacker-batch-size", type=int, default=1)
