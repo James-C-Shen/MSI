@@ -83,7 +83,10 @@ def test_combine_unit_exposure_rules():
     config = FastTIEConfig()
     assert combine_unit_exposure("retain", 1, 1, 1, 0, config) == 1.0
     assert combine_unit_exposure("local", 0, 0, 0, 0, config) == 0.0
-    assert combine_unit_exposure("local", 0, 0, 0, 0.2, config) == 0.2
+    assert combine_unit_exposure("local", 0, 0, 0, 0.2, config) == 0.0
+    assert combine_unit_exposure("obfuscate", 0.35, 0.15, 0.75, 0, config) == combine_unit_exposure(
+        "obfuscate", 0.35, 0.15, 0.75, 1.0, config
+    )
     assert 0 < combine_unit_exposure("obfuscate", 0.35, 0.15, 0.75, 0, config) < 1
     assert combine_unit_exposure("obfuscate", 1, 1, 1, 0, config) == 1.0
 

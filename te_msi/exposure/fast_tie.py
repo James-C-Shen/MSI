@@ -51,19 +51,18 @@ def combine_unit_exposure(
     indirect_inference: float,
     config: FastTIEConfig,
 ) -> float:
+    """Combine the three primary TIE terms; inference is diagnostic-only."""
+    del indirect_inference
     if action == "local":
-        if config.resolved_local_exposure_mode() == "legacy_indirect_only":
-            return clamp(indirect_inference)
         selected_recoverability = (
             0.0 if config.recoverability_total_component == "diagnostic_only"
             else clamp(recoverability)
         )
-        return clamp(max(direct_visibility, indirect_inference, selected_recoverability))
+        return clamp(max(direct_visibility, selected_recoverability))
     weighted = (
         config.alpha_visibility * clamp(direct_visibility)
         + config.alpha_recoverability * clamp(recoverability)
         + config.alpha_semantic * clamp(semantic_preservation)
-        + config.alpha_inference * clamp(indirect_inference)
     )
     return clamp(max(clamp(direct_visibility), weighted))
 
@@ -270,12 +269,6 @@ class FastTIEEstimator:
                     "Formal request-aware Fast-TIE requires the final emission_manifest"
                 )
             warnings.append(message)
-        if (
-            self.config.recoverability_mode == "request_aware_v2"
-            and self.config.recoverability_total_component == "observation_absolute"
-            and self.config.alpha_inference > 0
-        ):
-            warnings.append("possible_recoverability_inference_double_count")
         prepared: list[dict[str, Any]] = []
         base_features: list[dict[str, Any]] = []
 
@@ -714,6 +707,8 @@ class FastTIEEstimator:
             warnings=list(dict.fromkeys(warnings)),
             metadata={
                 "estimator_type": ESTIMATOR_TYPE,
+                "indirect_inference_role": "diagnostic_only",
+                "main_tie_components": ["direct_visibility", "recoverability", "semantic_preservation"],
                 "domain": domain,
                 "raw_domain": raw_domain,
                 "risk_mass": risk_mass,
@@ -777,7 +772,8 @@ class FastTIEEstimator:
                 "recoverability_runtime_counters": dict(self.recoverability_runtime_counters),
                 "components_enabled": {
                     "semantic_embeddings": self.config.enable_semantic_embeddings,
-                    "indirect_inference": self.config.enable_indirect_inference,
+                    "indirect_inference_diagnostic": self.config.enable_indirect_inference,
+                    "indirect_inference_in_main_tie": False,
                     "joint_exposure": self.config.enable_joint_exposure,
                     "metadata_exposure": self.config.enable_metadata_exposure,
                 },

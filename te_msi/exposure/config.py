@@ -8,10 +8,11 @@ from dataclasses import dataclass
 
 @dataclass
 class FastTIEConfig:
-    alpha_visibility: float = 0.35
-    alpha_recoverability: float = 0.25
-    alpha_semantic: float = 0.25
-    alpha_inference: float = 0.15
+    alpha_visibility: float = 0.4117647058823529
+    alpha_recoverability: float = 0.29411764705882354
+    alpha_semantic: float = 0.29411764705882354
+    # Kept for serialized diagnostic output; it never contributes to TIE.
+    alpha_inference: float = 0.0
     lambda_sensitive: float = 0.50
     lambda_avoidable: float = 0.25
     lambda_joint: float = 0.20
@@ -71,6 +72,8 @@ class FastTIEConfig:
             raise ValueError("Fast-TIE weights must be finite and non-negative")
         if not math.isclose(sum(alpha_values), 1.0, rel_tol=1e-6, abs_tol=1e-6):
             raise ValueError("Fast-TIE alpha weights must sum to 1")
+        if not math.isclose(self.alpha_inference, 0.0, abs_tol=1e-12):
+            raise ValueError("alpha_inference must be 0: inference is diagnostic-only")
         if not math.isclose(sum(lambda_values), 1.0, rel_tol=1e-6, abs_tol=1e-6):
             raise ValueError("Fast-TIE lambda weights must sum to 1")
         if self.kappa <= 0 or not math.isfinite(self.kappa):

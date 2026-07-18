@@ -1,4 +1,4 @@
-"""Audit-TIE v0 aggregation over local attack measurements."""
+"""Audit-TIE aggregation with inference retained as a diagnostic-only attack."""
 
 from __future__ import annotations
 
@@ -167,6 +167,7 @@ class AuditTIEEstimator:
         fast_units = _fast_unit_map(row)
         target_units = _target_units(row)
         category_summary = summarize_category_normalization(target_units)
+        aggregation = self.config["aggregation"]
         unit_exposures: list[AuditUnitExposure] = []
         warnings: list[str] = []
         recovery_eligible = recovery_attacked = 0
@@ -251,18 +252,14 @@ class AuditTIEEstimator:
                 attack_inference = None
                 inference_source = "unsupported"
             if not non_attackable and action == "local":
-                if attack_recovery is None or attack_inference is None:
-                    learnable = None
-                else:
-                    learnable = clamp(max(direct, attack_recovery, attack_inference))
-            elif not non_attackable and (attack_recovery is None or attack_inference is None):
+                learnable = None if attack_recovery is None else clamp(max(direct, attack_recovery))
+            elif not non_attackable and attack_recovery is None:
                 learnable = None
             elif not non_attackable:
                 weighted = (
-                    0.35 * direct
-                    + 0.25 * attack_recovery
-                    + 0.25 * semantic
-                    + 0.15 * attack_inference
+                    aggregation["alpha_visibility"] * direct
+                    + aggregation["alpha_recoverability"] * attack_recovery
+                    + aggregation["alpha_semantic"] * semantic
                 )
                 learnable = clamp(max(direct, weighted))
             if learnable is not None:
@@ -366,6 +363,8 @@ class AuditTIEEstimator:
                 warnings=list(dict.fromkeys(warnings)),
                 metadata={**self.audit_metadata, **self.fast_tie_metadata, "mode": self.mode, "attack_types": sorted(self.attack_types),
                           "minimum_attack_coverage": self.minimum_attack_coverage, "attacker": attacker_info,
+                          "indirect_inference_role": "diagnostic_only",
+                          "main_tie_components": ["direct_visibility", "recoverability", "semantic_preservation"],
                           "category_normalization_summary": category_summary,
                           "resolved_attacker_profile": self.attacker_profile.profile_id,
                           "resolved_split": self.split,
@@ -402,9 +401,14 @@ class AuditTIEEstimator:
             num_total_units=len(unit_exposures),
             config=fast_config,
         )
-        raw_score = clamp(0.50 * sensitivity + 0.25 * avoidable + 0.20 * joint + 0.05 * metadata_exposure)
-        normalizer = 1.0 - math.exp(-2.0)
-        total = clamp((1.0 - math.exp(-2.0 * raw_score)) / normalizer)
+        raw_score = clamp(
+            aggregation["lambda_sensitive"] * sensitivity
+            + aggregation["lambda_avoidable"] * avoidable
+            + aggregation["lambda_joint"] * joint
+            + aggregation["lambda_metadata"] * metadata_exposure
+        )
+        normalizer = 1.0 - math.exp(-aggregation["kappa"])
+        total = clamp((1.0 - math.exp(-aggregation["kappa"] * raw_score)) / normalizer)
         return AuditTIEResult(
             estimator="audit_tie_v0", estimator_type=AUDIT_ESTIMATOR_TYPE,
             config_version=self.config["config_version"], config_sha256=self.audit_metadata["audit_tie_config_sha256"],
@@ -422,6 +426,8 @@ class AuditTIEEstimator:
             warnings=list(dict.fromkeys(warnings)), metadata={
                 **self.audit_metadata, **self.fast_tie_metadata, "mode": self.mode, "attack_types": sorted(self.attack_types),
                 "minimum_attack_coverage": self.minimum_attack_coverage,
+                "indirect_inference_role": "diagnostic_only",
+                "main_tie_components": ["direct_visibility", "recoverability", "semantic_preservation"],
                 "posterior_source": self.posterior_source,
                 "risk_mass": risk_mass, "joint_exposures": [record.to_dict() for record in joint_records],
                 "metadata_exposure_details": metadata_details, "attacker": attacker_info,

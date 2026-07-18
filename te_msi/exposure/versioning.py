@@ -13,7 +13,7 @@ from te_msi.exposure.config import FastTIEConfig
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_FAST_TIE_CONFIG_PATH = PROJECT_ROOT / "config" / "fast_tie" / "fast_tie_v1_default_2026_07.json"
-EXPECTED_VERSION = "fast_tie_v1_default_2026_07"
+EXPECTED_VERSION = "fast_tie_v1_no_indirect_2026_07"
 
 # The frozen artifact intentionally contains only the numerical Fast-TIE
 # weights.  Runtime boundary/semantic choices live here so Pipeline,
@@ -56,7 +56,7 @@ def validate_frozen_fast_tie_config(config: dict[str, Any]) -> None:
     lambdas = config.get("lambda")
     if not isinstance(alpha, dict) or not isinstance(lambdas, dict):
         raise ValueError("Frozen Fast-TIE config requires alpha and lambda objects")
-    expected_alpha = {"visibility": 0.35, "recoverability": 0.25, "semantic": 0.25, "inference": 0.15}
+    expected_alpha = {"visibility": 0.4117647058823529, "recoverability": 0.29411764705882354, "semantic": 0.29411764705882354, "inference": 0.0}
     expected_lambda = {"sensitive": 0.50, "avoidable": 0.25, "joint": 0.20, "metadata": 0.05}
     for name, expected in expected_alpha.items():
         if not math.isclose(float(alpha.get(name, -1)), expected, abs_tol=1e-12):
