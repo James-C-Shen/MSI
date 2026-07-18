@@ -10,6 +10,7 @@ import numpy as np
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.impute import SimpleImputer
+from sklearn.isotonic import IsotonicRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
@@ -65,6 +66,8 @@ class GBTRecoverabilityArtifactMetadata:
     deterministic_rule_counts: dict[str, int] = field(default_factory=dict)
     validation_metrics: dict[str, dict[str, Any]] = field(default_factory=dict)
     test_metrics: dict[str, dict[str, Any]] = field(default_factory=dict)
+    student_calibration_method: str = "isotonic_regression_v1"
+    student_calibration_counts: dict[str, int] = field(default_factory=dict)
     compatible_recoverability_mode: str = "learned_gbt_v1"
     artifact_hash: str = ""
 
@@ -168,12 +171,17 @@ class GBTRecoverabilityEstimator:
         self,
         models: dict[str, Pipeline],
         metadata: GBTRecoverabilityArtifactMetadata,
+        calibrators: dict[str, IsotonicRegression | None] | None = None,
     ) -> None:
         missing = set(CHANNELS) - set(models)
         if missing:
             raise ValueError(f"Missing GBT channel models: {sorted(missing)}")
         self.models = models
         self.metadata = metadata
+        self.calibrators = {
+            channel: (calibrators or {}).get(channel)
+            for channel in CHANNELS
+        }
         self.gbt_predict_calls = 0
 
     @classmethod
@@ -214,13 +222,58 @@ class GBTRecoverabilityEstimator:
         metadata.training_counts = counts
         return cls(models, metadata)
 
-    def _predict_channel(self, channel: str, features: dict[str, Any] | None) -> float | None:
+    def _predict_channel_uncalibrated(
+        self,
+        channel: str,
+        features: dict[str, Any] | None,
+    ) -> float | None:
         if features is None:
             return None
         matrix = _matrix([features], self.channel_features[channel])
         prediction = float(self.models[channel].predict(matrix)[0])
         self.gbt_predict_calls += 1
         return min(1.0, max(0.0, _sigmoid(prediction)))
+
+    def _predict_channel(self, channel: str, features: dict[str, Any] | None) -> float | None:
+        value = self._predict_channel_uncalibrated(channel, features)
+        if value is None:
+            return None
+        calibrator = self.calibrators.get(channel)
+        if calibrator is None:
+            return value
+        return min(1.0, max(0.0, float(calibrator.predict([value])[0])))
+
+    def fit_calibrators(
+        self,
+        validation_rows: list[dict[str, Any]],
+        *,
+        min_samples: int = 100,
+    ) -> None:
+        """Fit post-hoc probability calibrators on the held-out validation split."""
+
+        counts: dict[str, int] = {}
+        for channel in CHANNELS:
+            label_name = f"label_p_{'obs' if channel == 'observation' else channel}"
+            eligible = [
+                row for row in validation_rows
+                if row.get(label_name) is not None
+                and not (channel == "target" and row.get("deterministic_target"))
+                and not (channel == "observation" and row.get("deterministic_observation"))
+            ]
+            counts[channel] = len(eligible)
+            if len(eligible) < min_samples:
+                self.calibrators[channel] = None
+                continue
+            predictions = [
+                self._predict_channel_uncalibrated(channel, row[f"{channel}_features"])
+                for row in eligible
+            ]
+            labels = [float(row[label_name]) for row in eligible]
+            weights = [float(row.get("sample_weight", 1.0)) for row in eligible]
+            calibrator = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip")
+            calibrator.fit(predictions, labels, sample_weight=weights)
+            self.calibrators[channel] = calibrator
+        self.metadata.student_calibration_counts = counts
 
     def predict(
         self,

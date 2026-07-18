@@ -206,6 +206,9 @@ def main() -> None:
     parser.add_argument("--strict-real-semantic-backend", action="store_true")
     parser.add_argument("--recoverability-mode", choices=["legacy_v1", "request_aware_v2", "learned_gbt_v1"], default="request_aware_v2")
     parser.add_argument("--recoverability-total-component", choices=["legacy_proxy", "observation_absolute", "residual_over_direct", "diagnostic_only"], default="residual_over_direct")
+    parser.add_argument("--recoverability-gbt-artifact-path", default=None)
+    parser.add_argument("--recoverability-gbt-candidate-universe-path", default=None)
+    parser.add_argument("--recoverability-gbt-fallback", choices=["error", "hierarchical_calibration", "legacy_v1"], default="error")
     parser.add_argument("--local-exposure-mode", choices=["legacy_indirect_only", "boundary_aware"], default="boundary_aware")
     parser.add_argument("--exposure-aggregation-level", choices=["mention", "entity"], default="entity")
     parser.add_argument("--strict-request-aware-recoverability", action="store_true")
@@ -389,6 +392,9 @@ def main() -> None:
         strict_real_semantic_backend=args.strict_real_semantic_backend,
         recoverability_mode=args.recoverability_mode,
         recoverability_total_component=args.recoverability_total_component,
+        recoverability_gbt_artifact_path=args.recoverability_gbt_artifact_path,
+        recoverability_gbt_candidate_universe_path=args.recoverability_gbt_candidate_universe_path,
+        recoverability_gbt_fallback=args.recoverability_gbt_fallback,
         local_exposure_mode=args.local_exposure_mode,
         exposure_aggregation_level=args.exposure_aggregation_level,
         strict_request_aware_recoverability=args.strict_request_aware_recoverability,

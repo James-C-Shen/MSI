@@ -29,6 +29,7 @@ def save_gbt_estimator(estimator: GBTRecoverabilityEstimator, path: str) -> str:
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump({
         "models": estimator.models,
+        "calibrators": estimator.calibrators,
         "metadata": estimator.metadata.to_dict(),
         "channel_features": estimator.channel_features,
     }, artifact_path, compress=3)
@@ -59,7 +60,11 @@ def load_gbt_estimator(path: str, **compatibility: Any) -> GBTRecoverabilityEsti
     bundle = joblib.load(artifact_path)
     metadata = GBTRecoverabilityArtifactMetadata(**bundle["metadata"])
     metadata.artifact_hash = actual_hash
-    estimator = GBTRecoverabilityEstimator(bundle["models"], metadata)
+    estimator = GBTRecoverabilityEstimator(
+        bundle["models"],
+        metadata,
+        calibrators=bundle.get("calibrators"),
+    )
     expected_features = {key: tuple(value) for key, value in estimator.channel_features.items()}
     bundled_features = {key: tuple(value) for key, value in bundle.get("channel_features", {}).items()}
     if bundled_features != expected_features:
