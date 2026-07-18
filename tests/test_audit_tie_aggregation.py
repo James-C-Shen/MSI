@@ -181,8 +181,11 @@ class AuditAggregationTests(unittest.TestCase):
         unit = result["unit_exposures"][0]
         self.assertTrue(result["metadata"]["complete"])
         self.assertIsNotNone(result["total_exposure"])
-        self.assertEqual(unit["attack_recoverability"], 0.6)
-        self.assertEqual(unit["recoverability_source"], "attack_measurement")
+        # Audit-TIE now uses the same residual-over-direct component as
+        # formal Fast-TIE: direct visibility already accounts for this unit.
+        self.assertEqual(unit["attack_recoverability"], 0.0)
+        self.assertEqual(unit["recovery_attack"]["recoverability_score"], 0.6)
+        self.assertEqual(unit["recoverability_source"], "attack_measurement:residual_over_direct")
         self.assertEqual(unit["recovery_attack"]["measurement_source"], "candidate_logprob_closed_set_v2")
 
 

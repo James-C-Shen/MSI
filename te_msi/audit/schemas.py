@@ -215,6 +215,7 @@ class AuditTIEResult:
     inference_deterministic_rate: float = 0.0
     attacker: dict[str, Any] = field(default_factory=dict)
     unit_exposures: list[AuditUnitExposure] = field(default_factory=list)
+    entity_exposures: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
 

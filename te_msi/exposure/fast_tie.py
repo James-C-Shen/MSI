@@ -14,6 +14,7 @@ from te_msi.categories import (
     summarize_category_normalization,
 )
 from te_msi.exposure.config import FastTIEConfig
+from te_msi.exposure.aggregation import aggregate_risk_weighted_exposure
 from te_msi.exposure.direct_visibility import estimate_direct_visibility, normalize_action, parse_bool
 from te_msi.exposure.entity_direct import aggregate_entity_exposure, compare_mention_entity_exposure
 from te_msi.exposure.entity_recoverability import aggregate_entity_recoverability
@@ -562,39 +563,29 @@ class FastTIEEstimator:
         for entity in entity_exposures:
             entity.update(entity_recoverability.get(entity["entity_group_id"], {}))
 
-        mention_risk_mass = sum(unit.privacy_risk for unit in unit_features)
-        mention_avoidable_risk_mass = sum(
-            unit.privacy_risk * max(0.0, 1.0 - unit.task_dependency)
-            for unit in unit_features
+        mention_components = aggregate_risk_weighted_exposure(
+            unit_features,
+            epsilon=self.config.epsilon,
         )
-        mention_sensitive_numerator = sum(unit.sensitive_exposure for unit in unit_features)
-        mention_avoidable_numerator = sum(unit.avoidable_exposure for unit in unit_features)
-        mention_sensitivity_weighted = clamp(
-            mention_sensitive_numerator / mention_risk_mass
-        ) if mention_risk_mass > self.config.epsilon else 0.0
-        mention_avoidable = clamp(
-            mention_avoidable_numerator / mention_avoidable_risk_mass
-        ) if mention_avoidable_risk_mass > self.config.epsilon else 0.0
-
-        entity_risk_mass = sum(float(entity.get("entity_privacy_risk", 0.0) or 0.0) for entity in entity_exposures)
-        entity_avoidable_risk_mass = sum(
-            float(entity.get("entity_avoidable_risk_mass", 0.0) or 0.0)
-            for entity in entity_exposures
+        entity_components = aggregate_risk_weighted_exposure(
+            entity_exposures,
+            epsilon=self.config.epsilon,
+            risk_key="entity_privacy_risk",
+            dependency_key="entity_task_dependency",
+            exposure_key="entity_learnable_exposure",
         )
-        entity_sensitive_numerator = sum(
-            float(entity.get("entity_sensitive_exposure", 0.0) or 0.0)
-            for entity in entity_exposures
-        )
-        entity_avoidable_numerator = sum(
-            float(entity.get("entity_avoidable_exposure", 0.0) or 0.0)
-            for entity in entity_exposures
-        )
-        entity_sensitivity_weighted = clamp(
-            entity_sensitive_numerator / entity_risk_mass
-        ) if entity_risk_mass > self.config.epsilon else 0.0
-        entity_avoidable = clamp(
-            entity_avoidable_numerator / entity_avoidable_risk_mass
-        ) if entity_avoidable_risk_mass > self.config.epsilon else 0.0
+        mention_risk_mass = mention_components["sensitivity_risk_mass"]
+        mention_avoidable_risk_mass = mention_components["avoidable_risk_mass"]
+        mention_sensitive_numerator = mention_components["sensitive_numerator"]
+        mention_avoidable_numerator = mention_components["avoidable_numerator"]
+        mention_sensitivity_weighted = mention_components["sensitivity_weighted_exposure"]
+        mention_avoidable = mention_components["avoidable_exposure"]
+        entity_risk_mass = entity_components["sensitivity_risk_mass"]
+        entity_avoidable_risk_mass = entity_components["avoidable_risk_mass"]
+        entity_sensitive_numerator = entity_components["sensitive_numerator"]
+        entity_avoidable_numerator = entity_components["avoidable_numerator"]
+        entity_sensitivity_weighted = entity_components["sensitivity_weighted_exposure"]
+        entity_avoidable = entity_components["avoidable_exposure"]
 
         aggregation_level = requested_aggregation_level
         if aggregation_level == "entity":
@@ -658,22 +649,6 @@ class FastTIEEstimator:
         backend_metadata.setdefault("model_path", self.config.embedding_model_path)
         backend_metadata.setdefault("device", self.config.semantic_device)
         entity_comparison = compare_mention_entity_exposure(unit_features)
-        mention_components = {
-            "sensitivity_weighted_exposure": mention_sensitivity_weighted,
-            "avoidable_exposure": mention_avoidable,
-            "sensitivity_risk_mass": mention_risk_mass,
-            "avoidable_risk_mass": mention_avoidable_risk_mass,
-            "sensitive_numerator": mention_sensitive_numerator,
-            "avoidable_numerator": mention_avoidable_numerator,
-        }
-        entity_components = {
-            "sensitivity_weighted_exposure": entity_sensitivity_weighted,
-            "avoidable_exposure": entity_avoidable,
-            "sensitivity_risk_mass": entity_risk_mass,
-            "avoidable_risk_mass": entity_avoidable_risk_mass,
-            "sensitive_numerator": entity_sensitive_numerator,
-            "avoidable_numerator": entity_avoidable_numerator,
-        }
         joint_metadata = joint_template_metadata(raw_domain, task.get("task_type"))
         joint_metadata["activated_template_names"] = [
             record.template_name for record in joint_records if record.activated

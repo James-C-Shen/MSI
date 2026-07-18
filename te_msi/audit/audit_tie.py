@@ -17,12 +17,16 @@ from te_msi.audit.inference_attack import run_inference_attack
 from te_msi.audit.recovery_attack import run_recovery_attack
 from te_msi.audit.schemas import AuditTIEResult, AuditUnitExposure
 from te_msi.audit.utils import clamp, normalize_text
+from te_msi.exposure.aggregation import aggregate_risk_weighted_exposure
 from te_msi.exposure.config import FastTIEConfig
+from te_msi.exposure.entity_direct import aggregate_entity_exposure
 from te_msi.exposure.joint_exposure import estimate_joint_exposure
 from te_msi.exposure.metadata_exposure import estimate_metadata_exposure
 from te_msi.exposure.direct_visibility import normalize_action
+from te_msi.exposure.recoverability import normalized_residual_over_direct
 from te_msi.exposure.schemas import UnitExposureFeatures
-from te_msi.exposure.versioning import fast_tie_config_from_dict, frozen_fast_tie_metadata, load_fast_tie_config
+from te_msi.exposure.versioning import build_runtime_fast_tie_config, frozen_fast_tie_metadata, load_fast_tie_config
+from te_msi.parser.entity_grouping import assign_entity_groups
 
 
 AUDIT_ESTIMATOR_TYPE = "attack_based_exposure_measurement"
@@ -69,16 +73,39 @@ def _fast_unit_map(row: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def _target_units(row: dict[str, Any]) -> list[dict[str, Any]]:
     task = (row.get("cloud_observation") or {}).get("task") or row.get("task") or {}
     units = [dict(unit) for unit in ((row.get("allocation_policy") or {}).get("allocated_units") or [])]
-    return normalize_information_units(
+    normalized = normalize_information_units(
         units,
         domain=task.get("domain"),
         task_type=task.get("task_type"),
         copy_units=False,
     )
+    assign_entity_groups(normalized, domain=task.get("domain"), task_type=task.get("task_type"))
+    return normalized
 
 
 def _audit_fast_config() -> FastTIEConfig:
-    return fast_tie_config_from_dict(load_fast_tie_config())
+    return build_runtime_fast_tie_config()
+
+
+def _attack_recoverability_component(
+    observation_probability: float | None,
+    direct_visibility: float,
+    config: FastTIEConfig,
+) -> tuple[float | None, str]:
+    """Use the same recovery component selected by formal Fast-TIE."""
+
+    if observation_probability is None:
+        return None, "unavailable"
+    requested = config.recoverability_total_component
+    if requested == "residual_over_direct":
+        return normalized_residual_over_direct(
+            observation_probability, direct_visibility, epsilon=config.epsilon
+        ), requested
+    if requested == "observation_absolute":
+        return clamp(observation_probability), requested
+    if requested == "diagnostic_only":
+        return 0.0, requested
+    return clamp(observation_probability), "legacy_proxy_observation_measurement"
 
 
 class AuditTIEEstimator:
@@ -101,7 +128,24 @@ class AuditTIEEstimator:
     ) -> None:
         self.config = config or load_audit_config()
         self.audit_metadata = audit_config_metadata(self.config)
+        self.fast_config = _audit_fast_config()
         self.fast_tie_metadata = frozen_fast_tie_metadata(load_fast_tie_config())
+        audit_aggregation = self.config["aggregation"]
+        for key, expected in {
+            "alpha_visibility": self.fast_config.alpha_visibility,
+            "alpha_recoverability": self.fast_config.alpha_recoverability,
+            "alpha_semantic": self.fast_config.alpha_semantic,
+            "alpha_inference": self.fast_config.alpha_inference,
+            "lambda_sensitive": self.fast_config.lambda_sensitive,
+            "lambda_avoidable": self.fast_config.lambda_avoidable,
+            "lambda_joint": self.fast_config.lambda_joint,
+            "lambda_metadata": self.fast_config.lambda_metadata,
+            "kappa": self.fast_config.kappa,
+        }.items():
+            if abs(float(audit_aggregation[key]) - expected) > 1e-12:
+                raise ValueError(
+                    f"Audit-TIE aggregation.{key} must equal the frozen Fast-TIE configuration"
+                )
         self.attacker_model_path = attacker_model_path
         self.attacker_model_name = Path(attacker_model_path).name
         self.candidate_pool = candidate_pool
@@ -167,7 +211,11 @@ class AuditTIEEstimator:
         fast_units = _fast_unit_map(row)
         target_units = _target_units(row)
         category_summary = summarize_category_normalization(target_units)
-        aggregation = self.config["aggregation"]
+        target_by_id = {
+            str(unit.get("unit_id", unit.get("id", ""))): unit
+            for unit in target_units
+        }
+        fast_config = self.fast_config
         unit_exposures: list[AuditUnitExposure] = []
         warnings: list[str] = []
         recovery_eligible = recovery_attacked = 0
@@ -231,11 +279,21 @@ class AuditTIEEstimator:
                 inference_source = "not_applicable"
                 learnable = direct
             elif recovery_result and recovery_result.recoverability_score is not None:
-                attack_recovery = clamp(recovery_result.recoverability_score)
-                recovery_source = "attack_measurement"
+                attack_recovery, component_used = _attack_recoverability_component(
+                    recovery_result.recoverability_score, direct, fast_config
+                )
+                recovery_source = f"attack_measurement:{component_used}"
             elif self.mode == "hybrid":
-                attack_recovery = clamp(fast.get("observation_recoverability", fast_recovery))
-                recovery_source = "fast_tie_request_aware_fallback"
+                fallback_observation = fast.get("observation_recoverability")
+                if fallback_observation is None:
+                    # This field is already the Fast-TIE selected component.
+                    attack_recovery = fast_recovery
+                    recovery_source = "fast_tie_selected_component_fallback"
+                else:
+                    attack_recovery, component_used = _attack_recoverability_component(
+                        fallback_observation, direct, fast_config
+                    )
+                    recovery_source = f"fast_tie_observation_fallback:{component_used}"
             else:
                 attack_recovery = None
                 recovery_source = "unsupported"
@@ -257,9 +315,9 @@ class AuditTIEEstimator:
                 learnable = None
             elif not non_attackable:
                 weighted = (
-                    aggregation["alpha_visibility"] * direct
-                    + aggregation["alpha_recoverability"] * attack_recovery
-                    + aggregation["alpha_semantic"] * semantic
+                    fast_config.alpha_visibility * direct
+                    + fast_config.alpha_recoverability * attack_recovery
+                    + fast_config.alpha_semantic * semantic
                 )
                 learnable = clamp(max(direct, weighted))
             if learnable is not None:
@@ -372,11 +430,37 @@ class AuditTIEEstimator:
                           "complete": False},
             )
         usable = [unit for unit in unit_exposures if unit.learnable_exposure is not None]
-        risk_mass = sum(unit.privacy_risk for unit in usable)
-        denominator = max(risk_mass, 1e-8)
-        sensitivity = clamp(sum(unit.sensitive_exposure or 0.0 for unit in usable) / denominator)
-        avoidable = clamp(sum(unit.avoidable_exposure or 0.0 for unit in usable) / denominator)
-        fast_config = _audit_fast_config()
+        audit_entity_inputs: list[dict[str, Any]] = []
+        for unit in usable:
+            target = target_by_id.get(unit.unit_id, {})
+            audit_entity_inputs.append({
+                "unit_id": unit.unit_id,
+                "mention_id": str(target.get("mention_id") or unit.unit_id),
+                "entity_group_id": str(target.get("entity_group_id") or unit.unit_id),
+                "semantic_category": unit.semantic_category,
+                "action": unit.action,
+                "privacy_risk": unit.privacy_risk,
+                "task_dependency": unit.task_dependency,
+                "direct_visibility": unit.direct_visibility,
+                "recoverability": clamp(unit.attack_recoverability or 0.0),
+                "semantic_preservation": unit.semantic_preservation,
+                "indirect_inference": clamp(unit.attack_indirect_inference or 0.0),
+                "learnable_exposure": clamp(unit.learnable_exposure or 0.0),
+            })
+        entity_exposures = aggregate_entity_exposure(audit_entity_inputs)
+        aggregation_components = aggregate_risk_weighted_exposure(
+            entity_exposures,
+            epsilon=fast_config.epsilon,
+            risk_key="entity_privacy_risk",
+            dependency_key="entity_task_dependency",
+            exposure_key="entity_learnable_exposure",
+        )
+        risk_mass = aggregation_components["sensitivity_risk_mass"]
+        avoidable_risk_mass = aggregation_components["avoidable_risk_mass"]
+        sensitive_numerator = aggregation_components["sensitive_numerator"]
+        avoidable_numerator = aggregation_components["avoidable_numerator"]
+        sensitivity = aggregation_components["sensitivity_weighted_exposure"]
+        avoidable = aggregation_components["avoidable_exposure"]
         joint_inputs = [
             UnitExposureFeatures(
                 unit_id=unit.unit_id, semantic_category=unit.semantic_category, action=unit.action,
@@ -386,14 +470,20 @@ class AuditTIEEstimator:
                 semantic_preservation=unit.semantic_preservation,
                 indirect_inference=clamp(unit.attack_indirect_inference or 0.0),
                 learnable_exposure=clamp(unit.learnable_exposure or 0.0),
-                sensitive_exposure=clamp(unit.sensitive_exposure or 0.0),
-                avoidable_exposure=clamp(unit.avoidable_exposure or 0.0), metadata={},
+                sensitive_exposure=clamp(unit.privacy_risk * (unit.learnable_exposure or 0.0)),
+                avoidable_exposure=clamp(unit.privacy_risk * (1.0 - unit.task_dependency) * (unit.learnable_exposure or 0.0)),
+                mention_id=str(target_by_id.get(unit.unit_id, {}).get("mention_id") or unit.unit_id),
+                entity_group_id=str(target_by_id.get(unit.unit_id, {}).get("entity_group_id") or unit.unit_id),
+                metadata={},
             )
             for unit in usable
         ]
         task = (row.get("cloud_observation") or {}).get("task") or {}
         domain = str(task.get("domain") or task.get("task_type") or "medical")
-        joint, joint_records = estimate_joint_exposure(joint_inputs, domain)
+        joint, joint_records = estimate_joint_exposure(
+            joint_inputs, domain, task_type=task.get("task_type"),
+            entity_exposures=entity_exposures, aggregation_level="entity",
+        )
         metadata_exposure, metadata_details = estimate_metadata_exposure(
             task=task,
             cloud_observation=row.get("cloud_observation") or {},
@@ -402,13 +492,13 @@ class AuditTIEEstimator:
             config=fast_config,
         )
         raw_score = clamp(
-            aggregation["lambda_sensitive"] * sensitivity
-            + aggregation["lambda_avoidable"] * avoidable
-            + aggregation["lambda_joint"] * joint
-            + aggregation["lambda_metadata"] * metadata_exposure
+            fast_config.lambda_sensitive * sensitivity
+            + fast_config.lambda_avoidable * avoidable
+            + fast_config.lambda_joint * joint
+            + fast_config.lambda_metadata * metadata_exposure
         )
-        normalizer = 1.0 - math.exp(-aggregation["kappa"])
-        total = clamp((1.0 - math.exp(-aggregation["kappa"] * raw_score)) / normalizer)
+        normalizer = 1.0 - math.exp(-fast_config.kappa)
+        total = clamp((1.0 - math.exp(-fast_config.kappa * raw_score)) / normalizer)
         return AuditTIEResult(
             estimator="audit_tie_v0", estimator_type=AUDIT_ESTIMATOR_TYPE,
             config_version=self.config["config_version"], config_sha256=self.audit_metadata["audit_tie_config_sha256"],
@@ -417,7 +507,8 @@ class AuditTIEEstimator:
             sensitivity_weighted_exposure=sensitivity, avoidable_exposure=avoidable,
             joint_exposure=clamp(joint), metadata_exposure=clamp(metadata_exposure),
             attack_coverage=component_coverage, recovery_attack_coverage=recovered_coverage,
-            inference_attack_coverage=inference_coverage, unit_exposures=unit_exposures, attacker=attacker_info,
+            inference_attack_coverage=inference_coverage, unit_exposures=unit_exposures,
+            entity_exposures=entity_exposures, attacker=attacker_info,
             candidate_attack_coverage=candidate_coverage,
             recovery_candidate_coverage=recovery_candidate_coverage,
             inference_candidate_coverage=inference_candidate_coverage,
@@ -429,7 +520,13 @@ class AuditTIEEstimator:
                 "indirect_inference_role": "diagnostic_only",
                 "main_tie_components": ["direct_visibility", "recoverability", "semantic_preservation"],
                 "posterior_source": self.posterior_source,
-                "risk_mass": risk_mass, "joint_exposures": [record.to_dict() for record in joint_records],
+                "aggregation_level": "entity",
+                "sensitivity_risk_mass": risk_mass,
+                "avoidable_risk_mass": avoidable_risk_mass,
+                "sensitive_numerator": sensitive_numerator,
+                "avoidable_numerator": avoidable_numerator,
+                "recoverability_total_component": fast_config.recoverability_total_component,
+                "joint_exposures": [record.to_dict() for record in joint_records],
                 "metadata_exposure_details": metadata_details, "attacker": attacker_info,
                 "candidate_pool_metadata": self.candidate_pool.get("metadata", {}),
                 "resolved_attacker_profile": self.attacker_profile.profile_id,

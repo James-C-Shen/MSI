@@ -226,6 +226,21 @@ def _cloud_observation_context(value: Any) -> list[dict[str, Any]]:
     return [dict(item) for item in visible if isinstance(item, dict)]
 
 
+def normalized_residual_over_direct(
+    observation_probability: float | None,
+    direct_visibility: float,
+    *,
+    epsilon: float = 1e-8,
+) -> float | None:
+    """Return the paper's normalized recovery residual R_i."""
+
+    if observation_probability is None:
+        return None
+    direct = clamp(direct_visibility)
+    return clamp(max(0.0, clamp(observation_probability) - direct) / (1.0 - direct + epsilon))
+
+
+
 def estimate_fast_recoverability_v2(
     unit: dict[str, Any], allocated_unit: dict[str, Any], *,
     task: dict[str, Any] | None = None, cloud_request_text: str | None = None,
@@ -386,7 +401,7 @@ def estimate_fast_recoverability_v2(
     normalized_prior = prior_gain / (1.0 - prior + epsilon) if prior_gain is not None and prior is not None else None
     direct = clamp(direct_visibility or 0.0)
     absolute_residual = max(0.0, observation - direct) if observation is not None else None
-    normalized_residual = absolute_residual / (1.0 - direct + epsilon) if absolute_residual is not None else None
+    normalized_residual = normalized_residual_over_direct(observation, direct, epsilon=epsilon)
     confidence = observation_support / (observation_support + 10.0) if observation_support is not None else None
     evidence_explaining_ids = list(dict.fromkeys(explaining_ids + cloud_context_ids))
     if evidence is not None and evidence_explaining_ids:
