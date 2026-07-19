@@ -192,7 +192,7 @@ class RuntimeDependencyEnricher:
             metadata=dict(task_dict.get("metadata") or {}),
         )
         resolved_domain = self._resolved_domain(task)
-        if not task.domain and resolved_domain:
+        if resolved_domain and (not task.domain or str(task.domain).lower() in {"general", "open", "open_domain"}):
             task.domain = resolved_domain
             task_dict["domain"] = resolved_domain
         objects = [_unit_to_object(unit, task) for unit in units]
