@@ -34,7 +34,12 @@ def main() -> int:
     if not args.compact_root:
         failures.append("compact_teacher_root_required")
     else:
-        compact = check_root(Path(args.compact_root), exclude_directories={"compact_smoke"})
+        # The parallel smoke runner keeps isolated worker state beside the
+        # merged smoke output.  Neither form is part of the formal partitions.
+        compact = check_root(
+            Path(args.compact_root),
+            exclude_directories={"compact_smoke", "compact_smoke_workers"},
+        )
         if not compact["passed"]:
             failures.append("compact_teacher_integrity_failed")
         if compact["invalid_shards"]:
