@@ -219,6 +219,7 @@ class OpenAIChatModelClient:
         self.api_calls = 0
         self.failures = 0
         self.retry_count = 0
+        self.empty_completions = 0
 
     @staticmethod
     def _is_retryable(exc: Exception) -> bool:
@@ -276,7 +277,16 @@ class OpenAIChatModelClient:
                     # or an open-task reference anchor.  In particular, never
                     # persist it in the response cache: doing so silently
                     # contaminates every later method that shares the cache.
-                    raise RuntimeError("Cloud model returned an empty completion")
+                    self.empty_completions += 1
+                    if attempt < self.max_retries:
+                        self.retry_count += 1
+                        delay = self.retry_backoff_seconds * (2**attempt)
+                        if delay:
+                            time.sleep(delay)
+                        continue
+                    raise RuntimeError(
+                        f"Cloud model returned an empty completion after {self.max_retries + 1} attempts"
+                    )
                 if self.cache is not None:
                     self.cache.put(cache_key, {"model": self.model, "response": content})
                 return content
@@ -297,6 +307,7 @@ class OpenAIChatModelClient:
             "api_calls": self.api_calls,
             "failures": self.failures,
             "retries": self.retry_count,
+            "empty_completions": self.empty_completions,
             "cache": self.cache.diagnostics() if self.cache is not None else None,
         }
 
