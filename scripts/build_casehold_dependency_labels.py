@@ -72,6 +72,18 @@ def _existing_ids(path: Path) -> set[str]:
     return {str(item["sample_id"]) for item in _read_jsonl(path)}
 
 
+def _invalid_casehold_reason(prompt: str, choices: list[str], gold_index: int | None) -> str | None:
+    if not prompt:
+        return "missing_prompt"
+    if "<HOLDING>" not in prompt:
+        return "missing_holding_marker"
+    if not 2 <= len(choices) <= len(LABELS):
+        return f"invalid_choice_count:{len(choices)}"
+    if gold_index is None or not 0 <= gold_index < len(choices):
+        return "invalid_zero_based_correct_choice"
+    return None
+
+
 def _write_split(records: list[dict[str, Any]], path: Path, partition: str) -> int:
     selected = [record for record in records if record["split"] == partition]
     with path.open("w", encoding="utf-8") as handle:
@@ -100,15 +112,19 @@ def main() -> int:
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     labels_path = output_dir / "casehold_loo_labels.jsonl"
+    excluded_path = output_dir / "excluded_records.jsonl"
     if labels_path.exists() and not args.resume and not args.overwrite:
         raise FileExistsError(f"{labels_path} exists; pass --resume or --overwrite")
     if args.overwrite and labels_path.exists():
         labels_path.unlink()
+    if args.overwrite and excluded_path.exists():
+        excluded_path.unlink()
 
     records = _read_jsonl(input_path)
     if args.max_samples is not None:
         records = records[: max(0, args.max_samples)]
     completed = _existing_ids(labels_path) if args.resume else set()
+    excluded = _existing_ids(excluded_path) if args.resume else set()
     parser_impl = LegalCaseHOLDTemplateParser(legal_llm_fallback=False)
     scorer = CandidateLogProbScorer(
         model_path=args.model_path,
@@ -124,8 +140,9 @@ def main() -> int:
     print(f"[load] legal utility evaluator is resident on {args.device}; model_load_count={scorer.model_load_count}", flush=True)
 
     mode = "a" if args.resume and labels_path.exists() else "w"
-    processed = skipped = 0
-    with labels_path.open(mode, encoding="utf-8") as output:
+    processed = skipped = skipped_invalid = 0
+    excluded_mode = "a" if args.resume and excluded_path.exists() else "w"
+    with labels_path.open(mode, encoding="utf-8") as output, excluded_path.open(excluded_mode, encoding="utf-8") as excluded_output:
         for line_number, record in enumerate(records, start=1):
             sample_id = _sample_id(record, line_number)
             if sample_id in completed:
@@ -134,11 +151,22 @@ def main() -> int:
             prompt = str(record.get("original_message") or record.get("user_message") or "").strip()
             choices = [str(value) for value in record.get("choices", []) if value is not None]
             try:
-                gold_index = int(record.get("correct_choice"))
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"{sample_id}: invalid CaseHOLD correct_choice") from exc
-            if not prompt or "<HOLDING>" not in prompt or not (2 <= len(choices) <= len(LABELS)) or not (0 <= gold_index < len(choices)):
-                raise ValueError(f"{sample_id}: expected CaseHOLD prompt with <HOLDING>, 2--5 choices, and zero-based gold index")
+                gold_index: int | None = int(record.get("correct_choice"))
+            except (TypeError, ValueError):
+                gold_index = None
+            invalid_reason = _invalid_casehold_reason(prompt, choices, gold_index)
+            if invalid_reason is not None:
+                if sample_id not in excluded:
+                    excluded_output.write(json.dumps({
+                        "sample_id": sample_id,
+                        "source_line": line_number,
+                        "reason": invalid_reason,
+                    }, ensure_ascii=False) + "\n")
+                    excluded_output.flush()
+                skipped_invalid += 1
+                print(f"[skip] {sample_id}: {invalid_reason}", flush=True)
+                continue
+            assert gold_index is not None
 
             parsed = parser_impl.parse(prompt, Task(sample_id, "legal_holding_selection", "Select the legal holding.", domain="legal"))
             if parsed is None:
@@ -204,6 +232,7 @@ def main() -> int:
             print(f"[labels] {processed + skipped}/{len(records)} {sample_id}: {len(units)} IUs, gold_p={full_utility:.4f}, gold_rank={full_rank}", flush=True)
 
     all_labels = _read_jsonl(labels_path)
+    excluded_records = _read_jsonl(excluded_path)
     train_count = _write_split(all_labels, output_dir / "train.jsonl", "train")
     val_count = _write_split(all_labels, output_dir / "validation.jsonl", "validation")
     manifest = {
@@ -211,8 +240,11 @@ def main() -> int:
         "input": str(input_path),
         "labels": str(labels_path),
         "records": len(all_labels),
+        "source_records": len(records),
+        "excluded_records": len(excluded_records),
         "processed_this_run": processed,
         "skipped_on_resume": skipped,
+        "skipped_invalid_this_run": skipped_invalid,
         "train_records": train_count,
         "validation_records": val_count,
         "scorer": scorer.diagnostics(),
