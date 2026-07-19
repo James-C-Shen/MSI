@@ -46,6 +46,15 @@ DOMAIN_MODEL_REGISTRY = {
         normalizer_profile="legal",
         calibrator_profile="legal",
     ),
+    "open_dialogue": DomainModelConfig(
+        domain="open_dialogue",
+        task_types=["open_ended_chat"],
+        checkpoint_path="checkpoints/open_dialogue/best_model.pt",
+        parser_type="generic_open_dialogue",
+        privacy_profile="open_dialogue",
+        normalizer_profile="generic",
+        calibrator_profile="generic",
+    ),
 }
 
 

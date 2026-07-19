@@ -19,6 +19,7 @@ TASK_TYPE_TO_DOMAIN = {
     "tourism": "travel",
     "medical_diagnosis": "medical",
     "legal_holding_selection": "legal",
+    "open_ended_chat": "open_dialogue",
 }
 
 TRAVEL_KEYWORDS = (

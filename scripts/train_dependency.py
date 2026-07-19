@@ -111,7 +111,7 @@ def main() -> None:
     )
     parser.add_argument("--output-dir", default=None, help="Override checkpoint output directory")
     parser.add_argument("--checkpoint-name", default="best_model.pt", help="Best checkpoint filename")
-    parser.add_argument("--domain", choices=["travel", "medical", "legal", "generic"], default="generic")
+    parser.add_argument("--domain", choices=["travel", "medical", "legal", "open_dialogue", "generic"], default="generic")
     parser.add_argument(
         "--device", default=None, help="Override device (cpu, cuda, cuda:0)"
     )

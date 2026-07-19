@@ -19,6 +19,7 @@ class HFChatModelClient:
         device_map: str = "auto",
         trust_remote_code: bool = True,
         max_new_tokens: int = 512,
+        load_in_4bit: bool = False,
     ) -> None:
         self.model_path = model_path
         self.device = device
@@ -26,6 +27,7 @@ class HFChatModelClient:
         self.device_map = device_map
         self.trust_remote_code = trust_remote_code
         self.max_new_tokens = max_new_tokens
+        self.load_in_4bit = bool(load_in_4bit)
         self.model = None
         self.tokenizer = None
         self.model_load_count = 0
@@ -59,6 +61,17 @@ class HFChatModelClient:
             "trust_remote_code": self.trust_remote_code,
         }
         dtype_value = self._resolve_dtype()
+        if self.load_in_4bit:
+            from transformers import BitsAndBytesConfig
+            import torch
+
+            compute_dtype = torch.bfloat16 if dtype_value == "auto" else dtype_value
+            kwargs["quantization_config"] = BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_use_double_quant=True,
+                bnb_4bit_compute_dtype=compute_dtype,
+            )
         if self.device_map:
             kwargs["device_map"] = self.device_map
         try:
