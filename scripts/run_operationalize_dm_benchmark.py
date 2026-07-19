@@ -53,6 +53,29 @@ def _utility(
     reference_response: str,
     open_judge: OperationalizeOpenUtilityJudge | None,
 ) -> dict[str, Any]:
+    dataset = str(row.get("dataset", "")).lower()
+    # The all-retain answer is the frozen reference for open-ended utility.
+    # It must not be sent to the judge as a candidate before that anchor exists.
+    if dataset in {"wildchat", "sharegpt"} and policy_name == "all_retain":
+        return {
+            "estimator": "all_retain_reference_anchor_v1",
+            "task_score": 1.0,
+            "reference_semantic_similarity": None,
+            "gpt_judge_score": None,
+            "local_utility_score": 1.0,
+            "formal_utility_score": None,
+            "utility_field": "local_utility_score",
+            "policy_name": policy_name,
+            "reference_policy": "self_all_retain_anchor",
+            "gpt_judge_deferred": False,
+            "evaluation": {
+                "estimator": "all_retain_reference_anchor_v1",
+                "dataset": dataset,
+                "utility": 1.0,
+                "passed": True,
+                "reference_policy": "self_all_retain_anchor",
+            },
+        }
     evaluation = evaluate_dataset_utility(
         row,
         response,
