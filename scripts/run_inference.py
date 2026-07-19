@@ -35,6 +35,7 @@ from te_msi.dependency.category_normalizer import normalize_iu_category  # noqa:
 from te_msi.dependency.medical_context_rewriter import rewrite_medical_context_with_span  # noqa: E402
 from te_msi.dependency.post_calibration import apply_post_inference_calibration_with_debug  # noqa: E402
 from te_msi.parser.rule_parser import RuleInformationParser, clean_medical_unit_text  # noqa: E402
+from te_msi.parser.legal_casehold_parser import LegalCaseHOLDTemplateParser  # noqa: E402
 from te_msi.privacy.privacy_risk import estimate_privacy_risk  # noqa: E402
 from te_msi.router.domain_detector import DomainDetectionResult, detect_domain  # noqa: E402
 from te_msi.router.model_manager import DependencyModelManager  # noqa: E402
@@ -388,13 +389,19 @@ def run_dependency_inference(
         },
     )
 
-    if iu_parser_obj is None:
-        if parser_type == "rule":
-            iu_parser_obj = RuleInformationParser()
+    if iu_parser_obj is None and effective_domain == "legal" and effective_task_type == "legal_holding_selection":
+        legal_parsed = LegalCaseHOLDTemplateParser(legal_llm_fallback=False).parse(prompt, task)
+        if legal_parsed is not None:
+            task, information_units = legal_parsed
         else:
-            iu_parser_obj = RuleInformationParser()
-
-    information_units = iu_parser_obj.parse(prompt, task)
+            information_units = RuleInformationParser().parse(prompt, task)
+    else:
+        if iu_parser_obj is None:
+            if parser_type == "rule":
+                iu_parser_obj = RuleInformationParser()
+            else:
+                iu_parser_obj = RuleInformationParser()
+        information_units = iu_parser_obj.parse(prompt, task)
     normalize_canonical_information_units(
         information_units,
         task_type=task.task_type,
@@ -455,7 +462,7 @@ def main() -> None:
     )
     parser.add_argument("--checkpoint", default=None, help="Path to trained model checkpoint")
     parser.add_argument("--checkpoint-dir", default="checkpoints", help="Root directory for domain checkpoints")
-    parser.add_argument("--domain", default="auto", help="Domain override: auto, travel, or medical")
+    parser.add_argument("--domain", default="auto", help="Domain override: auto, travel, medical, or legal")
     parser.add_argument("--allow-fallback", action="store_true", help="Allow explicit fallback routing for generic domains")
     parser.add_argument("--debug-domain", action="store_true", help="Print domain routing details")
     parser.add_argument("--debug-calibration", action="store_true", help="Include raw/calibrated dependency debug fields per IU")
