@@ -161,7 +161,7 @@ def main() -> None:
     parser.add_argument("--checkpoint-dir", default="checkpoints")
     parser.add_argument("--backbone-path", default="")
     parser.add_argument("--cloud-model-path", default="")
-    parser.add_argument("--cloud-model", default=None)
+    parser.add_argument("--cloud-model", default=os.getenv("OPENAI_CLOUD_MODEL", None))
     parser.add_argument("--cloud-api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--cloud-base-url-env", default="OPENAI_BASE_URL")
     parser.add_argument("--embedding-model-path", default=os.getenv("MSI_EMBEDDING_MODEL_PATH"))
