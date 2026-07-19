@@ -30,6 +30,7 @@ class CandidateLogProbScorer:
         model_revision: str | None = None,
         model: Any | None = None,
         tokenizer: Any | None = None,
+        load_in_4bit: bool = False,
     ) -> None:
         self.model_path = model_path
         self.device = device
@@ -44,6 +45,7 @@ class CandidateLogProbScorer:
             raise ValueError("scoring_mode must be mean_token_logprob or total_logprob")
         self.scoring_mode = scoring_mode
         self.model_revision = str(model_revision or model_path)
+        self.load_in_4bit = bool(load_in_4bit)
         self.model = model
         self.tokenizer = tokenizer
         self.model_load_count = 0
@@ -73,6 +75,21 @@ class CandidateLogProbScorer:
         self.tokenizer = AutoTokenizer.from_pretrained(self.model_path, local_files_only=True, trust_remote_code=True)
         kwargs: dict[str, Any] = {"local_files_only": True, "trust_remote_code": True}
         dtype = self._dtype()
+        if self.load_in_4bit:
+            from transformers import BitsAndBytesConfig
+
+            if dtype == "auto":
+                import torch
+                compute_dtype = torch.bfloat16
+            else:
+                compute_dtype = dtype
+            kwargs["quantization_config"] = BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_use_double_quant=True,
+                bnb_4bit_compute_dtype=compute_dtype,
+            )
+            kwargs["device_map"] = "auto"
         try:
             self.model = AutoModelForCausalLM.from_pretrained(self.model_path, dtype=dtype, **kwargs)
         except TypeError:
@@ -232,6 +249,7 @@ class CandidateLogProbScorer:
             "scored_candidate_count": self.scored_candidate_count,
             "device": self.device,
             "dtype": self.dtype_name,
+            "load_in_4bit": self.load_in_4bit,
             "model_revision": self.model_revision,
             "scoring_mode": self.scoring_mode,
             "scoring_mode_version": SCORING_MODE_VERSION,

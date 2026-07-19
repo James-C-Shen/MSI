@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +34,7 @@ from te_msi.baseline.operationalize_search import (
 )
 from te_msi.baseline.operationalize_utility import OperationalizeOpenUtilityJudge
 from te_msi.exposure.fast_tie import FastTIEEstimator
-from te_msi.exposure.versioning import fast_tie_config_from_dict, load_fast_tie_config
+from te_msi.exposure.versioning import build_runtime_fast_tie_config, load_fast_tie_config
 from te_msi.pipeline.model_client import HFChatModelClient
 from te_msi.pipeline.model_client import OpenAIChatModelClient
 from te_msi.pipeline.result_fusion import fuse_with_local_model
@@ -162,7 +163,11 @@ def _build_audit_reranker(
         args.audit_attacker_model_path,
         device=args.audit_attacker_device,
         dtype=args.audit_attacker_dtype,
-        batch_size=int(attacker["batch_size"]),
+        batch_size=(
+            int(args.audit_batch_size)
+            if args.audit_batch_size is not None
+            else int(attacker["batch_size"])
+        ),
         max_prompt_length=int(attacker["max_prompt_length"]),
         max_candidate_tokens=int(attacker["max_candidate_tokens"]),
         temperature=float(attacker["candidate_temperature"]),
@@ -195,7 +200,19 @@ def main() -> None:
     parser.add_argument("--cloud-api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--cloud-base-url-env", default="OPENAI_BASE_URL")
     parser.add_argument("--embedding-model-path", default=os.getenv("MSI_EMBEDDING_MODEL_PATH", ""))
-    parser.add_argument("--local-model-path", default=os.getenv("MSI_LOCAL_MODEL_PATH", "/home/shenchenxi/models/Qwen2.5-7B-Instruct"))
+    parser.add_argument("--semantic-backend", choices=["auto", "sentence_transformers", "transformers"], default=os.getenv("MSI_SEMANTIC_BACKEND", "auto"))
+    parser.add_argument("--semantic-device", default=os.getenv("MSI_SEMANTIC_DEVICE", "cpu"))
+    parser.add_argument("--semantic-local-files-only", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--strict-real-semantic-backend", action="store_true")
+    parser.add_argument("--recoverability-mode", choices=["legacy_v1", "request_aware_v2", "learned_gbt_v1"], default="request_aware_v2")
+    parser.add_argument("--recoverability-total-component", choices=["legacy_proxy", "observation_absolute", "residual_over_direct", "diagnostic_only"], default="residual_over_direct")
+    parser.add_argument("--recoverability-gbt-artifact-path", default=None)
+    parser.add_argument("--recoverability-gbt-candidate-universe-path", default=None)
+    parser.add_argument("--recoverability-gbt-fallback", choices=["error", "hierarchical_calibration", "legacy_v1"], default="error")
+    parser.add_argument("--local-exposure-mode", choices=["legacy_indirect_only", "boundary_aware"], default="boundary_aware")
+    parser.add_argument("--exposure-aggregation-level", choices=["mention", "entity"], default="entity")
+    parser.add_argument("--strict-request-aware-recoverability", action="store_true")
+    parser.add_argument("--local-model-path", default=os.getenv("MSI_LOCAL_MODEL_PATH", ""))
     parser.add_argument("--device", default=os.getenv("MSI_DEVICE", "cuda"))
     parser.add_argument("--torch-dtype", default=os.getenv("MSI_TORCH_DTYPE", "bf16"))
     parser.add_argument("--max-new-tokens", type=int, default=env_int("MSI_MAX_NEW_TOKENS", 64))
@@ -205,6 +222,12 @@ def main() -> None:
         choices=["ordered_forward", "all_actions"],
         default="ordered_forward",
         help="Generate only the next expansion action (default) or every other valid action",
+    )
+    parser.add_argument(
+        "--initial-action-strategy",
+        choices=["heuristic", "local_first"],
+        default="heuristic",
+        help="Use the historical heuristic initial state (default) or seed every eligible IU as local",
     )
     parser.add_argument(
         "--max-generated-states",
@@ -254,6 +277,12 @@ def main() -> None:
     parser.add_argument("--audit-attacker-model-path", default=None)
     parser.add_argument("--audit-attacker-device", default="cuda")
     parser.add_argument("--audit-attacker-dtype", default="bf16")
+    parser.add_argument(
+        "--audit-batch-size",
+        type=int,
+        default=None,
+        help="Override the Audit-TIE attacker candidate-scoring batch size",
+    )
     parser.add_argument("--audit-mode", choices=["strict", "hybrid"], default="strict")
     parser.add_argument(
         "--audit-posterior-source",
@@ -280,18 +309,26 @@ def main() -> None:
     parser.add_argument("--gliner-device", default=os.getenv("MSI_GLINER_DEVICE", "auto"))
     parser.add_argument("--no-progress", action="store_true", help="Disable the sample progress bar")
     parser.add_argument(
+        "--profile-runtime",
+        action="store_true",
+        help="Record per-sample stage timings and a run-level wall-clock summary",
+    )
+    parser.add_argument(
         "--resume",
         action="store_true",
         help="Append to an existing search_results.jsonl and skip completed sample IDs",
     )
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
+    run_started = time.perf_counter()
     if args.max_new_tokens < 1 or args.max_evaluations < 0:
         raise ValueError("Generation limit must be positive and search limit cannot be negative")
     if args.max_generated_states is not None and args.max_generated_states < 1:
         raise ValueError("--max-generated-states must be positive")
     if args.audit_top_k < 0:
         raise ValueError("--audit-top-k cannot be negative")
+    if args.audit_batch_size is not None and args.audit_batch_size < 1:
+        raise ValueError("--audit-batch-size must be positive")
     if args.audit_top_k > 0 and not args.audit_candidate_pools:
         raise ValueError("--audit-candidate-pools is required when --audit-top-k is enabled")
     if args.audit_top_k > 0 and not args.audit_attacker_model_path:
@@ -306,9 +343,6 @@ def main() -> None:
         raise ValueError("--failure-aware-repair requires --run-local-refine")
     if not args.embedding_model_path:
         raise ValueError("--embedding-model-path is required; set MSI_EMBEDDING_MODEL_PATH in .env or pass the argument")
-    if not args.dependency_backbone_path:
-        args.dependency_backbone_path = args.embedding_model_path
-
     rows = _read_jsonl(Path(args.input))
     if args.limit is not None:
         rows = rows[: args.limit]
@@ -348,10 +382,22 @@ def main() -> None:
             cache=JSONLCache(cache_path),
         )
 
-    config = fast_tie_config_from_dict(
+    config = build_runtime_fast_tie_config(
         load_fast_tie_config(),
         embedding_model_path=args.embedding_model_path,
         enable_semantic_embeddings=True,
+        semantic_backend_mode=args.semantic_backend,
+        semantic_device=args.semantic_device,
+        semantic_local_files_only=args.semantic_local_files_only,
+        strict_real_semantic_backend=args.strict_real_semantic_backend,
+        recoverability_mode=args.recoverability_mode,
+        recoverability_total_component=args.recoverability_total_component,
+        recoverability_gbt_artifact_path=args.recoverability_gbt_artifact_path,
+        recoverability_gbt_candidate_universe_path=args.recoverability_gbt_candidate_universe_path,
+        recoverability_gbt_fallback=args.recoverability_gbt_fallback,
+        local_exposure_mode=args.local_exposure_mode,
+        exposure_aggregation_level=args.exposure_aggregation_level,
+        strict_request_aware_recoverability=args.strict_request_aware_recoverability,
     )
     fast_tie = FastTIEEstimator(config)
     cloud_api_key = os.getenv(args.cloud_api_key_env, "")
@@ -397,6 +443,7 @@ def main() -> None:
         file=sys.stderr,
         flush=True,
     )
+    startup_seconds = time.perf_counter() - run_started
     results: list[dict[str, Any]] = list(existing_results)
     failures = 0
     evaluated_states = sum(
@@ -416,6 +463,7 @@ def main() -> None:
                 disable=args.no_progress,
             ) as progress:
                 for row in progress:
+                    sample_started = time.perf_counter()
                     sample_state_count = 0
                     dataset = str(row.get("dataset", "")).lower()
                     progress.set_postfix(
@@ -427,22 +475,29 @@ def main() -> None:
                         refresh=False,
                     )
                     try:
+                        parse_started = time.perf_counter()
                         if iu_parser is not None:
                             task, units = _parse_row_units(row, iu_parser)
                         else:
                             task, units = row["task"], row["information_units"]
+                        parse_seconds = time.perf_counter() - parse_started
+                        dependency_started = time.perf_counter()
                         units, dependency_diagnostics = dependency_enricher.enrich(
                             task,
                             str(row["prompt"]),
                             units,
                             dataset=dataset,
                         )
+                        dependency_seconds = time.perf_counter() - dependency_started
+                        candidate_started = time.perf_counter()
                         candidates = ActionCandidateGenerator().generate(units, task)
+                        candidate_seconds = time.perf_counter() - candidate_started
                         reference_response = ""
                         reference_cloud_response = ""
                         reference_policy = None
                         reference_request = ""
                         options = list((row.get("gold") or {}).get("options") or [])
+                        reference_started = time.perf_counter()
                         if dataset in OPEN_DATASETS:
                             reference_cloud_response, reference_policy, _, reference_request = build_all_retain_reference(
                                 row,
@@ -467,6 +522,7 @@ def main() -> None:
                                     options,
                                 )
                             )
+                        reference_seconds = time.perf_counter() - reference_started
                         exposure_estimator = FastTIESearchExposureEstimator(
                             fast_tie,
                             task,
@@ -516,9 +572,11 @@ def main() -> None:
                             search_limit,
                             candidate_top_k=max(1, args.audit_top_k),
                             neighbor_mode=args.neighbor_mode,
+                            initial_action_strategy=args.initial_action_strategy,
                             max_generated_states=args.max_generated_states,
                             evaluate_all_retain_anchor=args.evaluate_all_retain_anchor,
                         )
+                        search_started = time.perf_counter()
                         outcome = searcher.search_outcome(
                             task=task,
                             units=units,
@@ -528,6 +586,7 @@ def main() -> None:
                             utility_threshold=args.utility_threshold,
                             progress_callback=on_state_evaluated,
                         )
+                        search_seconds = time.perf_counter() - search_started
                         policy = outcome.selected_policy
                         selected_artifact, selected_observation = exposure_estimator.materialize_boundary(task, policy)
                         msi_representation = (
@@ -733,6 +792,17 @@ def main() -> None:
                                 ),
                             },
                         }
+                        if args.profile_runtime:
+                            result["timing"] = {
+                                "parse_seconds": parse_seconds,
+                                "dependency_seconds": dependency_seconds,
+                                "candidate_seconds": candidate_seconds,
+                                "reference_seconds": reference_seconds,
+                                "search_seconds": search_seconds,
+                                "sample_seconds": time.perf_counter() - sample_started,
+                                "fast_tie": exposure_estimator.diagnostics(),
+                                "utility": utility_estimator.diagnostics().get("timing", {}),
+                            }
                         if audit_rerank is not None:
                             result["audit_tie"] = audit_rerank["selected_audit_tie"]
                             result["audit_rerank"] = audit_rerank
@@ -885,6 +955,14 @@ def main() -> None:
             "fallback_reasons": dependency_enricher.fallback_reasons,
         },
         "open_utility_judge": open_judge.diagnostics() if open_judge is not None else None,
+        "runtime_profile": (
+            {
+                "startup_seconds": startup_seconds,
+                "total_wall_seconds": time.perf_counter() - run_started,
+            }
+            if args.profile_runtime
+            else None
+        ),
         "configuration": vars(args),
     }
     (output_dir / "search_summary.json").write_text(

@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from te_msi.categories import normalize_semantic_category
+from te_msi.categories import CANONICAL_CATEGORIES, normalize_semantic_category
 from te_msi.audit.utils import normalize_text, stable_hash
 from te_msi.audit.recovery_split import build_sample_entity_split, validate_sample_entity_split
 
@@ -38,6 +38,7 @@ CATEGORY_DECOYS = {
     "duration": ("1 day", "3 days", "7 days"),
     "date": ("2026-01-01", "2026-06-15", "2026-12-01"),
     "medication": ("aspirin", "metformin", "lisinopril"),
+    "vital_sign": ("temperature 37°C", "pulse 80", "blood pressure 120/80"),
     "allergy": ("penicillin allergy", "peanut allergy", "latex allergy"),
     "hospital": ("General Hospital", "City Hospital", "University Hospital"),
     "organization": ("Acme Corporation", "Northwind Labs", "Contoso Group"),
@@ -119,8 +120,9 @@ class CandidatePoolBuilder:
                 ))[: self.max_global_per_category]
             else:
                 categories[category] = pool[: self.max_global_per_category]
-        categories.setdefault("symptom", [])
-        for category in ("medical_history", "negated_medical_history", "medication", "allergy", "lab_result", "hospital", "date"):
+        for category in CANONICAL_CATEGORIES:
+            if category in TASK_GOAL_CATEGORIES:
+                continue
             categories.setdefault(category, [])
         synthetic_category_decoys: dict[str, int] = {}
         for category, pool in categories.items():

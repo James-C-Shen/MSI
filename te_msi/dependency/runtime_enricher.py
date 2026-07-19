@@ -143,7 +143,7 @@ class RuntimeDependencyEnricher:
 
     def _domain_config(self, task: Task) -> DomainModelConfig | None:
         domain = self._resolved_domain(task)
-        if domain not in {"medical", "travel"}:
+        if domain not in {"medical", "travel", "legal", "open_dialogue"}:
             return None
         config = get_domain_config(domain, checkpoint_dir=self.checkpoint_dir)
         if not Path(config.checkpoint_path).exists():
@@ -153,6 +153,8 @@ class RuntimeDependencyEnricher:
     @staticmethod
     def _resolved_domain(task: Task) -> str:
         explicit = str(task.domain or "").lower()
+        if task.task_type == "open_ended_chat" and explicit in {"", "general", "open", "open_domain"}:
+            return "open_dialogue"
         if explicit:
             return explicit
         if task.task_type == "medical_diagnosis":
@@ -161,6 +163,8 @@ class RuntimeDependencyEnricher:
             return "travel"
         if task.task_type == "legal_holding_selection":
             return "legal"
+        if task.task_type == "open_ended_chat":
+            return "open_dialogue"
         return ""
 
     def _get_manager(self):

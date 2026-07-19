@@ -18,7 +18,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from te_msi.exposure.fast_tie import FastTIEEstimator
-from te_msi.exposure.versioning import fast_tie_config_from_dict, load_fast_tie_config
+from te_msi.exposure.versioning import build_runtime_fast_tie_config, load_fast_tie_config
 from te_msi.baseline.operationalize_utility import OperationalizeOpenUtilityJudge, evaluate_dataset_utility
 from te_msi.pipeline.action_comparison import ActionComparisonRunner, identity_visible_to_cloud
 from te_msi.pipeline.model_client import HFChatModelClient
@@ -141,7 +141,16 @@ def main() -> None:
     parser.add_argument("--cloud-model", default=None)
     parser.add_argument("--cloud-api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--cloud-base-url-env", default="OPENAI_BASE_URL")
-    parser.add_argument("--embedding-model-path", default=None)
+    parser.add_argument("--embedding-model-path", default=os.getenv("MSI_EMBEDDING_MODEL_PATH"))
+    parser.add_argument("--semantic-backend", choices=["auto", "sentence_transformers", "transformers"], default="auto")
+    parser.add_argument("--semantic-device", default="cpu")
+    parser.add_argument("--semantic-local-files-only", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--strict-real-semantic-backend", action="store_true")
+    parser.add_argument("--recoverability-mode", choices=["legacy_v1", "request_aware_v2", "learned_gbt_v1"], default="request_aware_v2")
+    parser.add_argument("--recoverability-total-component", choices=["legacy_proxy", "observation_absolute", "residual_over_direct", "diagnostic_only"], default="residual_over_direct")
+    parser.add_argument("--local-exposure-mode", choices=["legacy_indirect_only", "boundary_aware"], default="boundary_aware")
+    parser.add_argument("--exposure-aggregation-level", choices=["mention", "entity"], default="entity")
+    parser.add_argument("--strict-request-aware-recoverability", action="store_true")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--torch-dtype", default="bf16")
     parser.add_argument(
@@ -231,6 +240,15 @@ def main() -> None:
         exposure_estimator="fast_tie_v1",
         embedding_model_path=args.embedding_model_path,
         enable_exposure_embeddings=not args.disable_semantic_embeddings,
+        semantic_backend_mode=args.semantic_backend,
+        semantic_device=args.semantic_device,
+        semantic_local_files_only=args.semantic_local_files_only,
+        strict_real_semantic_backend=args.strict_real_semantic_backend,
+        recoverability_mode=args.recoverability_mode,
+        recoverability_total_component=args.recoverability_total_component,
+        local_exposure_mode=args.local_exposure_mode,
+        exposure_aggregation_level=args.exposure_aggregation_level,
+        strict_request_aware_recoverability=args.strict_request_aware_recoverability,
     )
     shared_cloud_client = None
     if args.run_cloud and args.cloud_model:
@@ -254,17 +272,26 @@ def main() -> None:
     shared_fast_tie = None
     if not args.disable_semantic_embeddings or args.embedding_model_path:
         config_data = load_fast_tie_config()
-        config = fast_tie_config_from_dict(
+        config = build_runtime_fast_tie_config(
             config_data,
             embedding_model_path=args.embedding_model_path,
             enable_semantic_embeddings=not args.disable_semantic_embeddings,
+            semantic_backend_mode=args.semantic_backend,
+            semantic_device=args.semantic_device,
+            semantic_local_files_only=args.semantic_local_files_only,
+            strict_real_semantic_backend=args.strict_real_semantic_backend,
+            recoverability_mode=args.recoverability_mode,
+            recoverability_total_component=args.recoverability_total_component,
+            local_exposure_mode=args.local_exposure_mode,
+            exposure_aggregation_level=args.exposure_aggregation_level,
+            strict_request_aware_recoverability=args.strict_request_aware_recoverability,
         )
         shared_fast_tie = FastTIEEstimator(config)
     production_parser = _build_production_parser(args) if args.iu_source == "parser_fast" else None
     dependency_enricher = (
         RuntimeDependencyEnricher(
             checkpoint_dir=args.dependency_checkpoint_dir,
-            backbone_path=args.dependency_backbone_path or args.embedding_model_path,
+            backbone_path=args.dependency_backbone_path,
             device=args.dependency_device,
             mode=args.dependency_mode,
         )

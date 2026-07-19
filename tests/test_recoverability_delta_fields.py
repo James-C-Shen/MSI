@@ -16,4 +16,4 @@ def test_signed_positive_and_residual_fields_have_distinct_semantics():
     assert estimate.recovery_gain_over_prior == pytest.approx(0.875)
     assert estimate.absolute_residual_over_direct == pytest.approx(0.75)
     assert estimate.normalized_residual_over_direct == pytest.approx(1.0)
-    assert estimate.residual_over_direct == estimate.absolute_residual_over_direct
+    assert estimate.residual_over_direct == estimate.normalized_residual_over_direct

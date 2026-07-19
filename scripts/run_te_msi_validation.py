@@ -333,7 +333,22 @@ def _build_search_command(args: argparse.Namespace, search_root: Path) -> list[s
         args.dependency_checkpoint_dir,
         "--dependency-device",
         args.dependency_device,
+        "--semantic-backend",
+        args.semantic_backend,
+        "--semantic-device",
+        args.semantic_device,
+        "--semantic-local-files-only" if args.semantic_local_files_only else "--no-semantic-local-files-only",
+        "--recoverability-mode",
+        args.recoverability_mode,
+        "--recoverability-total-component",
+        args.recoverability_total_component,
+        "--local-exposure-mode",
+        args.local_exposure_mode,
+        "--exposure-aggregation-level",
+        args.exposure_aggregation_level,
     ]
+    if args.strict_real_semantic_backend:
+        command.append("--strict-real-semantic-backend")
     optional = {
         "--embedding-model-path": args.embedding_model_path,
         "--local-model-path": args.local_model_path,
@@ -377,7 +392,15 @@ def main() -> None:
     parser.add_argument("--budgets", nargs="+", type=int, default=[8, 16, 32, 64])
     parser.add_argument("--cloud-model", default=os.getenv("OPENAI_CLOUD_MODEL", "gpt-4.1-nano"))
     parser.add_argument("--embedding-model-path", default=os.getenv("MSI_EMBEDDING_MODEL_PATH", ""))
-    parser.add_argument("--local-model-path", default=os.getenv("MSI_LOCAL_MODEL_PATH", "/home/shenchenxi/models/Qwen2.5-7B-Instruct"))
+    parser.add_argument("--semantic-backend", choices=["auto", "sentence_transformers", "transformers"], default=os.getenv("MSI_SEMANTIC_BACKEND", "auto"))
+    parser.add_argument("--semantic-device", default=os.getenv("MSI_SEMANTIC_DEVICE", "cpu"))
+    parser.add_argument("--semantic-local-files-only", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--strict-real-semantic-backend", action="store_true")
+    parser.add_argument("--recoverability-mode", choices=["legacy_v1", "request_aware_v2", "learned_gbt_v1"], default="request_aware_v2")
+    parser.add_argument("--recoverability-total-component", choices=["legacy_proxy", "observation_absolute", "residual_over_direct", "diagnostic_only"], default="residual_over_direct")
+    parser.add_argument("--local-exposure-mode", choices=["legacy_indirect_only", "boundary_aware"], default="boundary_aware")
+    parser.add_argument("--exposure-aggregation-level", choices=["mention", "entity"], default="entity")
+    parser.add_argument("--local-model-path", default=os.getenv("MSI_LOCAL_MODEL_PATH", ""))
     parser.add_argument("--device", default=os.getenv("MSI_DEVICE", "cuda"))
     parser.add_argument("--torch-dtype", default=os.getenv("MSI_TORCH_DTYPE", "bf16"))
     parser.add_argument("--max-new-tokens", type=int, default=int(os.getenv("MSI_MAX_NEW_TOKENS", "128")))

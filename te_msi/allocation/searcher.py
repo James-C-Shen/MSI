@@ -43,6 +43,7 @@ ACTION_EXPANSION_ORDER = ("local", "obfuscate", "abstract", "retain")
 ACTION_LADDER = ACTION_EXPANSION_ORDER
 
 NEIGHBOR_MODES = frozenset({"ordered_forward", "all_actions"})
+INITIAL_ACTION_STRATEGIES = frozenset({"heuristic", "local_first"})
 TRANSFORMED_ACTIONS = frozenset({"abstract", "obfuscate"})
 
 
@@ -286,6 +287,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         max_evaluations: int | None = 128,
         candidate_top_k: int = 1,
         neighbor_mode: str = "ordered_forward",
+        initial_action_strategy: str = "heuristic",
         max_generated_states: int | None = None,
         evaluate_all_retain_anchor: bool = False,
         boundary_materializer: BaseCloudBoundaryMaterializer | None = None,
@@ -298,11 +300,17 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             raise ValueError(
                 f"neighbor_mode must be one of {sorted(NEIGHBOR_MODES)}"
             )
+        if initial_action_strategy not in INITIAL_ACTION_STRATEGIES:
+            raise ValueError(
+                "initial_action_strategy must be one of "
+                f"{sorted(INITIAL_ACTION_STRATEGIES)}"
+            )
         if max_generated_states is not None and max_generated_states < 1:
             raise ValueError("max_generated_states must be positive")
         self.max_evaluations = int(max_evaluations) if max_evaluations is not None else None
         self.candidate_top_k = int(candidate_top_k)
         self.neighbor_mode = neighbor_mode
+        self.initial_action_strategy = initial_action_strategy
         self.max_generated_states = (
             int(max_generated_states) if max_generated_states is not None else None
         )
@@ -741,6 +749,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 ],
                 "queue_priority": "actual_exposure_estimator",
                 "neighbor_mode": self.neighbor_mode,
+                "initial_action_strategy": self.initial_action_strategy,
                 "action_expansion_order": list(ACTION_EXPANSION_ORDER),
                 "action_expansion_orders": {
                     unit_id: list(order) for unit_id, order in action_orders.items()
@@ -979,6 +988,8 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         return self._action_expansion_order(unit)
 
     def _initial_action(self, unit: dict[str, Any], action_order: tuple[str, ...]) -> str:
+        if self.initial_action_strategy == "local_first" and "local" in action_order:
+            return "local"
         metadata = unit.get("metadata") if isinstance(unit.get("metadata"), dict) else {}
         if metadata.get("baseline_entity") and "obfuscate" in action_order:
             return "obfuscate"

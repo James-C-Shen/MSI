@@ -11,7 +11,7 @@ from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_AUDIT_CONFIG_PATH = PROJECT_ROOT / "config" / "audit" / "audit_tie_v0_default_2026_07.json"
-EXPECTED_VERSION = "audit_tie_v0_default_2026_07"
+EXPECTED_VERSION = "audit_tie_v0_no_indirect_2026_07"
 
 
 def compute_audit_config_sha256(config: dict[str, Any]) -> str:
@@ -48,10 +48,10 @@ def validate_audit_config(config: dict[str, Any]) -> None:
         aggregation,
         {
             **{
-                "alpha_visibility": 0.35,
-                "alpha_recoverability": 0.25,
-                "alpha_semantic": 0.25,
-                "alpha_inference": 0.15,
+                "alpha_visibility": 0.4117647058823529,
+                "alpha_recoverability": 0.29411764705882354,
+                "alpha_semantic": 0.29411764705882354,
+                "alpha_inference": 0.0,
             },
             "lambda_sensitive": 0.50,
             "lambda_avoidable": 0.25,

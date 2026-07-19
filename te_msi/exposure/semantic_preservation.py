@@ -277,7 +277,19 @@ class MiniLMSimilarityBackend:
     def _load_sentence_transformers(self) -> None:
         from sentence_transformers import SentenceTransformer
 
-        self.model = SentenceTransformer(self.model_path, device=self.device)
+        # Recent sentence-transformers releases accept ``local_files_only``;
+        # keep a small compatibility fallback for older releases while making
+        # the transformers backend the authoritative no-download path.
+        try:
+            self.model = SentenceTransformer(
+                self.model_path,
+                device=self.device,
+                local_files_only=self.local_files_only,
+            )
+        except TypeError:
+            if self.local_files_only:
+                raise
+            self.model = SentenceTransformer(self.model_path, device=self.device)
         self._active_backend = "sentence_transformers"
         self._using_real_embeddings = True
         self.model_load_count += 1
@@ -451,8 +463,13 @@ def estimate_semantic_preservation(
 
     # No backend configured → strategy prior
     if backend is None:
+        if config.strict_real_semantic_backend:
+            raise SemanticBackendUnavailableError(
+                "strict_real_semantic_backend=True but no semantic backend/model path was configured"
+            )
         metadata["fallback_used"] = True
         metadata["strategy_prior_fallback_used"] = True
+        metadata["backend_error"] = "semantic_backend_not_configured"
         metadata["combined_score"] = prior
         return prior, metadata
 

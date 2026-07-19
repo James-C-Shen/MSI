@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from typing import Any
 
 from te_msi.allocation.cloud_observation import SourceReconstructedCloudBoundaryMaterializer
@@ -50,41 +51,61 @@ class FastTIESearchExposureEstimator(BaseExposureEstimator):
             options=self.options,
         )
         self.calls = 0
+        self.boundary_calls = 0
+        self.boundary_seconds = 0.0
+        self.estimate_seconds = 0.0
 
     def materialize_boundary(
         self,
         task: dict[str, Any],
         policy: AllocationPolicy,
     ) -> tuple[Any, CloudObservation]:
-        return self.boundary_materializer.materialize(task=task, policy=policy)
+        started = time.perf_counter()
+        try:
+            return self.boundary_materializer.materialize(task=task, policy=policy)
+        finally:
+            self.boundary_calls += 1
+            self.boundary_seconds += time.perf_counter() - started
 
     def estimate(self, cloud_observation: CloudObservation, policy: AllocationPolicy) -> ExposureEstimate:
-        request = cloud_observation.request_text
-        boundary = enforce_cloud_boundary_consistency(
-            policy, cloud_observation, request, cloud_observation.emission_manifest,
-        )
-        result = self.estimator.estimate(
-            task=self.task,
-            information_units=self.information_units,
-            allocation_policy=policy,
-            cloud_observation=cloud_observation,
-            minimal_cloud_request=request,
-            emission_manifest=cloud_observation.emission_manifest,
-        )
-        self.calls += 1
-        return ExposureEstimate(
-            total_exposure=float(result.total_exposure),
-            details={
-                "fast_tie": result.to_dict(),
-                "minimal_cloud_request": request,
-                "request_hash": cloud_observation.request_hash,
-                "request_mode": cloud_observation.request_mode,
-                "request_emission_manifest": [
-                    record.to_dict() for record in cloud_observation.emission_manifest
-                ],
-                "request_emission_consistency": boundary.to_dict(),
-            },
-        )
+        started = time.perf_counter()
+        try:
+            request = cloud_observation.request_text
+            boundary = enforce_cloud_boundary_consistency(
+                policy, cloud_observation, request, cloud_observation.emission_manifest,
+            )
+            result = self.estimator.estimate(
+                task=self.task,
+                information_units=self.information_units,
+                allocation_policy=policy,
+                cloud_observation=cloud_observation,
+                minimal_cloud_request=request,
+                emission_manifest=cloud_observation.emission_manifest,
+            )
+            self.calls += 1
+            return ExposureEstimate(
+                total_exposure=float(result.total_exposure),
+                details={
+                    "fast_tie": result.to_dict(),
+                    "minimal_cloud_request": request,
+                    "request_hash": cloud_observation.request_hash,
+                    "request_mode": cloud_observation.request_mode,
+                    "request_emission_manifest": [
+                        record.to_dict() for record in cloud_observation.emission_manifest
+                    ],
+                    "request_emission_consistency": boundary.to_dict(),
+                },
+            )
+        finally:
+            self.estimate_seconds += time.perf_counter() - started
+
+    def diagnostics(self) -> dict[str, float | int]:
+        return {
+            "calls": self.calls,
+            "estimate_seconds": self.estimate_seconds,
+            "boundary_calls": self.boundary_calls,
+            "boundary_seconds": self.boundary_seconds,
+        }
 
 
 class CloudSearchUtilityEstimator(BaseUtilityEstimator):
@@ -132,6 +153,11 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         self.cloud_calls = 0
         self.cache_hits = 0
         self.response_cache_hits = 0
+        self.local_refine_calls = 0
+        self.cloud_generation_seconds = 0.0
+        self.local_refinement_seconds = 0.0
+        self.utility_evaluation_seconds = 0.0
+        self.estimate_seconds = 0.0
         self.failure_aware_refiner_calls = 0
         self.failure_aware_repair_successes = 0
         self.failure_aware_skipped_baseline_pass = 0
@@ -157,9 +183,11 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         self.response_cache[policy_state_key(policy)] = (response, request)
 
     def estimate(self, cloud_observation: CloudObservation, policy: AllocationPolicy) -> UtilityEstimate:
+        started = time.perf_counter()
         key = policy_state_key(policy)
         if key in self.cache:
             self.cache_hits += 1
+            self.estimate_seconds += time.perf_counter() - started
             return self.cache[key]
         exposure_details = policy.exposure.details if policy.exposure is not None else {}
         request = str(exposure_details.get("minimal_cloud_request", ""))
@@ -176,14 +204,18 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
             response, seeded_request = seeded
             request = seeded_request or request
         else:
+            cloud_started = time.perf_counter()
             response = self.cloud_client.generate(request)
+            self.cloud_generation_seconds += time.perf_counter() - cloud_started
             self.cloud_calls += 1
+        evaluation_started = time.perf_counter()
         baseline_evaluation = evaluate_dataset_utility(
             self.row,
             response,
             reference_response=self.reference_response,
             open_judge=self.open_judge,
         )
+        self.utility_evaluation_seconds += time.perf_counter() - evaluation_started
         baseline_utility = float(baseline_evaluation["utility"])
         baseline_pass = baseline_utility >= self.repair_utility_threshold
         final_response = response
@@ -195,6 +227,7 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         if self.local_client is not None and not self.failure_aware_repair:
             refiner_called = True
             refiner_skip_reason = "legacy_always_refine"
+            local_started = time.perf_counter()
             final_response = fuse_with_local_model(
                 local_model_client=self.local_client,
                 original_prompt=self.original_prompt or str(self.row.get("prompt", "")),
@@ -205,12 +238,16 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
                 dataset=self.dataset,
                 options=self.options,
             )
+            self.local_refinement_seconds += time.perf_counter() - local_started
+            self.local_refine_calls += 1
+            evaluation_started = time.perf_counter()
             evaluation = evaluate_dataset_utility(
                 self.row,
                 final_response,
                 reference_response=self.reference_response,
                 open_judge=self.open_judge,
             )
+            self.utility_evaluation_seconds += time.perf_counter() - evaluation_started
         elif self.local_client is not None:
             if baseline_pass:
                 self.failure_aware_skipped_baseline_pass += 1
@@ -228,6 +265,7 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
                 refiner_called = True
                 refiner_skip_reason = "called"
                 self.failure_aware_refiner_calls += 1
+                local_started = time.perf_counter()
                 final_response = fuse_with_local_model(
                     local_model_client=self.local_client,
                     original_prompt=self.original_prompt or str(self.row.get("prompt", "")),
@@ -238,12 +276,16 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
                     dataset=self.dataset,
                     options=self.options,
                 )
+                self.local_refinement_seconds += time.perf_counter() - local_started
+                self.local_refine_calls += 1
+                evaluation_started = time.perf_counter()
                 evaluation = evaluate_dataset_utility(
                     self.row,
                     final_response,
                     reference_response=self.reference_response,
                     open_judge=self.open_judge,
                 )
+                self.utility_evaluation_seconds += time.perf_counter() - evaluation_started
 
         repair_success = bool(
             self.failure_aware_repair
@@ -282,12 +324,13 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
             },
         )
         self.cache[key] = estimate
+        self.estimate_seconds += time.perf_counter() - started
         return estimate
 
     def diagnostics(self) -> dict[str, Any]:
         return {
             "cloud_calls": self.cloud_calls,
-            "local_refine_calls": self.local_client.generate_count if self.local_client is not None else 0,
+            "local_refine_calls": self.local_refine_calls,
             "failure_aware_repair": self.failure_aware_repair,
             "repair_utility_threshold": self.repair_utility_threshold,
             "phase2_refine_min_redact_rate": self.phase2_refine_min_redact_rate,
@@ -301,6 +344,12 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
             "response_cache_hits": self.response_cache_hits,
             "cache_entries": len(self.cache),
             "seeded_responses": len(self.response_cache),
+            "timing": {
+                "estimate_seconds": self.estimate_seconds,
+                "cloud_generation_seconds": self.cloud_generation_seconds,
+                "local_refinement_seconds": self.local_refinement_seconds,
+                "utility_evaluation_seconds": self.utility_evaluation_seconds,
+            },
         }
 
 

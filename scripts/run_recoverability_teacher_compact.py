@@ -288,6 +288,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--smoke-fake-scorer", action="store_true")
     parser.add_argument("--strict", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument(
+        "--target-leakage-policy", choices=("error", "skip"), default="error",
+        help="On a guarded untransmitted-target leakage, fail or exclude that source policy row.",
+    )
     parser.add_argument("--no-progress", action="store_true")
     return parser
 
@@ -391,6 +395,7 @@ def main() -> int:
     dictionary = CandidateDictionary.load_private(dictionary_path)
     debug_reservoir: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
     resume_records, completed = [], 0
+    skipped_target_leakage: list[dict[str, str]] = []
     for dataset, plans in all_plans.items():
         directory = output_root / args.partition / dataset
         directory.mkdir(parents=True, exist_ok=True)
@@ -412,7 +417,23 @@ def main() -> int:
                     resume_records.append({"dataset": dataset, "shard_id": shard_id, "action": "rerun", "reason": "missing_done", "moved": moved})
             targets: list[dict[str, Any]] = []
             for source_row in plan:
-                audit = estimator.estimate(source_row).to_dict()
+                try:
+                    audit = estimator.estimate(source_row).to_dict()
+                except ValueError as exc:
+                    message = str(exc)
+                    if args.target_leakage_policy != "skip" or not message.startswith("Recovery prompt target leakage"):
+                        raise
+                    # Never turn an untransmitted target into an attacker prompt.  The
+                    # affected policy row is excluded and only a non-reversible ID is
+                    # retained for coverage accounting.
+                    skipped_target_leakage.append({
+                        "source_row_hash": stable_hash({
+                            "sample_id": str(source_row.get("sample_id") or ""),
+                            "policy_name": str(source_row.get("policy_name") or ""),
+                        }),
+                        "reason": "guarded_untransmitted_target_leak",
+                    })
+                    continue
                 audit_units = audit.get("unit_exposures") or []
                 for audit_unit in audit_units:
                     if audit_unit.get("recovery_attack"):
@@ -438,12 +459,17 @@ def main() -> int:
     _write_json(output_root / "safe" / f"resume_{args.partition}_{args.dataset or 'all'}.json", {
         "run_config_hash": run_config_hash, "run_identity": run_identity, "records": resume_records,
     })
+    _write_json(output_root / "safe" / f"skipped_target_leakage_{args.partition}_{args.dataset or 'all'}.json", {
+        "count": len(skipped_target_leakage), "rows": skipped_target_leakage,
+        "policy": args.target_leakage_policy,
+    })
     shard_index = {
         "format_version": RECOVERY_TEACHER_COMPACT_FORMAT_VERSION,
         "run_config_hash": run_config_hash, "partition": args.partition,
         "completed_targets": completed,
         "datasets": {dataset: scan_teacher_shards(output_root / args.partition / dataset, run_config_hash=run_config_hash) for dataset in all_plans},
         "private_candidate_count": len(dictionary), "debug_prompt_sample_count": len(debug_rows),
+        "skipped_target_leakage_count": len(skipped_target_leakage),
         "cloud_api_calls": 0,
     }
     _write_json(output_root / "safe" / f"shard_index_{args.partition}_{args.dataset or 'all'}.json", shard_index)

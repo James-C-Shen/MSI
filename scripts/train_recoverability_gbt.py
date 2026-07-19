@@ -162,6 +162,7 @@ def main() -> int:
         },
     )
     estimator = GBTRecoverabilityEstimator.fit(partitions["student_train"], metadata=metadata, hyperparameters=selected)
+    estimator.fit_calibrators(partitions["student_validation"])
     validation_predictions = _predict_rows(estimator, partitions["student_validation"])
     metadata.validation_metrics = _channel_metrics(partitions["student_validation"], validation_predictions)
     baseline = {}

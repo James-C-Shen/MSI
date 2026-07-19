@@ -46,6 +46,24 @@ TEST_TASK_TYPE = "medical_diagnosis"
 TEST_INSTRUCTION = "What is the likely diagnosis?"
 
 
+def _runtime_fast_tie_config(args, **overrides):
+    from te_msi.exposure.versioning import build_runtime_fast_tie_config
+
+    options = {
+        "embedding_model_path": args.embedding_model_path,
+        "semantic_backend_mode": args.semantic_backend,
+        "semantic_device": args.semantic_device,
+        "semantic_local_files_only": args.semantic_local_files_only,
+        "strict_real_semantic_backend": True,
+        "recoverability_mode": args.recoverability_mode,
+        "recoverability_total_component": args.recoverability_total_component,
+        "local_exposure_mode": args.local_exposure_mode,
+        "exposure_aggregation_level": args.exposure_aggregation_level,
+    }
+    options.update(overrides)
+    return build_runtime_fast_tie_config(**options)
+
+
 def _python() -> str:
     return sys.executable
 
@@ -141,6 +159,11 @@ def phase_cloud_comparison(args) -> dict[str, Any]:
         "--embedding-model-path", args.embedding_model_path,
         "--semantic-backend", args.semantic_backend,
         "--semantic-device", args.semantic_device,
+        "--semantic-local-files-only" if args.semantic_local_files_only else "--no-semantic-local-files-only",
+        "--recoverability-mode", args.recoverability_mode,
+        "--recoverability-total-component", args.recoverability_total_component,
+        "--local-exposure-mode", args.local_exposure_mode,
+        "--exposure-aggregation-level", args.exposure_aggregation_level,
         "--require-real-semantic-backend",
         "--cloud-model-path", args.cloud_model_path,
         "--device", args.cloud_device,
@@ -194,7 +217,6 @@ def phase_inspect_comparison(args) -> dict[str, Any]:
 
 def phase_transform_sanity(args) -> dict[str, Any]:
     """Controlled per-IU action transform test using FastTIEEstimator."""
-    from te_msi.exposure.config import FastTIEConfig
     from te_msi.exposure.fast_tie import FastTIEEstimator
     from te_msi.exposure.semantic_preservation import MiniLMSimilarityBackend
     from te_msi.allocation.schemas import AllocatedInformationUnit, AllocationPolicy
@@ -203,14 +225,10 @@ def phase_transform_sanity(args) -> dict[str, Any]:
         args.embedding_model_path,
         device=args.semantic_device,
         backend_mode=args.semantic_backend,
+        local_files_only=args.semantic_local_files_only,
     )
 
-    config = FastTIEConfig(
-        embedding_model_path=args.embedding_model_path,
-        semantic_backend_mode=args.semantic_backend,
-        semantic_device=args.semantic_device,
-        strict_real_semantic_backend=True,
-    )
+    config = _runtime_fast_tie_config(args)
 
     estimator = FastTIEEstimator(config, semantic_backend=backend)
 
@@ -304,12 +322,16 @@ def phase_transform_sanity(args) -> dict[str, Any]:
 
 
 def phase_avoidable_sanity(args) -> dict[str, Any]:
-    from te_msi.exposure.config import FastTIEConfig
     from te_msi.exposure.fast_tie import FastTIEEstimator
     from te_msi.exposure.semantic_preservation import MiniLMSimilarityBackend
 
-    backend = MiniLMSimilarityBackend(args.embedding_model_path, device=args.semantic_device, backend_mode=args.semantic_backend)
-    config = FastTIEConfig(embedding_model_path=args.embedding_model_path, semantic_backend_mode=args.semantic_backend, semantic_device=args.semantic_device, strict_real_semantic_backend=True)
+    backend = MiniLMSimilarityBackend(
+        args.embedding_model_path,
+        device=args.semantic_device,
+        backend_mode=args.semantic_backend,
+        local_files_only=args.semantic_local_files_only,
+    )
+    config = _runtime_fast_tie_config(args)
     estimator = FastTIEEstimator(config, semantic_backend=backend)
     task = {"task_type": "medical_diagnosis", "instruction": TEST_INSTRUCTION, "domain": "medical"}
 
@@ -365,12 +387,16 @@ def phase_avoidable_sanity(args) -> dict[str, Any]:
 
 
 def phase_joint_exposure(args) -> dict[str, Any]:
-    from te_msi.exposure.config import FastTIEConfig
     from te_msi.exposure.fast_tie import FastTIEEstimator
     from te_msi.exposure.semantic_preservation import MiniLMSimilarityBackend
 
-    backend = MiniLMSimilarityBackend(args.embedding_model_path, device=args.semantic_device, backend_mode=args.semantic_backend)
-    config = FastTIEConfig(embedding_model_path=args.embedding_model_path, semantic_backend_mode=args.semantic_backend, semantic_device=args.semantic_device, strict_real_semantic_backend=True)
+    backend = MiniLMSimilarityBackend(
+        args.embedding_model_path,
+        device=args.semantic_device,
+        backend_mode=args.semantic_backend,
+        local_files_only=args.semantic_local_files_only,
+    )
+    config = _runtime_fast_tie_config(args)
     estimator = FastTIEEstimator(config, semantic_backend=backend)
     task = {"task_type": "medical_diagnosis", "instruction": TEST_INSTRUCTION, "domain": "medical"}
 
@@ -421,19 +447,17 @@ def phase_joint_exposure(args) -> dict[str, Any]:
 
 
 def phase_metadata_ablation(args) -> dict[str, Any]:
-    from te_msi.exposure.config import FastTIEConfig
     from te_msi.exposure.fast_tie import FastTIEEstimator
     from te_msi.exposure.semantic_preservation import MiniLMSimilarityBackend
 
-    backend = MiniLMSimilarityBackend(args.embedding_model_path, device=args.semantic_device, backend_mode=args.semantic_backend)
-    # Disable joint exposure for this test
-    config = FastTIEConfig(
-        embedding_model_path=args.embedding_model_path,
-        semantic_backend_mode=args.semantic_backend,
-        semantic_device=args.semantic_device,
-        strict_real_semantic_backend=True,
-        enable_joint_exposure=False,
+    backend = MiniLMSimilarityBackend(
+        args.embedding_model_path,
+        device=args.semantic_device,
+        backend_mode=args.semantic_backend,
+        local_files_only=args.semantic_local_files_only,
     )
+    # Disable joint exposure for this test
+    config = _runtime_fast_tie_config(args, enable_joint_exposure=False)
     estimator = FastTIEEstimator(config, semantic_backend=backend)
     task = {"task_type": "medical_diagnosis", "instruction": TEST_INSTRUCTION, "domain": "medical"}
 
@@ -484,7 +508,6 @@ def phase_metadata_ablation(args) -> dict[str, Any]:
 
 
 def phase_repeatability(args) -> dict[str, Any]:
-    from te_msi.exposure.config import FastTIEConfig
     from te_msi.exposure.fast_tie import FastTIEEstimator
     from te_msi.exposure.semantic_preservation import MiniLMSimilarityBackend
     from te_msi.allocation.schemas import AllocationPolicy
@@ -494,13 +517,13 @@ def phase_repeatability(args) -> dict[str, Any]:
     task = comp["task"]
     units = comp["information_units"]
 
-    backend = MiniLMSimilarityBackend(args.embedding_model_path, device=args.semantic_device, backend_mode=args.semantic_backend)
-    config = FastTIEConfig(
-        embedding_model_path=args.embedding_model_path,
-        semantic_backend_mode=args.semantic_backend,
-        semantic_device=args.semantic_device,
-        strict_real_semantic_backend=True,
+    backend = MiniLMSimilarityBackend(
+        args.embedding_model_path,
+        device=args.semantic_device,
+        backend_mode=args.semantic_backend,
+        local_files_only=args.semantic_local_files_only,
     )
+    config = _runtime_fast_tie_config(args)
     estimator = FastTIEEstimator(config, semantic_backend=backend)
 
     repeat_results: list[dict[str, Any]] = []
@@ -861,12 +884,17 @@ def _build_markdown_report(report: dict, all_results: dict) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Fast-TIE v1 real model validation")
-    parser.add_argument("--embedding-model-path", default="/home/shenchenxi/models/all-MiniLM-L6-v2")
-    parser.add_argument("--cloud-model-path", default="/home/shenchenxi/models/Meta-Llama-3-8B-Instruct")
+    parser.add_argument("--embedding-model-path", default=os.getenv("MSI_EMBEDDING_MODEL_PATH", ""))
+    parser.add_argument("--cloud-model-path", default=os.getenv("MSI_CLOUD_MODEL_PATH", ""))
     parser.add_argument("--checkpoint-dir", default="checkpoints")
-    parser.add_argument("--backbone-path", default="/home/shenchenxi/models/all-MiniLM-L6-v2")
+    parser.add_argument("--backbone-path", default=os.getenv("MSI_DEPENDENCY_BACKBONE_PATH", ""))
     parser.add_argument("--semantic-backend", default="transformers")
     parser.add_argument("--semantic-device", default="cpu")
+    parser.add_argument("--semantic-local-files-only", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--recoverability-mode", choices=["legacy_v1", "request_aware_v2", "learned_gbt_v1"], default="request_aware_v2")
+    parser.add_argument("--recoverability-total-component", choices=["legacy_proxy", "observation_absolute", "residual_over_direct", "diagnostic_only"], default="residual_over_direct")
+    parser.add_argument("--local-exposure-mode", choices=["legacy_indirect_only", "boundary_aware"], default="boundary_aware")
+    parser.add_argument("--exposure-aggregation-level", choices=["mention", "entity"], default="entity")
     parser.add_argument("--cloud-device", default="cuda")
     parser.add_argument("--torch-dtype", default="bf16")
     parser.add_argument("--policies", default="bootstrap,all_retain,privacy_first,utility_first,abstract_clinical")

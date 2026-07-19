@@ -83,7 +83,10 @@ def test_combine_unit_exposure_rules():
     config = FastTIEConfig()
     assert combine_unit_exposure("retain", 1, 1, 1, 0, config) == 1.0
     assert combine_unit_exposure("local", 0, 0, 0, 0, config) == 0.0
-    assert combine_unit_exposure("local", 0, 0, 0, 0.2, config) == 0.2
+    assert combine_unit_exposure("local", 0, 0, 0, 0.2, config) == 0.0
+    assert combine_unit_exposure("obfuscate", 0.35, 0.15, 0.75, 0, config) == combine_unit_exposure(
+        "obfuscate", 0.35, 0.15, 0.75, 1.0, config
+    )
     assert 0 < combine_unit_exposure("obfuscate", 0.35, 0.15, 0.75, 0, config) < 1
     assert combine_unit_exposure("obfuscate", 1, 1, 1, 0, config) == 1.0
 
@@ -98,14 +101,15 @@ def test_config_validation_rejects_invalid_weights():
         raise AssertionError("invalid Fast-TIE alpha weights were accepted")
 
 
-def test_entity_total_request_is_explicitly_reported_as_mention_fallback():
+def test_entity_total_aggregation_is_implemented_and_reported():
     unit = _unit("I1", "symptom", 0.8, 0.5, "cough")
     allocated = [_allocated(unit, "retain", "cough", "raw_content", True)]
     result = _estimate(FastTIEEstimator(FastTIEConfig(exposure_aggregation_level="entity")), [unit], allocated)
-    assert "entity_total_aggregation_not_implemented_using_mention" in result.warnings
+    assert "entity_total_aggregation_not_implemented_using_mention" not in result.warnings
     assert result.metadata["requested_exposure_aggregation_level"] == "entity"
-    assert result.metadata["exposure_aggregation_level"] == "mention"
-    assert result.metadata["entity_total_aggregation_implemented"] is False
+    assert result.metadata["exposure_aggregation_level"] == "entity"
+    assert result.metadata["entity_total_aggregation_implemented"] is True
+    assert len(result.entity_exposures) == 1
 
 
 def test_fast_tie_orders_all_retain_above_bootstrap_and_all_local():

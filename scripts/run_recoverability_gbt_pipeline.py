@@ -47,9 +47,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--dtype", default="bf16")
     parser.add_argument("--shard-size", type=int, default=256)
+    parser.add_argument(
+        "--teacher-gpus", nargs="+",
+        help="Physical GPU IDs. When supplied, run one isolated Teacher worker per dataset in parallel.",
+    )
+    parser.add_argument(
+        "--smoke-max-targets", type=int, default=32,
+        help="Maximum compact-smoke targets per dataset; used to make the disk gate representative.",
+    )
     parser.add_argument("--candidate-count", type=int, default=16)
     parser.add_argument("--attacker-profile", default="medqa_calibration_pool_white_box_v3")
     parser.add_argument("--locator-mode", default="request_only")
+    parser.add_argument(
+        "--target-leakage-policy", choices=("error", "skip"), default="skip",
+        help="Keep the prompt-leakage guard enabled; exclude only invalid Teacher rows when set to skip.",
+    )
     parser.add_argument("--partition", choices=PARTITIONS)
     parser.add_argument("--dataset", choices=("medqa", "casehold", "sharegpt", "wildchat"))
     parser.add_argument("--sample-ids", nargs="*")
@@ -63,25 +75,44 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _teacher_command(args, partition: str, *, smoke: bool = False) -> list[str]:
     output = str(Path(args.teacher_output) / "compact_smoke") if smoke else args.teacher_output
-    command = [
-        PYTHON, "scripts/run_recoverability_teacher_compact.py",
-        "--input", args.input, "--candidate-pools", args.candidate_pools,
-        "--split-artifact", args.split, "--partition", partition,
-        "--shard-size", str(32 if smoke else args.shard_size),
-        "--candidate-count", str(args.candidate_count), "--attacker-profile", args.attacker_profile,
-        "--locator-mode", args.locator_mode, "--model-path", args.model_path,
-        "--device", args.device, "--dtype", args.dtype, "--attacker-batch-size", "1",
-        "--output-dir", output,
-    ]
-    if args.dataset:
-        command.extend(("--dataset", args.dataset))
-    samples = args.sample_ids or (SMOKE_SAMPLE_IDS if smoke else None)
+    if args.teacher_gpus:
+        command = [
+            PYTHON, "scripts/run_recoverability_teacher_parallel.py",
+            "--input", args.input, "--candidate-pools", args.candidate_pools,
+            "--split-artifact", args.split, "--partition", partition,
+            "--shard-size", str(32 if smoke else args.shard_size),
+            "--candidate-count", str(args.candidate_count), "--attacker-profile", args.attacker_profile,
+            "--locator-mode", args.locator_mode, "--model-path", args.model_path,
+            "--dtype", args.dtype, "--attacker-batch-size", "1", "--output-dir", output,
+            "--gpus", *args.teacher_gpus,
+        ]
+        if args.dataset:
+            command.extend(("--datasets", args.dataset))
+    else:
+        command = [
+            PYTHON, "scripts/run_recoverability_teacher_compact.py",
+            "--input", args.input, "--candidate-pools", args.candidate_pools,
+            "--split-artifact", args.split, "--partition", partition,
+            "--shard-size", str(32 if smoke else args.shard_size),
+            "--candidate-count", str(args.candidate_count), "--attacker-profile", args.attacker_profile,
+            "--locator-mode", args.locator_mode, "--model-path", args.model_path,
+            "--device", args.device, "--dtype", args.dtype, "--attacker-batch-size", "1",
+            "--output-dir", output,
+        ]
+        if args.dataset:
+            command.extend(("--dataset", args.dataset))
+    command.extend(("--target-leakage-policy", args.target_leakage_policy))
+    # The historical fixed IDs can disappear from a regenerated split.  A bounded,
+    # per-dataset smoke run is instead representative of the current corpus.
+    samples = args.sample_ids or (SMOKE_SAMPLE_IDS if smoke and not args.teacher_gpus else None)
     policies = args.policy_names or (["all_retain", "privacy_first"] if smoke else None)
     if samples:
         command.extend(("--sample-ids", *samples))
     if policies:
         command.extend(("--policy-names", *policies))
-    if args.max_targets:
+    if smoke:
+        command.extend(("--max-targets", str(args.smoke_max_targets)))
+    elif args.max_targets:
         command.extend(("--max-targets", str(args.max_targets)))
     if args.resume:
         command.append("--resume")
