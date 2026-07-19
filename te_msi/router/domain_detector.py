@@ -18,6 +18,7 @@ TASK_TYPE_TO_DOMAIN = {
     "travel_planning": "travel",
     "tourism": "travel",
     "medical_diagnosis": "medical",
+    "legal_holding_selection": "legal",
 }
 
 TRAVEL_KEYWORDS = (
@@ -68,6 +69,16 @@ MEDICAL_KEYWORDS = (
     "surgery",
 )
 
+LEGAL_KEYWORDS = (
+    "<holding>",
+    "holding",
+    "court",
+    "statute",
+    "jurisdiction",
+    "u.s.c.",
+    "v.",
+)
+
 
 def _matches(prompt: str, keywords: tuple[str, ...]) -> list[str]:
     lower = prompt.lower()
@@ -88,9 +99,18 @@ def detect_domain(prompt: str, task_type: Optional[str] = None) -> DomainDetecti
 
     travel_matches = _matches(prompt, TRAVEL_KEYWORDS)
     medical_matches = _matches(prompt, MEDICAL_KEYWORDS)
+    legal_matches = _matches(prompt, LEGAL_KEYWORDS)
     travel_score = len(travel_matches)
     medical_score = len(medical_matches)
-    matched = travel_matches + medical_matches
+    matched = travel_matches + medical_matches + legal_matches
+
+    if legal_matches and len(legal_matches) > max(travel_score, medical_score):
+        return DomainDetectionResult(
+            task_type="legal_holding_selection",
+            domain="legal",
+            confidence=float(len(legal_matches)),
+            matched_keywords=matched,
+        )
 
     if travel_score >= 1 and medical_score >= 1:
         if abs(travel_score - medical_score) <= 1:

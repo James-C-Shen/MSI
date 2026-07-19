@@ -143,7 +143,7 @@ class RuntimeDependencyEnricher:
 
     def _domain_config(self, task: Task) -> DomainModelConfig | None:
         domain = self._resolved_domain(task)
-        if domain not in {"medical", "travel"}:
+        if domain not in {"medical", "travel", "legal"}:
             return None
         config = get_domain_config(domain, checkpoint_dir=self.checkpoint_dir)
         if not Path(config.checkpoint_path).exists():

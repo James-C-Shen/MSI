@@ -37,6 +37,15 @@ DOMAIN_MODEL_REGISTRY = {
         normalizer_profile="medical",
         calibrator_profile="medical",
     ),
+    "legal": DomainModelConfig(
+        domain="legal",
+        task_types=["legal_holding_selection"],
+        checkpoint_path="checkpoints/legal/best_model.pt",
+        parser_type="legal_casehold_template",
+        privacy_profile="legal",
+        normalizer_profile="legal",
+        calibrator_profile="legal",
+    ),
 }
 
 
