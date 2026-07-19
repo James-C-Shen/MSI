@@ -64,9 +64,12 @@ class FastTIEActionComparisonTests(unittest.TestCase):
         }
         self.assertEqual(units["I1"]["direct_visibility"], 0.0)
         self.assertEqual(units["I2"]["direct_visibility"], 0.35)
-        self.assertEqual(units["I2"]["recoverability"], 0.15)
+        # ActionComparisonRunner reports the request-aware residual over
+        # direct visibility.  Any recoverability already represented by the
+        # direct component is therefore zero here (unlike the candidate proxy).
+        self.assertEqual(units["I2"]["recoverability"], 0.0)
         self.assertEqual(units["I4"]["direct_visibility"], 1.0)
-        self.assertEqual(units["I4"]["recoverability"], 1.0)
+        self.assertEqual(units["I4"]["recoverability"], 0.0)
         self.assertEqual(units["I4"]["semantic_preservation"], 1.0)
 
     def test_fast_tie_inspector_checks_and_unit_rendering(self) -> None:
