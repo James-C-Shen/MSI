@@ -34,6 +34,11 @@ class ActionCandidate:
             self.transformed_content = None
         elif not self.visible_to_cloud:
             raise ValueError(f"{self.action.value.upper()} ActionCandidate must be visible_to_cloud")
+        elif self.action is InformationAction.RETAIN and self.transformed_content is not None:
+            # A source-reconstruction unit may represent an empty structural
+            # span.  Retaining it is valid (and is a no-op); only transformed
+            # actions need non-empty replacement text.
+            return
         elif not str(self.transformed_content or "").strip():
             raise ValueError(f"{self.action.value.upper()} ActionCandidate requires transformed_content")
 
