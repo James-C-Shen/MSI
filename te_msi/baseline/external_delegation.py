@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from te_msi.allocation.transforms import transform_information_unit
 from te_msi.categories import normalize_information_units
 
 
@@ -32,6 +33,7 @@ def delegation_policy_from_request(
         raw = str(unit.get("raw_content", unit.get("text", "")) or "")
         visible = _contains(cloud_request, raw)
         action = "retain" if visible else "local"
+        transform = transform_information_unit(unit, action)
         allocated_units.append({
             "unit_id": unit_id,
             "mention_id": str(unit.get("mention_id") or unit_id),
@@ -41,12 +43,13 @@ def delegation_policy_from_request(
             "privacy_risk": float(unit.get("privacy_risk", 0.5) or 0.5),
             "task_dependency": float(unit.get("task_dependency", unit.get("dependency", 0.5)) or 0.5),
             "action": action,
-            "transformed_content": raw if visible else None,
+            "transformed_content": transform.content,
             "visible_to_cloud": visible,
             "span": unit.get("span"),
             "metadata": {
                 "source_unit": unit,
                 "action_source": "actual_delegation_request_raw_match_v1",
+                "transform": transform.metadata,
             },
         })
     return {
@@ -64,6 +67,7 @@ def delegation_observation(
     task: dict[str, Any], cloud_request: str, allocation_policy: dict[str, Any]) -> dict[str, Any]:
     """Serialize the actual external request as a Fast-TIE cloud observation."""
     visible = []
+    emission_manifest = []
     action_counts = {"local": 0, "abstract": 0, "obfuscate": 0, "retain": 0}
     for unit in allocation_policy.get("allocated_units", []):
         action = str(unit.get("action") or "local")
@@ -83,6 +87,21 @@ def delegation_observation(
                 "request_span": [start, start + len(raw)] if start >= 0 else None,
                 "emission_status": "externally_emitted_raw_match",
             })
+            emission_manifest.append({
+                "unit_id": unit.get("unit_id"), "mention_id": unit.get("mention_id", unit.get("unit_id")),
+                "entity_group_id": unit.get("entity_group_id", unit.get("unit_id")), "action": action,
+                "visible_to_cloud": True, "raw_content": raw, "transformed_content": unit.get("transformed_content"),
+                "emitted_text": raw, "request_span": [start, start + len(raw)] if start >= 0 else None,
+                "emission_status": "emitted", "request_occurrence_count": 1 if start >= 0 else 0,
+            })
+        else:
+            emission_manifest.append({
+                "unit_id": unit.get("unit_id"), "mention_id": unit.get("mention_id", unit.get("unit_id")),
+                "entity_group_id": unit.get("entity_group_id", unit.get("unit_id")), "action": action,
+                "visible_to_cloud": False, "raw_content": str(unit.get("raw_content") or ""),
+                "transformed_content": None, "emitted_text": None, "request_span": None,
+                "emission_status": "local_hidden", "request_occurrence_count": 0,
+            })
     request_hash = hashlib.sha256(cloud_request.encode("utf-8")).hexdigest()
     return {
         "task": {key: task[key] for key in ("domain", "task_type") if task.get(key) is not None},
@@ -90,7 +109,7 @@ def delegation_observation(
         "request_hash": request_hash,
         "request_mode": "external_delegation_actual_request",
         "visible_information_units": visible,
-        "emission_manifest": [],
+        "emission_manifest": emission_manifest,
         "metadata": {
             "request_hash": request_hash,
             "request_mode": "external_delegation_actual_request",
