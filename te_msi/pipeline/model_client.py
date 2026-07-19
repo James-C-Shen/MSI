@@ -271,6 +271,12 @@ class OpenAIChatModelClient:
                 )
                 self.generate_count += 1
                 content = str(response.choices[0].message.content or "").strip()
+                if not content:
+                    # A blank completion cannot serve as either a task answer
+                    # or an open-task reference anchor.  In particular, never
+                    # persist it in the response cache: doing so silently
+                    # contaminates every later method that shares the cache.
+                    raise RuntimeError("Cloud model returned an empty completion")
                 if self.cache is not None:
                     self.cache.put(cache_key, {"model": self.model, "response": content})
                 return content
