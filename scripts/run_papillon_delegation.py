@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:
 
 from te_msi.baseline.external_delegation import delegation_observation, delegation_policy_from_request  # noqa: E402
 from te_msi.baseline.operationalize_utility import OperationalizeOpenUtilityJudge, evaluate_dataset_utility  # noqa: E402
+from te_msi.config.env import load_project_env  # noqa: E402
 from te_msi.exposure.fast_tie import FastTIEEstimator  # noqa: E402
 from te_msi.exposure.versioning import fast_tie_config_from_dict, load_fast_tie_config  # noqa: E402
 from te_msi.utility.cache import JSONLCache  # noqa: E402
@@ -74,6 +75,7 @@ def _load_official_papillon(args: argparse.Namespace) -> Any:
 
 
 def main() -> None:
+    load_project_env()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, help="frozen_samples.jsonl")
     parser.add_argument("--all-retain-anchors", required=True, help="policy_results.jsonl containing all_retain")
