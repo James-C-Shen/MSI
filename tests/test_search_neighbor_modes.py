@@ -65,6 +65,15 @@ class RejectInitialBoundaryExposure(CountingExposureEstimator):
         return None, {"actions": actions}
 
 
+class RejectNonObfuscateBoundaryExposure(CountingExposureEstimator):
+    def materialize_boundary(self, task, policy):
+        del task
+        actions = {unit.unit_id: unit.action.value for unit in policy.allocated_units}
+        if actions.get("I1") != "obfuscate":
+            raise RequestArtifactValidationError("only the initial state is materializable")
+        return None, {"actions": actions}
+
+
 def _units(count: int = 2) -> list[dict[str, object]]:
     return [
         {
@@ -301,6 +310,28 @@ def test_max_generated_states_is_a_hard_preparation_limit() -> None:
     assert exposure.calls == 5
 
 
+def test_max_generated_states_counts_boundary_rejections() -> None:
+    exposure = RejectNonObfuscateBoundaryExposure()
+    utility = CountingUtilityEstimator()
+
+    policy = _search(
+        OperationalizePriorityQueueSearcher(
+            max_evaluations=None,
+            neighbor_mode="ordered_forward",
+            max_generated_states=2,
+        ),
+        _units(1),
+        exposure,
+        utility,
+    )
+
+    assert policy.metadata["generated_states"] == 2
+    assert policy.metadata["materialized_states"] == 1
+    assert policy.metadata["boundary_rejected_states"] == 1
+    assert policy.metadata["search_terminated_reason"] == "max_generated_states_reached"
+    assert exposure.calls == utility.calls == 1
+
+
 def test_boundary_invalid_neighbor_is_rejected_without_aborting_search() -> None:
     units = _units(1)
     exposure = RejectRetainBoundaryExposure()
@@ -320,7 +351,8 @@ def test_boundary_invalid_neighbor_is_rejected_without_aborting_search() -> None
     assert rejection["state"] == {"I1": "retain"}
     assert rejection["changed_unit_id"] == "I1"
     assert "unexplained_retain_omission" in rejection["reason"]
-    assert policy.metadata["generated_states"] == 2
+    assert policy.metadata["generated_states"] == 3
+    assert policy.metadata["materialized_states"] == 2
 
 
 def test_boundary_invalid_initial_state_seeds_nearest_valid_frontier() -> None:

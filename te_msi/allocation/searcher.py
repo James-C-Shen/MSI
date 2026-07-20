@@ -357,6 +357,21 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         boundary_rejections: list[dict[str, Any]] = []
         utility_diagnostics_start = self._utility_diagnostics(utility_estimator)
 
+        def generated_state_count() -> int:
+            """Return unique action maps attempted at the cloud boundary.
+
+            A boundary-invalid state is still an attempted search state. In
+            overlap-heavy prompts, excluding rejected states from the limit can
+            otherwise leave ``max_generated_states`` effectively unbounded.
+            """
+            return len(prepared) + len(boundary_rejected_states)
+
+        def generation_budget_reached() -> bool:
+            return (
+                self.max_generated_states is not None
+                and generated_state_count() >= self.max_generated_states
+            )
+
         def reject_boundary_state(
             state: tuple[str, ...],
             exc: RequestArtifactValidationError,
@@ -408,6 +423,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
 
         initial_state_materializable = True
         search_seed_states: list[tuple[str, ...]] = []
+        generation_budget_exhausted = False
         try:
             initial_policy, _ = prepare_state(initial)
             heapq.heappush(
@@ -437,6 +453,9 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                     ):
                         if candidate_state in seed_seen:
                             continue
+                        if generation_budget_reached():
+                            generation_budget_exhausted = True
+                            break
                         seed_seen.add(candidate_state)
                         transition = (index, old_action, new_action)
                         try:
@@ -468,10 +487,21 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                             ),
                         )
                         search_seed_states.append(candidate_state)
+                    if generation_budget_exhausted:
+                        break
+                if generation_budget_exhausted:
+                    break
                 frontier = next_frontier
             if not search_seed_states:
+                budget_detail = (
+                    f" before reaching a materializable seed (max_generated_states="
+                    f"{self.max_generated_states})"
+                    if generation_budget_exhausted
+                    else ""
+                )
                 raise RequestArtifactValidationError(
                     "No materializable action state is reachable from the initial policy"
+                    f"{budget_detail}"
                 ) from exc
         visited: set[tuple[str, ...]] = set()
         evaluations: list[dict[str, Any]] = []
@@ -557,10 +587,8 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                     or next_state_tuple in boundary_rejected_states
                 ):
                     continue
-                if (
-                    self.max_generated_states is not None
-                    and len(prepared) >= self.max_generated_states
-                ):
+                if generation_budget_reached():
+                    generation_budget_exhausted = True
                     break
                 try:
                     next_policy, _ = prepare_state(next_state_tuple)
@@ -577,6 +605,9 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                         parent_state=state,
                         transition=(index, old_action, new_action),
                     )
+                    if generation_budget_reached():
+                        generation_budget_exhausted = True
+                        break
                     continue
                 priority = float(next_policy.exposure.total_exposure)
                 state_origins[next_state_tuple] = {
@@ -589,6 +620,12 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                     "expanded_from_repair_success": bool(repair_trace.get("repair_success", False)),
                 }
                 heapq.heappush(queue, (priority, steps + 1, next(counter), next_state_tuple))
+
+            if (
+                generation_budget_exhausted
+                and search_terminated_reason == "queue_exhausted"
+            ):
+                search_terminated_reason = "max_generated_states_reached"
 
         if (
             search_terminated_reason == "queue_exhausted"
@@ -740,7 +777,8 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 "evaluations": len(evaluations),
                 "exposure_evaluations": search_prepared_count,
                 "visited_states": len(visited),
-                "generated_states": search_prepared_count,
+                "generated_states": generated_state_count(),
+                "materialized_states": search_prepared_count,
                 "boundary_rejected_states": len(boundary_rejected_states),
                 "boundary_rejections": boundary_rejections,
                 "initial_state_materializable": initial_state_materializable,

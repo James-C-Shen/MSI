@@ -238,8 +238,12 @@ def main() -> None:
     parser.add_argument(
         "--max-generated-states",
         type=int,
-        default=None,
-        help="Optional hard limit on unique states prepared by the search",
+        default=env_int("MSI_MAX_GENERATED_STATES", 512),
+        help=(
+            "Hard limit on unique action maps attempted at the cloud boundary "
+            "(including boundary-invalid states); set MSI_MAX_GENERATED_STATES "
+            "or pass the flag to override"
+        ),
     )
     parser.add_argument(
         "--evaluate-all-retain-anchor",
