@@ -362,6 +362,32 @@ def build_all_retain_reference(
     dataset_override: str | None = None,
     options_override: list[Any] | None = None,
 ) -> tuple[str, AllocationPolicy, CloudObservation, str]:
+    policy, observation, request = build_all_retain_boundary(
+        row,
+        candidates,
+        task_override=task_override,
+        units_override=units_override,
+        dataset_override=dataset_override,
+        options_override=options_override,
+    )
+    response = cloud_client.generate(request)
+    return response, policy, observation, request
+
+
+def build_all_retain_boundary(
+    row: dict[str, Any],
+    candidates: dict[str, list[Any]],
+    task_override: dict[str, Any] | None = None,
+    units_override: list[dict[str, Any]] | None = None,
+    dataset_override: str | None = None,
+    options_override: list[Any] | None = None,
+) -> tuple[AllocationPolicy, CloudObservation, str]:
+    """Materialize the All-Retain request without calling the cloud model.
+
+    Paired experiments use this helper to replay a reference answer generated
+    once from the frozen sample, while preserving the same policy/request
+    object for the TE-MSI utility cache and anchor seed.
+    """
     task = task_override or row["task"]
     units = units_override or row["information_units"]
     policy = build_policy_from_rule(AllRetainPolicy(), task, units, candidates)
@@ -372,5 +398,4 @@ def build_all_retain_reference(
     )
     artifact, observation = materializer.materialize(task=task, policy=policy)
     request = artifact.request_text
-    response = cloud_client.generate(request)
-    return response, policy, observation, request
+    return policy, observation, request

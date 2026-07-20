@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -30,6 +31,7 @@ from te_msi.audit.reranker import AuditTIEReranker
 from te_msi.baseline.operationalize_search import (
     CloudSearchUtilityEstimator,
     FastTIESearchExposureEstimator,
+    build_all_retain_boundary,
     build_all_retain_reference,
 )
 from te_msi.baseline.operationalize_utility import OperationalizeOpenUtilityJudge
@@ -44,6 +46,7 @@ from te_msi.parser.entity_grouping import assign_entity_groups, expand_repeated_
 from te_msi.parser.overlap_resolution import annotate_nested_hierarchy, select_allocation_units
 from te_msi.schemas import Task
 from te_msi.utility.cache import JSONLCache
+from te_msi.baseline.paired_protocol import ReferenceResponseStore
 from te_msi.config.env import env_bool, env_float, env_int, load_project_env
 from te_msi.dependency.runtime_enricher import RuntimeDependencyEnricher
 
@@ -260,6 +263,14 @@ def main() -> None:
     parser.add_argument("--base-url-env", default="OPENAI_BASE_URL")
     parser.add_argument("--utility-cache", default=None)
     parser.add_argument("--cloud-response-cache", default=None)
+    parser.add_argument(
+        "--reference-response-cache",
+        default=None,
+        help=(
+            "Replay sample-ID keyed All-Retain responses generated from the same frozen input. "
+            "When set, every input row must have a matching record and no reference cloud call is made."
+        ),
+    )
     parser.add_argument("--run-local-refine", action="store_true")
     parser.add_argument(
         "--failure-aware-repair",
@@ -359,6 +370,15 @@ def main() -> None:
         rows = rows[: args.limit]
     if not rows:
         raise ValueError("No search rows found")
+    paired_references = ReferenceResponseStore(args.reference_response_cache) if args.reference_response_cache else None
+    if paired_references is not None:
+        missing = [str(row.get("sample_id")) for row in rows if paired_references.get(str(row.get("sample_id"))) is None]
+        if missing:
+            raise ValueError(
+                "--reference-response-cache is missing frozen sample IDs: "
+                + ", ".join(missing[:8])
+                + (" ..." if len(missing) > 8 else "")
+            )
     total_input_rows = len(rows)
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -510,7 +530,33 @@ def main() -> None:
                         reference_request = ""
                         options = list((row.get("gold") or {}).get("options") or [])
                         reference_started = time.perf_counter()
-                        if dataset in OPEN_DATASETS:
+                        paired_reference = (
+                            paired_references.get(str(row["sample_id"]))
+                            if paired_references is not None
+                            else None
+                        )
+                        if paired_reference is not None:
+                            reference_prompt_hash = str(paired_reference.get("prompt_sha256") or "")
+                            actual_prompt_hash = hashlib.sha256(str(row["prompt"]).encode("utf-8")).hexdigest()
+                            if reference_prompt_hash and reference_prompt_hash != actual_prompt_hash:
+                                raise ValueError(
+                                    f"Reference prompt hash mismatch for sample {row['sample_id']}"
+                                )
+                            reference_cloud_response = str(paired_reference.get("response") or "")
+                            if not reference_cloud_response.strip():
+                                raise ValueError(
+                                    f"Reference response is empty for sample {row['sample_id']}"
+                                )
+                            reference_policy, reference_observation, reference_request = build_all_retain_boundary(
+                                row,
+                                candidates,
+                                task_override=task,
+                                units_override=units,
+                                dataset_override=dataset,
+                                options_override=options,
+                            )
+                            reference_response = reference_cloud_response
+                        elif dataset in OPEN_DATASETS:
                             reference_cloud_response, reference_policy, _, reference_request = build_all_retain_reference(
                                 row,
                                 candidates,
@@ -786,7 +832,17 @@ def main() -> None:
                             "fast_tie": exposure_details.get("fast_tie"),
                             "utility": utility_details.get("evaluation"),
                             "search": search_metadata,
-                            "reference_response": reference_response if dataset in OPEN_DATASETS else None,
+                            "reference_response": (
+                                reference_response
+                                if dataset in OPEN_DATASETS or paired_references is not None
+                                else None
+                            ),
+                            "reference_replayed": paired_reference is not None,
+                            "reference_response_cache": (
+                                str(args.reference_response_cache)
+                                if paired_reference is not None
+                                else None
+                            ),
                             "diagnostics": {
                                 "exposure_calls": exposure_estimator.calls,
                                 "utility": utility_estimator.diagnostics(),
