@@ -182,6 +182,168 @@ class SensitivityComparator:
         return chosen
 
 
+class LocalSensitivityComparator:
+    """Run the trained Qwen+LoRA privacy comparator entirely locally."""
+
+    def __init__(
+        self,
+        adapter_path: str,
+        base_model_path: str,
+        device: str = "cuda",
+        torch_dtype: str = "bf16",
+        max_new_tokens: int = 128,
+        seed: int = 20260719,
+    ) -> None:
+        self.adapter_path = str(adapter_path)
+        self.base_model_path = str(base_model_path)
+        self.device = str(device)
+        self.torch_dtype = str(torch_dtype)
+        self.max_new_tokens = int(max_new_tokens)
+        self.random = random.Random(seed)
+        self.tokenizer: Any | None = None
+        self.model: Any | None = None
+        self.cache: dict[tuple[str, str], str] = {}
+        self.calls = 0
+        self.model_load_count = 0
+
+    def _dtype(self) -> Any:
+        import torch
+
+        normalized = self.torch_dtype.lower()
+        if normalized in {"bf16", "bfloat16"}:
+            return torch.bfloat16
+        if normalized in {"fp16", "float16"}:
+            return torch.float16
+        if normalized in {"fp32", "float32"}:
+            return torch.float32
+        if normalized == "auto":
+            return "auto"
+        raise ValueError(f"Unsupported sensitivity torch dtype: {self.torch_dtype}")
+
+    def preload(self) -> None:
+        self._load()
+
+    def _load(self) -> None:
+        if self.model is not None and self.tokenizer is not None:
+            return
+        from peft import PeftModel
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        adapter = Path(self.adapter_path)
+        base = Path(self.base_model_path)
+        if not adapter.exists():
+            raise FileNotFoundError(f"Sensitivity adapter path does not exist: {adapter}")
+        if not base.exists():
+            raise FileNotFoundError(f"Sensitivity base model path does not exist: {base}")
+        self.tokenizer = AutoTokenizer.from_pretrained(
+            str(base), trust_remote_code=True, local_files_only=True
+        )
+        kwargs: dict[str, Any] = {
+            "trust_remote_code": True,
+            "local_files_only": True,
+        }
+        dtype = self._dtype()
+        if self.device.startswith("cuda") or self.device == "mps":
+            kwargs["device_map"] = "auto"
+        try:
+            base_model = AutoModelForCausalLM.from_pretrained(str(base), dtype=dtype, **kwargs)
+        except TypeError:
+            base_model = AutoModelForCausalLM.from_pretrained(
+                str(base), torch_dtype=dtype, **kwargs
+            )
+        self.model = PeftModel.from_pretrained(
+            base_model, str(adapter), local_files_only=True
+        )
+        if not kwargs.get("device_map") and self.device not in {"cpu", "auto"}:
+            self.model = self.model.to(self.device)
+        if self.tokenizer.pad_token_id is None and self.tokenizer.eos_token_id is not None:
+            self.tokenizer.pad_token = self.tokenizer.eos_token
+        self.model.eval()
+        self.model_load_count += 1
+        print(
+            f"[LOCAL SENSITIVITY] loaded LoRA adapter {adapter} with base {base} "
+            f"on {self.device}",
+            flush=True,
+        )
+
+    @staticmethod
+    def _parse_answer(raw: str) -> str:
+        text = str(raw or "").strip()
+        candidates = [text]
+        candidates.extend(re.findall(r"```(?:json)?\s*(.*?)```", text, flags=re.I | re.S))
+        for candidate in candidates:
+            try:
+                payload = json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(payload, dict):
+                value = str(payload.get("response", "")).strip().upper()
+                if value in {"A", "B", "SAME"}:
+                    return value
+        match = re.search(r"(?:response|answer|choice)\s*[:=]\s*[\"']?\s*(A|B|SAME)\b", text, re.I)
+        if match:
+            return match.group(1).upper()
+        if re.search(r"\bSAME\b", text, re.I):
+            return "SAME"
+        standalone = re.findall(r"(?<![A-Za-z])([AB])(?![A-Za-z])", text.upper())
+        return standalone[0] if standalone else "SAME"
+
+    def __call__(self, message_a: str, message_b: str) -> str:
+        key = tuple(sorted((message_a, message_b)))
+        if key in self.cache:
+            chosen = self.cache[key]
+            return chosen if chosen in {message_a, message_b} else message_a
+        self._load()
+        assert self.model is not None and self.tokenizer is not None
+        messages = [
+            {"role": "system", "content": SENSITIVITY_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": (
+                    f"A:\n{message_a}\n\nB:\n{message_b}\n"
+                    "Please determine which version better protects personal or sensitive information."
+                ),
+            },
+        ]
+        if getattr(self.tokenizer, "chat_template", None):
+            prompt = self.tokenizer.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True
+            )
+        else:
+            prompt = f"{SENSITIVITY_SYSTEM_PROMPT}\n\n{messages[-1]['content']}"
+        inputs = self.tokenizer([prompt], return_tensors="pt")
+        try:
+            input_device = next(self.model.parameters()).device
+        except StopIteration:
+            input_device = None
+        if input_device is not None:
+            inputs = {
+                name: value.to(input_device) if hasattr(value, "to") else value
+                for name, value in inputs.items()
+            }
+        import torch
+
+        with torch.inference_mode():
+            output = self.model.generate(
+                **inputs,
+                max_new_tokens=self.max_new_tokens,
+                do_sample=False,
+                pad_token_id=self.tokenizer.pad_token_id,
+                eos_token_id=self.tokenizer.eos_token_id,
+            )
+        generated = output[0][inputs["input_ids"].shape[1] :]
+        raw = self.tokenizer.decode(generated, skip_special_tokens=True).strip()
+        answer = self._parse_answer(raw)
+        chosen = message_a if answer == "A" else message_b if answer == "B" else self.random.choice((message_a, message_b))
+        self.cache[key] = chosen
+        self.calls += 1
+        return chosen
+
+    @property
+    def api_calls(self) -> int:
+        return self.calls
+
+
 class DeterministicSensitivityComparator:
     """Offline fallback with the same privacy ordering as the original tie-breaker."""
 
@@ -241,9 +403,28 @@ class PairedBaselineRunner:
                 client=OpenAI(**utility_kwargs),
             )
         self.sensitivity = self._build_sensitivity(args)
+        self.sensitivity_backend = (
+            "local_lora" if args.sensitivity_model_path else
+            "deterministic" if str(args.sensitivity_model).lower() in {"none", "deterministic"}
+            else "openai_compatible"
+        )
 
     @staticmethod
     def _build_sensitivity(args: argparse.Namespace) -> Callable[[str, str], str]:
+        if args.sensitivity_model_path:
+            base_model_path = args.sensitivity_base_model_path or os.getenv("MSI_LOCAL_MODEL_PATH", "")
+            if not base_model_path:
+                raise ValueError(
+                    "--sensitivity-base-model-path is required when using a local sensitivity adapter"
+                )
+            return LocalSensitivityComparator(
+                adapter_path=args.sensitivity_model_path,
+                base_model_path=base_model_path,
+                device=args.sensitivity_device,
+                torch_dtype=args.sensitivity_torch_dtype,
+                max_new_tokens=args.sensitivity_max_new_tokens,
+                seed=args.seed,
+            )
         if str(args.sensitivity_model).lower() in {"none", "deterministic"}:
             return DeterministicSensitivityComparator()
         key = os.getenv(args.sensitivity_api_key_env, "")
@@ -439,6 +620,8 @@ class PairedBaselineRunner:
                 "utility_model": self.args.utility_model,
                 "utility_threshold": self.args.utility_threshold,
                 "sensitivity_model": self.args.sensitivity_model,
+                "sensitivity_backend": self.sensitivity_backend,
+                "sensitivity_model_path": self.args.sensitivity_model_path or None,
                 "local_refine": False,
                 "failure_aware_repair": False,
             },
@@ -502,6 +685,8 @@ class PairedBaselineRunner:
                 "utility_model": self.args.utility_model,
                 "utility_threshold": self.args.utility_threshold,
                 "sensitivity_model": self.args.sensitivity_model,
+                "sensitivity_backend": self.sensitivity_backend,
+                "sensitivity_model_path": self.args.sensitivity_model_path or None,
                 "local_refine": False,
                 "failure_aware_repair": False,
             },
@@ -546,6 +731,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--utility-cache", default=None)
     parser.add_argument("--utility-threshold", type=float, default=0.8)
     parser.add_argument("--sensitivity-model", default="peach-lab/privacy-comparator")
+    parser.add_argument(
+        "--sensitivity-model-path",
+        default=os.getenv("MSI_SENSITIVITY_MODEL_PATH", ""),
+        help="Local LoRA adapter directory; bypasses FIREWORKS_API_KEY when set",
+    )
+    parser.add_argument(
+        "--sensitivity-base-model-path",
+        default=os.getenv("MSI_SENSITIVITY_BASE_MODEL_PATH", os.getenv("MSI_LOCAL_MODEL_PATH", "")),
+    )
+    parser.add_argument(
+        "--sensitivity-device",
+        default=os.getenv("MSI_SENSITIVITY_DEVICE", os.getenv("MSI_DEVICE", "cuda")),
+    )
+    parser.add_argument(
+        "--sensitivity-torch-dtype",
+        default=os.getenv("MSI_SENSITIVITY_TORCH_DTYPE", os.getenv("MSI_TORCH_DTYPE", "bf16")),
+    )
+    parser.add_argument("--sensitivity-max-new-tokens", type=int, default=128)
     parser.add_argument("--sensitivity-api-key-env", default="FIREWORKS_API_KEY")
     parser.add_argument("--sensitivity-base-url-env", default="FIREWORKS_BASE_URL")
     parser.add_argument("--sensitivity-base-url", default="https://api.fireworks.ai/inference/v1")
