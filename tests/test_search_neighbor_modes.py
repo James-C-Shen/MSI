@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Callable
 
+import pytest
+
 from te_msi.allocation.candidate_generator import ActionCandidateGenerator
 from te_msi.allocation.schemas import ExposureEstimate, UtilityEstimate
 from te_msi.allocation.searcher import (
@@ -330,6 +332,20 @@ def test_max_generated_states_counts_boundary_rejections() -> None:
     assert policy.metadata["boundary_rejected_states"] == 1
     assert policy.metadata["search_terminated_reason"] == "max_generated_states_reached"
     assert exposure.calls == utility.calls == 1
+
+
+def test_boundary_invalid_initial_state_stops_at_generated_state_limit() -> None:
+    with pytest.raises(RequestArtifactValidationError, match="max_generated_states=1"):
+        _search(
+            OperationalizePriorityQueueSearcher(
+                max_evaluations=None,
+                neighbor_mode="ordered_forward",
+                max_generated_states=1,
+            ),
+            _units(1),
+            RejectInitialBoundaryExposure(),
+            CountingUtilityEstimator(),
+        )
 
 
 def test_boundary_invalid_neighbor_is_rejected_without_aborting_search() -> None:

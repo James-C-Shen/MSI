@@ -37,6 +37,7 @@ from te_msi.exposure.fast_tie import FastTIEEstimator
 from te_msi.exposure.versioning import build_runtime_fast_tie_config, load_fast_tie_config
 from te_msi.pipeline.model_client import HFChatModelClient
 from te_msi.pipeline.model_client import OpenAIChatModelClient, cloud_thinking_extra_body
+from te_msi.pipeline.request_emission import RequestArtifactValidationError
 from te_msi.pipeline.result_fusion import fuse_with_local_model
 from te_msi.parser.ner_llm_parser import NERLLMInformationParser
 from te_msi.parser.entity_grouping import assign_entity_groups, expand_repeated_mentions
@@ -823,7 +824,18 @@ def main() -> None:
                         evaluated_states += int(policy.metadata.get("evaluations", 0))
                     except Exception as exc:
                         failures += 1
-                        if args.strict:
+                        # A Local-First state can be unmaterializable because
+                        # nested/crossing IU spans leave no legal request in
+                        # the configured bounded frontier. This is a
+                        # per-sample search-space outcome, not a process-level
+                        # failure: record it and keep the frozen run moving.
+                        bounded_search_space_failure = (
+                            isinstance(exc, RequestArtifactValidationError)
+                            and str(exc).startswith(
+                                "No materializable action state is reachable from the initial policy"
+                            )
+                        )
+                        if args.strict and not bounded_search_space_failure:
                             raise
                         failure_record = {
                             "status": "error",
@@ -831,6 +843,7 @@ def main() -> None:
                             "dataset": row.get("dataset"),
                             "error_type": type(exc).__name__,
                             "error": str(exc),
+                            "recoverable_search_boundary_failure": bounded_search_space_failure,
                         }
                         with failure_path.open("a", encoding="utf-8") as failure_handle:
                             failure_handle.write(
