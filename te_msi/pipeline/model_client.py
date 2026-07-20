@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import hashlib
 import json
+import os
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -221,6 +222,50 @@ class OpenAIChatModelClient:
         self.retry_count = 0
         self.empty_completions = 0
 
+    def _capture_raw_response(
+        self,
+        *,
+        raw_response: Any,
+        prompt: str,
+        attempt: int,
+        status_code: int | None = None,
+        request_id: str | None = None,
+    ) -> None:
+        """Optionally persist a provider response body for outage diagnosis.
+
+        This is deliberately opt-in: set ``MSI_RAW_CLOUD_RESPONSE_LOG`` to a
+        JSONL path.  The record contains the full provider response body and
+        non-sensitive request metadata, but never the API key or prompt text.
+        Keeping the prompt out of the log makes it suitable for diagnosing an
+        empty completion without creating an additional PII copy.
+        """
+        output_path = os.getenv("MSI_RAW_CLOUD_RESPONSE_LOG", "").strip()
+        if not output_path:
+            return
+        try:
+            if hasattr(raw_response, "model_dump"):
+                payload = raw_response.model_dump(mode="json")
+            elif isinstance(raw_response, Mapping):
+                payload = dict(raw_response)
+            else:
+                payload = {"repr": repr(raw_response)}
+            record = {
+                "captured_at_unix": time.time(),
+                "model": self.model,
+                "base_url": self.base_url,
+                "attempt": attempt + 1,
+                "request_prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+                "request_prompt_characters": len(prompt),
+                "http_status": status_code,
+                "request_id": request_id,
+                "response": payload,
+            }
+            with open(output_path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except Exception:
+            # Diagnostics must never change the inference outcome.
+            return
+
     @staticmethod
     def _is_retryable(exc: Exception) -> bool:
         """Retry transient transport/provider failures, not malformed requests."""
@@ -264,12 +309,32 @@ class OpenAIChatModelClient:
         for attempt in range(self.max_retries + 1):
             try:
                 self.api_calls += 1
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,
-                    temperature=self.temperature,
-                    max_tokens=self.max_tokens,
-                )
+                create_kwargs = {
+                    "model": self.model,
+                    "messages": messages,
+                    "temperature": self.temperature,
+                    "max_tokens": self.max_tokens,
+                }
+                raw_log_enabled = bool(os.getenv("MSI_RAW_CLOUD_RESPONSE_LOG", "").strip())
+                if raw_log_enabled and hasattr(self.client.chat.completions, "with_raw_response"):
+                    raw_http_response = self.client.chat.completions.with_raw_response.create(**create_kwargs)
+                    response = raw_http_response.parse()
+                    self._capture_raw_response(
+                        raw_response=response,
+                        prompt=prompt,
+                        attempt=attempt,
+                        status_code=getattr(raw_http_response, "status_code", None),
+                        request_id=getattr(raw_http_response, "request_id", None),
+                    )
+                else:
+                    response = self.client.chat.completions.create(**create_kwargs)
+                    if raw_log_enabled:
+                        self._capture_raw_response(
+                            raw_response=response,
+                            prompt=prompt,
+                            attempt=attempt,
+                            request_id=getattr(response, "_request_id", None),
+                        )
                 self.generate_count += 1
                 content = str(response.choices[0].message.content or "").strip()
                 if not content:

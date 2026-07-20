@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import json
 
 from te_msi.pipeline.model_client import OpenAIChatModelClient
 from te_msi.utility.cache import JSONLCache
@@ -47,3 +48,22 @@ def test_empty_cloud_completion_retries_before_succeeding(tmp_path) -> None:
     assert completions.calls == 2
     assert client.diagnostics()["empty_completions"] == 1
     assert cache.diagnostics()["entries"] == 1
+
+
+def test_empty_cloud_completion_can_capture_raw_response_without_prompt(tmp_path, monkeypatch) -> None:
+    raw_log = tmp_path / "raw_response.jsonl"
+    monkeypatch.setenv("MSI_RAW_CLOUD_RESPONSE_LOG", str(raw_log))
+    client = OpenAIChatModelClient(
+        api_key="test", model="test", max_retries=0,
+        client=SimpleNamespace(chat=SimpleNamespace(completions=_EmptyCompletions())),
+    )
+    try:
+        client.generate("sensitive prompt must not be logged")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("Blank cloud completion must fail")
+    record = json.loads(raw_log.read_text(encoding="utf-8"))
+    assert record["request_prompt_characters"] == len("sensitive prompt must not be logged")
+    assert "sensitive prompt must not be logged" not in raw_log.read_text(encoding="utf-8")
+    assert "response" in record
