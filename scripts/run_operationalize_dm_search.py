@@ -46,7 +46,7 @@ from te_msi.parser.entity_grouping import assign_entity_groups, expand_repeated_
 from te_msi.parser.overlap_resolution import annotate_nested_hierarchy, select_allocation_units
 from te_msi.schemas import Task
 from te_msi.utility.cache import JSONLCache
-from te_msi.baseline.paired_protocol import ReferenceResponseStore
+from te_msi.baseline.paired_protocol import ReferenceResponseStore, load_frozen_rows
 from te_msi.config.env import env_bool, env_float, env_int, load_project_env
 from te_msi.dependency.runtime_enricher import RuntimeDependencyEnricher
 
@@ -365,7 +365,11 @@ def main() -> None:
         raise ValueError("--failure-aware-repair requires --run-local-refine")
     if not args.embedding_model_path:
         raise ValueError("--embedding-model-path is required; set MSI_EMBEDDING_MODEL_PATH in .env or pass the argument")
-    rows = _read_jsonl(Path(args.input))
+    rows = (
+        load_frozen_rows(args.input)
+        if args.reference_response_cache
+        else _read_jsonl(Path(args.input))
+    )
     if args.limit is not None:
         rows = rows[: args.limit]
     if not rows:

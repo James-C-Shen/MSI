@@ -49,6 +49,8 @@ def load_frozen_rows(path: str | Path) -> list[dict[str, Any]]:
             raise ValueError("Frozen row is missing sample_id")
         if dataset not in DATASETS:
             raise ValueError(f"Unsupported frozen dataset {dataset!r} for {sample_id}")
+        if not isinstance(row.get("p0_frozen"), dict):
+            raise ValueError(f"Frozen row {sample_id} is missing p0_frozen provenance")
         if not str(row.get("prompt") or "").strip():
             raise ValueError(f"Frozen row {sample_id} is missing prompt")
         baseline = row.get("baseline")
