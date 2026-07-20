@@ -44,6 +44,7 @@ from te_msi.pipeline.model_client import (  # noqa: E402
     cloud_thinking_extra_body,
 )
 from te_msi.utility.cache import JSONLCache  # noqa: E402
+from te_msi.config.env import load_project_env  # noqa: E402
 
 
 SENSITIVITY_SYSTEM_PROMPT = """In the following messages, certain spans are annotated to indicate how sensitive information has been treated:
@@ -557,6 +558,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    load_project_env()
     args = build_parser().parse_args()
     if args.max_new_tokens < 1 or args.limit is not None and args.limit < 1:
         raise ValueError("--max-new-tokens must be positive and --limit, when set, must be positive")
