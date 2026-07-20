@@ -88,7 +88,7 @@ def _summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 per_dataset[dataset]["redact"] += 1
 
     def render(counter: Counter[str]) -> dict[str, Any]:
-        denominator = sum(counter.values())
+        denominator = sum(counter[action] for action in ("local", "obfuscate", "abstract", "retain"))
         return {
             "complete_frozen_pii_denominator": denominator,
             "local_count": counter["local"],
