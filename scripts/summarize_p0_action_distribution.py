@@ -1,9 +1,9 @@
 #!/usr/bin/env python
 """Summarize P0 actions with the frozen, deduplicated baseline-PII denominator.
 
-LOCAL and OBFUSCATE are reported together as REDACT-equivalent because both
-withhold the raw item from the cloud.  Missing allocations are deliberately
-counted as RETAIN: a method may not improve its rate merely by omitting IUs.
+LOCAL and OBFUSCATE are reported separately and together as REDACT-equivalent.
+Missing allocations are deliberately counted as RETAIN: a method may not
+improve its rate merely by omitting IUs.
 """
 
 from __future__ import annotations
@@ -41,8 +41,9 @@ def _method_rows(paths: list[Path]) -> dict[str, list[dict[str, Any]]]:
 
 
 def _action_for_item(units: list[dict[str, Any]], allocated: dict[str, dict[str, Any]]) -> str:
-    # Any cloud-visible occurrence makes the de-duplicated entity retained.
-    action_rank = {"local": 0, "obfuscate": 0, "abstract": 1, "retain": 2}
+    # Resolve duplicate mentions conservatively: any more cloud-visible
+    # occurrence controls the entity-level action in the frozen denominator.
+    action_rank = {"local": 0, "obfuscate": 1, "abstract": 2, "retain": 3}
     selected = "retain"  # frozen/missing units count as retain by definition.
     found = False
     for unit in units:
@@ -79,17 +80,24 @@ def _summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 raise ValueError(f"Duplicate frozen PII item in method output: {key}")
             seen.add(key)
             action = _action_for_item(item_units, allocated)
-            bucket = "redact" if action in {"local", "obfuscate"} else action
-            counts[bucket] += 1
-            per_dataset[str(row.get("dataset") or "unknown")][bucket] += 1
+            dataset = str(row.get("dataset") or "unknown")
+            counts[action] += 1
+            per_dataset[dataset][action] += 1
+            if action in {"local", "obfuscate"}:
+                counts["redact"] += 1
+                per_dataset[dataset]["redact"] += 1
 
     def render(counter: Counter[str]) -> dict[str, Any]:
         denominator = sum(counter.values())
         return {
             "complete_frozen_pii_denominator": denominator,
+            "local_count": counter["local"],
+            "obfuscate_count": counter["obfuscate"],
             "redact_count": counter["redact"],
             "abstract_count": counter["abstract"],
             "retain_count": counter["retain"],
+            "local_rate": counter["local"] / denominator if denominator else None,
+            "obfuscate_rate": counter["obfuscate"] / denominator if denominator else None,
             "redact_rate": counter["redact"] / denominator if denominator else None,
             "abstract_rate": counter["abstract"] / denominator if denominator else None,
             "retain_rate": counter["retain"] / denominator if denominator else None,
