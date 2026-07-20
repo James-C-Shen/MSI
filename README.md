@@ -42,6 +42,12 @@ vi .env
 `.env` is ignored by Git. `OPENAI_API_KEY` and `OPENAI_BASE_URL` configure the
 OpenAI-compatible cloud endpoint. `OPENAI_CLOUD_MODEL` defaults to
 `gpt-4.1-nano`, while `OPENAI_UTILITY_JUDGE_MODEL` defaults to `gpt-4o`.
+
+For the official DeepSeek V4 endpoint, keep the key separate in
+`DEEPSEEK_API_KEY`, set `DEEPSEEK_BASE_URL=https://api.deepseek.com`, and pass
+`--cloud-api-key-env DEEPSEEK_API_KEY --cloud-base-url-env DEEPSEEK_BASE_URL
+--cloud-model deepseek-v4-pro --cloud-thinking-mode disabled` to use
+non-thinking mode.
 The `MSI_*` entries provide defaults for the local embedding model, local
 refinement model, CUDA/dtype, search budget, utility threshold, and actual IU
 parser. An explicitly supplied command-line argument takes precedence over

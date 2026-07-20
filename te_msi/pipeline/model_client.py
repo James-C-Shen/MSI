@@ -11,6 +11,16 @@ from collections.abc import Mapping
 from typing import Any
 
 
+def cloud_thinking_extra_body(mode: str = "auto") -> dict[str, Any] | None:
+    """Build the OpenAI-compatible thinking extension for supported providers."""
+    normalized = str(mode).strip().lower()
+    if normalized == "auto":
+        return None
+    if normalized not in {"enabled", "disabled"}:
+        raise ValueError("cloud thinking mode must be one of: auto, enabled, disabled")
+    return {"thinking": {"type": normalized}}
+
+
 class HFChatModelClient:
     def __init__(
         self,
@@ -194,6 +204,7 @@ class OpenAIChatModelClient:
         retry_backoff_seconds: float = 2.0,
         client: Any | None = None,
         cache: Any | None = None,
+        extra_body: Mapping[str, Any] | None = None,
     ) -> None:
         if not api_key:
             raise ValueError("An API key is required for the OpenAI cloud client")
@@ -215,6 +226,7 @@ class OpenAIChatModelClient:
         self.timeout = float(timeout)
         self.max_retries = max(0, int(max_retries))
         self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
+        self.extra_body = dict(extra_body) if extra_body else None
         self.model_load_count = 0
         self.generate_count = 0
         self.api_calls = 0
@@ -296,6 +308,7 @@ class OpenAIChatModelClient:
                     "messages": messages,
                     "max_tokens": self.max_tokens,
                     "temperature": self.temperature,
+                    "extra_body": self.extra_body,
                 },
                 ensure_ascii=False,
                 sort_keys=True,
@@ -315,6 +328,8 @@ class OpenAIChatModelClient:
                     "temperature": self.temperature,
                     "max_tokens": self.max_tokens,
                 }
+                if self.extra_body is not None:
+                    create_kwargs["extra_body"] = self.extra_body
                 raw_log_enabled = bool(os.getenv("MSI_RAW_CLOUD_RESPONSE_LOG", "").strip())
                 if raw_log_enabled and hasattr(self.client.chat.completions, "with_raw_response"):
                     raw_http_response = self.client.chat.completions.with_raw_response.create(**create_kwargs)

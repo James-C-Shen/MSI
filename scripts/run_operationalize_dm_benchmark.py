@@ -22,7 +22,7 @@ from te_msi.exposure.versioning import build_runtime_fast_tie_config, load_fast_
 from te_msi.baseline.operationalize_utility import OperationalizeOpenUtilityJudge, evaluate_dataset_utility
 from te_msi.pipeline.action_comparison import ActionComparisonRunner, identity_visible_to_cloud
 from te_msi.pipeline.model_client import HFChatModelClient
-from te_msi.pipeline.model_client import OpenAIChatModelClient
+from te_msi.pipeline.model_client import OpenAIChatModelClient, cloud_thinking_extra_body
 from te_msi.utility.cache import JSONLCache
 from te_msi.config.env import load_project_env
 from te_msi.dependency.runtime_enricher import RuntimeDependencyEnricher
@@ -164,6 +164,12 @@ def main() -> None:
     parser.add_argument("--cloud-model", default=os.getenv("OPENAI_CLOUD_MODEL", None))
     parser.add_argument("--cloud-api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--cloud-base-url-env", default="OPENAI_BASE_URL")
+    parser.add_argument(
+        "--cloud-thinking-mode",
+        choices=["auto", "enabled", "disabled"],
+        default=os.getenv("MSI_CLOUD_THINKING_MODE", os.getenv("DEEPSEEK_THINKING_MODE", "auto")),
+        help="OpenAI-compatible thinking extension; use disabled for DeepSeek V4 non-thinking mode.",
+    )
     parser.add_argument("--embedding-model-path", default=os.getenv("MSI_EMBEDDING_MODEL_PATH"))
     parser.add_argument("--semantic-backend", choices=["auto", "sentence_transformers", "transformers"], default="auto")
     parser.add_argument("--semantic-device", default="cpu")
@@ -284,6 +290,7 @@ def main() -> None:
             base_url=os.getenv(args.cloud_base_url_env) or None,
             max_tokens=args.max_new_tokens,
             cache=JSONLCache(args.cloud_response_cache) if args.cloud_response_cache else None,
+            extra_body=cloud_thinking_extra_body(args.cloud_thinking_mode),
         )
     elif args.run_cloud:
         shared_cloud_client = HFChatModelClient(

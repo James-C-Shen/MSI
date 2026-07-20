@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from te_msi.allocation.schemas import AllocatedInformationUnit, AllocationPolicy, CloudObservation, ExposureEstimate
 from te_msi.allocation.actions import InformationAction
 from te_msi.baseline.operationalize_search import CloudSearchUtilityEstimator
-from te_msi.pipeline.model_client import OpenAIChatModelClient
+from te_msi.pipeline.model_client import OpenAIChatModelClient, cloud_thinking_extra_body
 from te_msi.pipeline.request_builder import CloudRequestBuilder
 
 
@@ -117,6 +117,30 @@ def test_openai_cloud_client_uses_requested_model() -> None:
     request = client.chat.completions.calls[0]
     assert request["model"] == "gpt-4.1-nano"
     assert request["max_tokens"] == 128
+
+
+def test_cloud_thinking_extension_is_forwarded_and_part_of_request_configuration() -> None:
+    client = FakeOpenAI()
+    model = OpenAIChatModelClient(
+        api_key="test",
+        model="deepseek-v4-pro",
+        client=client,
+        extra_body=cloud_thinking_extra_body("disabled"),
+    )
+    assert model.generate("hello") == "Option B"
+    request = client.chat.completions.calls[0]
+    assert request["extra_body"] == {"thinking": {"type": "disabled"}}
+
+
+def test_cloud_thinking_extension_validates_mode() -> None:
+    assert cloud_thinking_extra_body("auto") is None
+    assert cloud_thinking_extra_body("enabled") == {"thinking": {"type": "enabled"}}
+    try:
+        cloud_thinking_extra_body("invalid")
+    except ValueError as exc:
+        assert "thinking mode" in str(exc)
+    else:
+        raise AssertionError("Invalid thinking mode must fail")
 
 
 def test_openai_cloud_client_reuses_response_cache(tmp_path) -> None:
