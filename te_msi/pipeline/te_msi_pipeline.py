@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 import warnings
 
-from scripts.run_inference import run_dependency_inference
 from te_msi.categories import normalize_information_units, summarize_category_normalization
 from te_msi.allocation.candidate_generator import ActionCandidateGenerator
 from te_msi.allocation.cloud_observation import MinimalCloudBoundaryMaterializer
@@ -19,7 +18,7 @@ from te_msi.allocation.utility_estimator import DependencyCoverageUtilityEstimat
 from te_msi.exposure.config import FastTIEConfig
 from te_msi.exposure.fast_tie import FastTIEEstimator
 from te_msi.exposure.versioning import build_runtime_fast_tie_config, frozen_fast_tie_metadata, load_fast_tie_config
-from te_msi.pipeline.model_client import HFChatModelClient
+from te_msi.pipeline.runtime import build_cloud_client, build_local_client
 from te_msi.pipeline.request_builder import CloudRequestBuilder, RequestMode
 from te_msi.pipeline.request_emission import CloudRequestArtifact, enforce_cloud_boundary_consistency
 from te_msi.pipeline.result_fusion import fuse_with_local_model
@@ -50,6 +49,8 @@ def parse_prompt_with_existing_pipeline(
     max_unknown_category_rate: float = 0.01,
 ) -> dict[str, Any]:
     """Reuse the existing run_inference parser, router, dependency, and calibration flow."""
+    from te_msi.pipeline.dependency_inference import run_dependency_inference
+
     return run_dependency_inference(
         prompt=prompt,
         task_type=task_type,
@@ -137,6 +138,21 @@ class TEMSIPipeline:
         semantic_local_files_only: bool = True,
         exposure_aggregation_level: str = "entity",
         strict_request_aware_recoverability: bool = False,
+        cloud_backend: str = "hf",
+        cloud_model: str = "gpt-4.1-nano",
+        cloud_api_key_env: str = "OPENAI_API_KEY",
+        cloud_base_url: str | None = None,
+        cloud_response_cache: str | None = None,
+        cloud_thinking_mode: str = "auto",
+        cloud_thinking_parameter: str = "thinking",
+        cloud_max_tokens: int = 256,
+        cloud_temperature: float = 0.0,
+        cloud_timeout: float = 180.0,
+        cloud_max_retries: int = 2,
+        cloud_enforce_model_identity: bool = False,
+        cloud_max_new_tokens: int = 512,
+        local_max_new_tokens: int = 512,
+        load_in_4bit: bool = False,
     ) -> None:
         if action_search_algorithm not in {"bootstrap", "operationalize_pq"}:
             raise ValueError(f"Unknown action_search_algorithm: {action_search_algorithm}")
@@ -168,6 +184,21 @@ class TEMSIPipeline:
         self.semantic_local_files_only = semantic_local_files_only
         self.exposure_aggregation_level = exposure_aggregation_level
         self.strict_request_aware_recoverability = strict_request_aware_recoverability
+        self.cloud_backend = cloud_backend
+        self.cloud_model = cloud_model
+        self.cloud_api_key_env = cloud_api_key_env
+        self.cloud_base_url = cloud_base_url
+        self.cloud_response_cache = cloud_response_cache
+        self.cloud_thinking_mode = cloud_thinking_mode
+        self.cloud_thinking_parameter = cloud_thinking_parameter
+        self.cloud_max_tokens = cloud_max_tokens
+        self.cloud_temperature = cloud_temperature
+        self.cloud_timeout = cloud_timeout
+        self.cloud_max_retries = cloud_max_retries
+        self.cloud_enforce_model_identity = cloud_enforce_model_identity
+        self.cloud_max_new_tokens = cloud_max_new_tokens
+        self.local_max_new_tokens = local_max_new_tokens
+        self.load_in_4bit = load_in_4bit
         if not 0.0 <= self.max_unknown_category_rate <= 1.0:
             raise ValueError("max_unknown_category_rate must be between 0 and 1")
 
@@ -287,11 +318,27 @@ class TEMSIPipeline:
             cloud_response = "[DRY_RUN] Cloud inference skipped."
             final_response = "[DRY_RUN] Local refinement skipped."
         else:
-            cloud_client = HFChatModelClient(
-                self.cloud_model_path,
+            cloud_client = build_cloud_client(
+                backend=self.cloud_backend,
+                model_path=self.cloud_model_path,
+                model=self.cloud_model,
+                api_key_env=self.cloud_api_key_env,
+                base_url=self.cloud_base_url,
                 device=self.device,
                 torch_dtype=self.torch_dtype,
+                max_new_tokens=self.cloud_max_new_tokens,
+                max_tokens=self.cloud_max_tokens,
+                temperature=self.cloud_temperature,
+                timeout=self.cloud_timeout,
+                max_retries=self.cloud_max_retries,
+                response_cache_path=self.cloud_response_cache,
+                thinking_mode=self.cloud_thinking_mode,
+                thinking_parameter=self.cloud_thinking_parameter,
+                enforce_model_identity=self.cloud_enforce_model_identity,
+                load_in_4bit=self.load_in_4bit,
             )
+            cloud_diagnostics = None
+            local_diagnostics = None
             try:
                 # Last fail-closed check immediately before the only outbound
                 # cloud operation in the main pipeline.
@@ -299,15 +346,23 @@ class TEMSIPipeline:
                     policy, cloud_observation, minimal_cloud_request, artifact.emission_manifest,
                 )
                 cloud_response = cloud_client.generate(minimal_cloud_request)
+                diagnostics_fn = getattr(cloud_client, "diagnostics", None)
+                cloud_diagnostics = diagnostics_fn() if diagnostics_fn else {
+                    "backend": "hf",
+                    "model_path": self.cloud_model_path,
+                    "generate_count": getattr(cloud_client, "generate_count", None),
+                }
             finally:
                 cloud_client.unload()
             if self.skip_local_refine:
                 final_response = cloud_response
             else:
-                local_client = HFChatModelClient(
-                    self.local_model_path,
+                local_client = build_local_client(
+                    model_path=self.local_model_path,
                     device=self.device,
                     torch_dtype=self.torch_dtype,
+                    max_new_tokens=self.local_max_new_tokens,
+                    load_in_4bit=self.load_in_4bit,
                 )
                 try:
                     final_response = fuse_with_local_model(
@@ -318,6 +373,11 @@ class TEMSIPipeline:
                         allocation_policy=policy,
                         cloud_response=cloud_response,
                     )
+                    local_diagnostics = {
+                        "backend": "hf",
+                        "model_path": self.local_model_path,
+                        "generate_count": getattr(local_client, "generate_count", None),
+                    }
                 finally:
                     local_client.unload()
 
@@ -369,6 +429,10 @@ class TEMSIPipeline:
                     "exposure_aggregation_level": fast_tie_config.exposure_aggregation_level,
                 },
                 "skip_local_refine": self.skip_local_refine,
+                "cloud_backend": self.cloud_backend,
+                "cloud_model": self.cloud_model,
+                "cloud_diagnostics": cloud_diagnostics if not self.dry_run else None,
+                "local_diagnostics": local_diagnostics if not self.dry_run else None,
                 "threat_model": dict(TE_MSI_THREAT_MODEL),
             },
         )

@@ -11,6 +11,8 @@ _EXPORTS = {
     "build_local_refinement_prompt": ("te_msi.pipeline.result_fusion", "build_local_refinement_prompt"),
     "fuse_with_local_model": ("te_msi.pipeline.result_fusion", "fuse_with_local_model"),
     "TEMSIPipeline": ("te_msi.pipeline.te_msi_pipeline", "TEMSIPipeline"),
+    "build_cloud_client": ("te_msi.pipeline.runtime", "build_cloud_client"),
+    "build_local_client": ("te_msi.pipeline.runtime", "build_local_client"),
     "build_minimal_cloud_request": ("te_msi.pipeline.te_msi_pipeline", "build_minimal_cloud_request"),
     "parse_prompt_with_existing_pipeline": ("te_msi.pipeline.te_msi_pipeline", "parse_prompt_with_existing_pipeline"),
     "CloudRequestBuilder": ("te_msi.pipeline.request_builder", "CloudRequestBuilder"),

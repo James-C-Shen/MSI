@@ -19,6 +19,9 @@ dependencies = [
   "tqdm>=4.66",
 ]
 
+[project.scripts]
+te-msi-infer = "te_msi.cli:main"
+
 [project.optional-dependencies]
 api = ["openai>=1.30"]
 models = [

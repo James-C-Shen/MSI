@@ -11,14 +11,29 @@ from collections.abc import Mapping
 from typing import Any
 
 
-def cloud_thinking_extra_body(mode: str = "auto") -> dict[str, Any] | None:
-    """Build the OpenAI-compatible thinking extension for supported providers."""
+def cloud_thinking_extra_body(
+    mode: str = "auto",
+    *,
+    parameter: str = "thinking",
+) -> dict[str, Any] | None:
+    """Build the provider-specific thinking extension for cloud endpoints.
+
+    DeepSeek-style gateways use ``thinking.type`` while Alibaba Cloud Model
+    Studio's OpenAI-compatible Qwen endpoint uses ``enable_thinking``.
+    """
     normalized = str(mode).strip().lower()
     if normalized == "auto":
         return None
     if normalized not in {"enabled", "disabled"}:
         raise ValueError("cloud thinking mode must be one of: auto, enabled, disabled")
-    return {"thinking": {"type": normalized}}
+    parameter_normalized = str(parameter).strip().lower()
+    if parameter_normalized in {"enable_thinking", "dashscope", "qwen"}:
+        return {"enable_thinking": normalized == "enabled"}
+    if parameter_normalized in {"thinking", "deepseek"}:
+        return {"thinking": {"type": normalized}}
+    raise ValueError(
+        "cloud thinking parameter must be one of: enable_thinking, thinking"
+    )
 
 
 class HFChatModelClient:
@@ -205,6 +220,7 @@ class OpenAIChatModelClient:
         client: Any | None = None,
         cache: Any | None = None,
         extra_body: Mapping[str, Any] | None = None,
+        enforce_model_identity: bool = False,
     ) -> None:
         if not api_key:
             raise ValueError("An API key is required for the OpenAI cloud client")
@@ -227,12 +243,85 @@ class OpenAIChatModelClient:
         self.max_retries = max(0, int(max_retries))
         self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
         self.extra_body = dict(extra_body) if extra_body else None
+        self.enforce_model_identity = bool(enforce_model_identity)
         self.model_load_count = 0
         self.generate_count = 0
         self.api_calls = 0
         self.failures = 0
         self.retry_count = 0
         self.empty_completions = 0
+        self.model_mismatches = 0
+        self.response_model_counts: dict[str, int] = {}
+        self.last_empty_completion: dict[str, Any] | None = None
+        self.last_model_mismatch: dict[str, str | None] | None = None
+
+    @staticmethod
+    def _field(value: Any, name: str) -> Any:
+        if isinstance(value, Mapping):
+            return value.get(name)
+        return getattr(value, name, None)
+
+    @classmethod
+    def _text_from_content(cls, value: Any) -> str:
+        """Normalize OpenAI-compatible string and content-block responses."""
+        if value is None:
+            return ""
+        if isinstance(value, str):
+            return value.strip()
+        if isinstance(value, (list, tuple)):
+            parts = [cls._text_from_content(item) for item in value]
+            return "\n".join(part for part in parts if part).strip()
+
+        # Some relays return typed blocks such as
+        # {"type": "text", "text": "..."}; others expose the same fields
+        # as SDK model attributes.  Do not treat reasoning_content as the
+        # answer because doing so would contaminate task utility evaluation.
+        for field_name in ("text", "content", "output_text"):
+            nested = cls._field(value, field_name)
+            if nested is not None and nested is not value:
+                text = cls._text_from_content(nested)
+                if text:
+                    return text
+        return ""
+
+    @classmethod
+    def _completion_text(cls, response: Any) -> str:
+        choices = cls._field(response, "choices") or []
+        if choices:
+            message = cls._field(choices[0], "message")
+            if message is not None:
+                for field_name in ("content", "output_text"):
+                    content = cls._text_from_content(cls._field(message, field_name))
+                    if content:
+                        return content
+        # Keep compatibility with gateways that wrap a Responses-API-style
+        # output_text field in an otherwise Chat-Completions response.
+        return cls._text_from_content(cls._field(response, "output_text"))
+
+    @classmethod
+    def _empty_completion_details(cls, response: Any) -> dict[str, Any]:
+        choices = cls._field(response, "choices") or []
+        choice = choices[0] if choices else None
+        usage = cls._field(response, "usage")
+        completion_details = cls._field(usage, "completion_tokens_details")
+        return {
+            "response_id": cls._field(response, "id"),
+            "response_model": cls._field(response, "model"),
+            "finish_reason": cls._field(choice, "finish_reason") if choice is not None else None,
+            "completion_tokens": cls._field(usage, "completion_tokens"),
+            "reasoning_tokens": cls._field(completion_details, "reasoning_tokens"),
+        }
+
+    @staticmethod
+    def _model_identity_matches(requested: str, returned: str | None) -> bool:
+        if not returned:
+            return False
+        requested_normalized = requested.strip().lower()
+        returned_normalized = returned.strip().lower()
+        return (
+            returned_normalized == requested_normalized
+            or returned_normalized.startswith(requested_normalized + "-")
+        )
 
     def _capture_raw_response(
         self,
@@ -309,6 +398,7 @@ class OpenAIChatModelClient:
                     "max_tokens": self.max_tokens,
                     "temperature": self.temperature,
                     "extra_body": self.extra_body,
+                    "enforce_model_identity": self.enforce_model_identity,
                 },
                 ensure_ascii=False,
                 sort_keys=True,
@@ -351,13 +441,16 @@ class OpenAIChatModelClient:
                             request_id=getattr(response, "_request_id", None),
                         )
                 self.generate_count += 1
-                content = str(response.choices[0].message.content or "").strip()
-                if not content:
-                    # A blank completion cannot serve as either a task answer
-                    # or an open-task reference anchor.  In particular, never
-                    # persist it in the response cache: doing so silently
-                    # contaminates every later method that shares the cache.
-                    self.empty_completions += 1
+                response_model_value = self._field(response, "model")
+                response_model = str(response_model_value).strip() if response_model_value else None
+                response_model_key = response_model or "<missing>"
+                self.response_model_counts[response_model_key] = self.response_model_counts.get(response_model_key, 0) + 1
+                if self.enforce_model_identity and not self._model_identity_matches(self.model, response_model):
+                    self.model_mismatches += 1
+                    self.last_model_mismatch = {
+                        "requested_model": self.model,
+                        "response_model": response_model,
+                    }
                     if attempt < self.max_retries:
                         self.retry_count += 1
                         delay = self.retry_backoff_seconds * (2**attempt)
@@ -365,10 +458,36 @@ class OpenAIChatModelClient:
                             time.sleep(delay)
                         continue
                     raise RuntimeError(
-                        f"Cloud model returned an empty completion after {self.max_retries + 1} attempts"
+                        "Cloud gateway returned a different model after "
+                        f"{self.max_retries + 1} attempts; last_mismatch="
+                        f"{json.dumps(self.last_model_mismatch, ensure_ascii=False, sort_keys=True)}"
+                    )
+                content = self._completion_text(response)
+                if not content:
+                    # A blank completion cannot serve as either a task answer
+                    # or an open-task reference anchor.  In particular, never
+                    # persist it in the response cache: doing so silently
+                    # contaminates every later method that shares the cache.
+                    self.empty_completions += 1
+                    self.last_empty_completion = self._empty_completion_details(response)
+                    if attempt < self.max_retries:
+                        self.retry_count += 1
+                        delay = self.retry_backoff_seconds * (2**attempt)
+                        if delay:
+                            time.sleep(delay)
+                        continue
+                    raise RuntimeError(
+                        "Cloud model returned an empty completion after "
+                        f"{self.max_retries + 1} attempts; last_response="
+                        f"{json.dumps(self.last_empty_completion, ensure_ascii=False, sort_keys=True)}. "
+                        "For full provider bodies, set MSI_RAW_CLOUD_RESPONSE_LOG to a JSONL path."
                     )
                 if self.cache is not None:
-                    self.cache.put(cache_key, {"model": self.model, "response": content})
+                    self.cache.put(cache_key, {
+                        "model": self.model,
+                        "response_model": response_model,
+                        "response": content,
+                    })
                 return content
             except Exception as exc:
                 if attempt >= self.max_retries or not self._is_retryable(exc):
@@ -388,6 +507,10 @@ class OpenAIChatModelClient:
             "failures": self.failures,
             "retries": self.retry_count,
             "empty_completions": self.empty_completions,
+            "model_mismatches": self.model_mismatches,
+            "response_model_counts": dict(sorted(self.response_model_counts.items())),
+            "last_empty_completion": self.last_empty_completion,
+            "last_model_mismatch": self.last_model_mismatch,
             "cache": self.cache.diagnostics() if self.cache is not None else None,
         }
 
