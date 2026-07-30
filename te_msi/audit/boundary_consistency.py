@@ -20,7 +20,7 @@ def check_boundary_consistent_pipeline(rows: list[dict[str, Any]], parser_audit:
     warnings: list[dict[str, Any]] = []
     counters = {
         "policy_rows": len(rows), "mention_count": 0, "entity_count": 0,
-        "unexplained_retain_omissions": 0, "unexplained_visible_omissions": 0,
+        "unexplained_disclose_omissions": 0, "unexplained_visible_omissions": 0,
         "request_builder_errors": 0, "unresolved_crossing_overlap": 0,
         "unclassified_local_exposure": 0, "duplicate_entity_visible_elsewhere": 0,
         "builder_induced_local_exposure": 0, "placeholder_lexical_collision": 0,
@@ -36,7 +36,7 @@ def check_boundary_consistent_pipeline(rows: list[dict[str, Any]], parser_audit:
         # Recompute from canonical row data so stricter validators are not
         # bypassed by a stale report embedded by an older benchmark run.
         consistency = validate_request_emission_consistency(allocation, request, manifest)
-        for key in ("unexplained_retain_omissions", "unexplained_visible_omissions", "request_builder_errors"):
+        for key in ("unexplained_disclose_omissions", "unexplained_visible_omissions", "request_builder_errors"):
             counters[key] += int(consistency.get("summary", {}).get(key, 0))
         counters["unresolved_crossing_overlap"] += int(consistency.get("summary", {}).get("unresolved_crossing_overlap_omissions", 0))
         for failure in consistency.get("hard_failures", []):
@@ -53,7 +53,7 @@ def check_boundary_consistent_pipeline(rows: list[dict[str, Any]], parser_audit:
             mention_by_id[str(mention.get("unit_id"))] = mention
             if not mention.get("mention_id") or not mention.get("entity_group_id"):
                 failures.append({"code": "missing_mention_or_entity_id", "unit_id": mention.get("unit_id")})
-            if str(mention.get("action", "")).casefold() not in {"retain", "abstract", "obfuscate", "local"}:
+            if str(mention.get("action", "")).casefold() not in {"disclose", "abstract", "obfuscate", "local"}:
                 counters["unknown_actions"] += 1
                 failures.append({"code": "unknown_action", "unit_id": mention.get("unit_id"), "action": mention.get("action")})
             value = float(mention.get("direct_visibility", -1.0))
@@ -79,8 +79,8 @@ def check_boundary_consistent_pipeline(rows: list[dict[str, Any]], parser_audit:
             if not group_id.startswith(expected_prefix) or len(group_id.rsplit("_", 1)[-1]) != 12:
                 failures.append({"code": "unstable_entity_group_id", "entity_group_id": group_id})
 
-        if row.get("policy_name") == "all_retain" and any(float(item.get("direct_visibility", 0.0)) != 1.0 for item in mention_exposures):
-            failures.append({"code": "all_retain_direct_not_one", "sample_id": row.get("sample_id")})
+        if row.get("policy_name") == "all_disclose" and any(float(item.get("direct_visibility", 0.0)) != 1.0 for item in mention_exposures):
+            failures.append({"code": "all_disclose_direct_not_one", "sample_id": row.get("sample_id")})
         for cause in row.get("local_exposure_causes", []):
             leak_class = str(cause.get("leak_class", "unknown"))
             mention = mention_by_id.get(str(cause.get("unit_id")), {})

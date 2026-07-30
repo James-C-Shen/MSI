@@ -116,7 +116,7 @@ def build_source_reconstructed_cloud_request(
 
 
 def _action_distribution(policy: AllocationPolicy) -> dict[str, int]:
-    counts = {"local": 0, "abstract": 0, "obfuscate": 0, "retain": 0}
+    counts = {"local": 0, "abstract": 0, "obfuscate": 0, "disclose": 0}
     for unit in policy.allocated_units:
         counts[unit.action.value] = counts.get(unit.action.value, 0) + 1
     return counts
@@ -424,7 +424,7 @@ class ActionComparisonRunner:
                     action = au.action.value
                     if action == "local" or not au.visible_to_cloud:
                         continue
-                    if action == "retain":
+                    if action == "disclose":
                         continue
                     raw_norm = " ".join(str(au.raw_content or "").strip().split())
                     trans_norm = " ".join(str(au.transformed_content or "").strip().split())

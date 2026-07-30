@@ -181,7 +181,7 @@ class CloudRequestArtifact:
         }
 
 
-# Deprecated name retained as an identity alias, not a second result schema.
+# Deprecated name preserved as an identity alias, not a second result schema.
 RequestBuildResult = CloudRequestArtifact
 
 
@@ -263,7 +263,7 @@ def validate_request_emission_consistency(
     counts = {
         "total_mentions": len(units), "emitted_mentions": 0, "local_hidden_mentions": 0,
         "merged_mentions": 0, "suppressed_mentions": 0,
-        "unexplained_visible_omissions": 0, "unexplained_retain_omissions": 0,
+        "unexplained_visible_omissions": 0, "unexplained_disclose_omissions": 0,
         "invalid_span_omissions": 0, "unresolved_crossing_overlap_omissions": 0,
         "request_builder_errors": 0,
         "trusted_public_option_spans": len(trusted_option_spans),
@@ -342,7 +342,7 @@ def validate_request_emission_consistency(
                 "status": status,
                 "occurrence_count": len(trusted_raw),
             })
-        if action == "retain" and visible:
+        if action == "disclose" and visible:
             broad_container = str(unit.get("semantic_category") or "") in {
                 "background", "constraint", "content", "fact_pattern", "legal_reasoning",
                 "legal_rule", "party_argument", "preference", "prompt_content",
@@ -355,8 +355,8 @@ def validate_request_emission_consistency(
                 broad_container and status in {"suppressed_by_overlap_resolution", "suppressed_by_parent"}
             )
             if not explained:
-                counts["unexplained_retain_omissions"] += 1
-                hard_failures.append({"code": "unexplained_retain_omission", "unit_id": unit_id, "status": status})
+                counts["unexplained_disclose_omissions"] += 1
+                hard_failures.append({"code": "unexplained_disclose_omission", "unit_id": unit_id, "status": status})
         elif action in {"abstract", "obfuscate"} and visible:
             explained = (status in EMITTED_STATUSES and transformed_found) or status in VISIBLE_EXPLAINED_STATUSES
             if not explained:

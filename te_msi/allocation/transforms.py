@@ -547,12 +547,12 @@ def transform_information_unit(unit: dict[str, Any], action: str) -> TransformRe
             visible_to_cloud=False,
             metadata=_metadata("local", category, "local_only", "hide_from_cloud", "low", False),
         )
-    if normalized_action == "retain":
+    if normalized_action == "disclose":
         return TransformResult(
-            action="retain",
+            action="disclose",
             content=raw,
             visible_to_cloud=True,
-            metadata=_metadata("retain", category, "raw_content", "none", "high", True, category == "negated_medical_history"),
+            metadata=_metadata("disclose", category, "raw_content", "none", "high", True, category == "negated_medical_history"),
         )
     if normalized_action == "abstract":
         content, metadata = _abstract_content(unit)

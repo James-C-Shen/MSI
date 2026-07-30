@@ -24,7 +24,7 @@ _EXPORTS = {
     "PlaceholderExposureEstimator": ("te_msi.allocation.exposure_estimator", "PlaceholderExposureEstimator"),
     "RequestBoundFastTIEExposureEstimator": ("te_msi.allocation.exposure_estimator", "RequestBoundFastTIEExposureEstimator"),
     "AbstractClinicalPolicy": ("te_msi.allocation.policy_library", "AbstractClinicalPolicy"),
-    "AllRetainPolicy": ("te_msi.allocation.policy_library", "AllRetainPolicy"),
+    "AllDisclosePolicy": ("te_msi.allocation.policy_library", "AllDisclosePolicy"),
     "BaseRulePolicy": ("te_msi.allocation.policy_library", "BaseRulePolicy"),
     "BootstrapPolicyWrapper": ("te_msi.allocation.policy_library", "BootstrapPolicyWrapper"),
     "PrivacyFirstPolicy": ("te_msi.allocation.policy_library", "PrivacyFirstPolicy"),

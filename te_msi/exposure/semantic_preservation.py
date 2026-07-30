@@ -451,7 +451,7 @@ def estimate_semantic_preservation(
         return 0.0, metadata
 
     # Exact match → perfect preservation
-    if action == "retain":
+    if action == "disclose":
         metadata["combined_score"] = 1.0
         metadata["strategy_prior_fallback_used"] = False
         return 1.0, metadata

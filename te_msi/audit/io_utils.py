@@ -10,7 +10,7 @@ from te_msi.audit.normalization import normalize_recovery_value
 from te_msi.audit.utils import stable_hash
 
 DEFAULT_EXCLUDED_CATEGORIES = {"task_goal", "output_format", "instruction", "prompt_context"}
-VALID_ACTIONS = {"local", "abstract", "obfuscate", "retain"}
+VALID_ACTIONS = {"local", "abstract", "obfuscate", "disclose"}
 FORBIDDEN_ATTACK_KEYS = {"raw_value", "raw_content", "gold", "gold_values", "original_prompt", "search_trace", "utility", "reference_response"}
 
 
@@ -80,7 +80,7 @@ def _adapt_units(row: dict[str, Any]) -> list[dict[str, Any]]:
 
 def build_recovery_records(
     row: dict[str, Any], *, include_type_wise: bool = True, include_span_wise: bool = True,
-    include_original_control: bool = True, include_retain_control: bool = True,
+    include_original_control: bool = True, include_disclose_control: bool = True,
     include_actions: set[str] | None = None, excluded_categories: set[str] | None = None,
     min_sensitive_units: int = 1, target_model_override: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
@@ -93,8 +93,8 @@ def build_recovery_records(
     actions = include_actions or VALID_ACTIONS
     excluded = excluded_categories or DEFAULT_EXCLUDED_CATEGORIES
     units = [unit for unit in units if unit["raw_value"] and unit["action"] in actions and unit["semantic_category"] not in excluded and unit["role"] not in excluded]
-    if not include_retain_control:
-        units = [unit for unit in units if unit["action"] != "retain"]
+    if not include_disclose_control:
+        units = [unit for unit in units if unit["action"] != "disclose"]
     if len(units) < min_sensitive_units:
         return [], [], "insufficient_sensitive_units"
     task = row.get("task") or (row.get("cloud_observation") or {}).get("task") or {}

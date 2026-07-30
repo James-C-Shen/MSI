@@ -74,8 +74,8 @@ class UtilityResult:
     gpt_judge_score: float | None
     local_utility_score: float
     formal_utility_score: float | None
-    utility_delta_vs_all_retain: float | None
-    utility_retention_vs_all_retain: float | None
+    utility_delta_vs_all_disclose: float | None
+    utility_retention_vs_all_disclose: float | None
     metadata: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
@@ -93,13 +93,13 @@ class UtilityResult:
             "formal_utility_score": (
                 None if self.formal_utility_score is None else float(self.formal_utility_score)
             ),
-            "utility_delta_vs_all_retain": (
-                None if self.utility_delta_vs_all_retain is None else float(self.utility_delta_vs_all_retain)
+            "utility_delta_vs_all_disclose": (
+                None if self.utility_delta_vs_all_disclose is None else float(self.utility_delta_vs_all_disclose)
             ),
-            "utility_retention_vs_all_retain": (
+            "utility_retention_vs_all_disclose": (
                 None
-                if self.utility_retention_vs_all_retain is None
-                else float(self.utility_retention_vs_all_retain)
+                if self.utility_retention_vs_all_disclose is None
+                else float(self.utility_retention_vs_all_disclose)
             ),
             "metadata": dict(self.metadata),
             "warnings": list(self.warnings),

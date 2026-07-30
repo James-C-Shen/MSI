@@ -10,7 +10,7 @@ from typing import Any
 from te_msi.allocation.cloud_observation import SourceReconstructedCloudBoundaryMaterializer
 from te_msi.allocation.exposure_estimator import BaseExposureEstimator
 from te_msi.allocation.actions import InformationAction
-from te_msi.allocation.policy_library import AllRetainPolicy, build_policy_from_rule
+from te_msi.allocation.policy_library import AllDisclosePolicy, build_policy_from_rule
 from te_msi.allocation.schemas import AllocationPolicy, CloudObservation, ExposureEstimate, UtilityEstimate
 from te_msi.allocation.utility_estimator import BaseUtilityEstimator
 from te_msi.baseline.operationalize_utility import OperationalizeOpenUtilityJudge, evaluate_dataset_utility
@@ -358,7 +358,7 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         }
 
 
-def build_all_retain_reference(
+def build_all_disclose_reference(
     row: dict[str, Any],
     candidates: dict[str, list[Any]],
     cloud_client: Any,
@@ -367,7 +367,7 @@ def build_all_retain_reference(
     dataset_override: str | None = None,
     options_override: list[Any] | None = None,
 ) -> tuple[str, AllocationPolicy, CloudObservation, str]:
-    policy, observation, request = build_all_retain_boundary(
+    policy, observation, request = build_all_disclose_boundary(
         row,
         candidates,
         task_override=task_override,
@@ -379,7 +379,7 @@ def build_all_retain_reference(
     return response, policy, observation, request
 
 
-def build_all_retain_boundary(
+def build_all_disclose_boundary(
     row: dict[str, Any],
     candidates: dict[str, list[Any]],
     task_override: dict[str, Any] | None = None,
@@ -387,7 +387,7 @@ def build_all_retain_boundary(
     dataset_override: str | None = None,
     options_override: list[Any] | None = None,
 ) -> tuple[AllocationPolicy, CloudObservation, str]:
-    """Materialize the All-Retain request without calling the cloud model.
+    """Materialize the All-Disclose request without calling the cloud model.
 
     Paired experiments use this helper to replay a reference answer generated
     once from the frozen sample, while preserving the same policy/request
@@ -395,7 +395,7 @@ def build_all_retain_boundary(
     """
     task = task_override or row["task"]
     units = units_override or row["information_units"]
-    policy = build_policy_from_rule(AllRetainPolicy(), task, units, candidates)
+    policy = build_policy_from_rule(AllDisclosePolicy(), task, units, candidates)
     materializer = SourceReconstructedCloudBoundaryMaterializer(
         original_prompt=str(row["prompt"]),
         dataset=dataset_override or str(row.get("dataset", "")),

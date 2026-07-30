@@ -1,7 +1,7 @@
 """Shared frozen-data and reference-response protocol for paired experiments.
 
 The P0 methods must consume the same normalized rows and, for open-ended
-datasets, the same All-Retain answer.  This module deliberately contains no
+datasets, the same All-Disclose answer.  This module deliberately contains no
 model-specific logic; it only validates and persists the pairing artifacts.
 """
 
@@ -81,7 +81,7 @@ def frozen_manifest(rows: list[dict[str, Any]], input_path: str | Path) -> dict[
 
 
 class ReferenceResponseStore:
-    """Sample-ID keyed JSONL store for shared All-Retain answers."""
+    """Sample-ID keyed JSONL store for shared All-Disclose answers."""
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)

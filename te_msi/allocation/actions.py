@@ -9,18 +9,12 @@ from typing import Any
 
 
 class InformationAction(str, Enum):
-    """Canonical information allocation actions.
-
-    ``DISCLOSE`` is the public name of the terminal action.  ``RETAIN`` remains
-    its serialization-compatible alias because existing artifacts store the
-    value as ``"retain"``.
-    """
+    """Canonical information allocation actions."""
 
     LOCAL = "local"
     ABSTRACT = "abstract"
     OBFUSCATE = "obfuscate"
-    RETAIN = "retain"
-    DISCLOSE = "retain"
+    DISCLOSE = "disclose"
 
 
 LOCAL_ABSTRACT_DISCLOSE = (
@@ -82,7 +76,7 @@ _INTEGER_ACTIONS = {
     0: InformationAction.LOCAL,
     1: InformationAction.ABSTRACT,
     2: InformationAction.OBFUSCATE,
-    3: InformationAction.RETAIN,
+    3: InformationAction.DISCLOSE,
 }
 
 
@@ -93,7 +87,7 @@ def normalize_action(
     """Normalize historical action encodings at an input boundary.
 
     Internally TE-MSI only carries :class:`InformationAction`.  ``cloud`` is
-    accepted solely as a historical synonym for ``retain``.
+    accepted solely as a legacy input synonym for ``disclose``.
     """
 
     if isinstance(value, InformationAction):
@@ -109,7 +103,7 @@ def normalize_action(
                 token = token[len(prefix):]
                 break
         if token in {"cloud", "disclose"}:
-            token = "retain"
+            token = "disclose"
         if token in {"0", "1", "2", "3"}:
             normalized = _INTEGER_ACTIONS[int(token)]
         else:

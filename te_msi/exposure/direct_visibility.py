@@ -321,13 +321,13 @@ def _numeric_token_coverage(
     raw: str,
     transformed: str,
 ) -> float:
-    """Measure exact numeric components retained after transformation.
+    """Measure exact numeric components preserved after transformation.
 
     Examples:
 
-    - ``2026-07-08 -> July 2026`` retains one of three numeric components.
-    - ``CD4=123 -> CD4 about 120`` does not retain the exact value 123.
-    - ``age 65 -> patient aged 65`` retains the complete numeric value.
+    - ``2026-07-08 -> July 2026`` discloses one of three numeric components.
+    - ``CD4=123 -> CD4 about 120`` does not disclose the exact value 123.
+    - ``age 65 -> patient aged 65`` discloses the complete numeric value.
     """
 
     raw_tokens = re.findall(
@@ -345,14 +345,14 @@ def _numeric_token_coverage(
         )
     )
 
-    retained = sum(
+    preserved_count = sum(
         1
         for token in raw_tokens
         if token in transformed_tokens
     )
 
     return clamp(
-        retained / len(raw_tokens)
+        preserved_count / len(raw_tokens)
     )
 
 
@@ -609,9 +609,9 @@ def estimate_direct_visibility(
         score = 0.0
         reason = "local_or_not_visible"
 
-    elif action == "retain":
+    elif action == "disclose":
         score = 1.0
-        reason = "retain_raw_content"
+        reason = "disclose_raw_content"
 
     elif preserves_exact_value:
         score = 1.0

@@ -133,7 +133,7 @@ def annotate_nested_hierarchy(units: list[Any]) -> dict[str, Any]:
     * otherwise the longer mention is the allocation representative.
 
     Crossing overlaps are intentionally not rewritten here; request emission
-    retains its stricter crossing-overlap guard.
+    preserves its stricter crossing-overlap guard.
     """
 
     by_id = {unit_id(unit): unit for unit in units}
@@ -293,7 +293,7 @@ def select_allocation_units(units: list[Any]) -> list[Any]:
 
 
 def suppress_structural_overlap_parents(units: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Remove broad canonical candidates before policy assignment while retaining audit records."""
+    """Remove broad canonical candidates before policy assignment while preserving audit records."""
     suppressed: dict[str, dict[str, Any]] = {}
     for unit in units:
         hierarchy = (unit.get("metadata") or {}).get("iu_hierarchy") or {}

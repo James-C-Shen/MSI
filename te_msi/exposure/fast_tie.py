@@ -41,7 +41,7 @@ from te_msi.parser.entity_grouping import assign_entity_groups
 from te_msi.audit.attacker_knowledge import get_attacker_knowledge_profile
 
 
-VALID_ACTIONS = {"local", "abstract", "obfuscate", "retain"}
+VALID_ACTIONS = {"local", "abstract", "obfuscate", "disclose"}
 ESTIMATOR_TYPE = "lightweight_task_aware_exposure_surrogate"
 
 
@@ -104,7 +104,7 @@ def _select_recoverability_component(
 ) -> tuple[float, str, bool, str | None]:
     """Select the value that is actually fed into Fast-TIE.
 
-    Request-aware diagnostics retain absolute ``observation_probability``;
+    Request-aware diagnostics preserve absolute ``observation_probability``;
     the selected feature is explicitly labelled so displayed and aggregated
     values cannot diverge without a recorded fallback.
     """

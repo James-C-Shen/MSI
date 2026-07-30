@@ -1,4 +1,4 @@
-"""All-retain response similarity using a shared semantic backend."""
+"""All-disclose response similarity using a shared semantic backend."""
 
 from __future__ import annotations
 

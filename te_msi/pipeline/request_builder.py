@@ -338,7 +338,7 @@ class CloudRequestBuilder:
             return (
                 0 if not unit.visible_to_cloud else 1,
                 1 if normalize_semantic_category(unit.semantic_category) in broad_categories else 0,
-                0 if unit.action is InformationAction.RETAIN else 1,
+                0 if unit.action is InformationAction.DISCLOSE else 1,
                 record["end"] - record["start"],
                 record["start"],
                 str(unit.unit_id),
@@ -362,15 +362,15 @@ class CloudRequestBuilder:
         unchanged = unique_unchanged
 
         selected: list[dict[str, Any]] = []
-        retain_guards = [
+        disclose_guards = [
             record for record in unchanged
             if record["unit"].visible_to_cloud
-            and record["unit"].action is InformationAction.RETAIN
+            and record["unit"].action is InformationAction.DISCLOSE
             and normalize_semantic_category(record["unit"].semantic_category) not in broad_categories
         ]
         for record in sorted(replacements, key=conflict_priority):
             guarded_by = [
-                guard for guard in retain_guards
+                guard for guard in disclose_guards
                 if record["unit"].visible_to_cloud and overlaps(record, guard)
             ]
             if guarded_by:
@@ -380,7 +380,7 @@ class CloudRequestBuilder:
                 )[0]
                 manifest_by_id[str(record["unit"].unit_id)].update(
                     emission_status="suppressed_by_overlap_resolution",
-                    emission_reason="visible_retain_representative_selected",
+                    emission_reason="visible_disclose_representative_selected",
                     suppressed_by_unit_id=str(guard["unit"].unit_id),
                     emitted_text=guard["source"],
                 )
@@ -544,7 +544,7 @@ class CloudRequestBuilder:
                 and request_text[int(request_span[0]):int(request_span[1])] == raw_content
             )
             if (
-                manifest.get("action") == "retain"
+                manifest.get("action") == "disclose"
                 and manifest.get("emission_status") == "emitted"
                 and manifest["request_occurrence_count"] == 0
                 and manifest.get("semantic_category") in broad_categories
@@ -561,7 +561,7 @@ class CloudRequestBuilder:
                 if representative_id is not None:
                     manifest.update(
                         emission_status="suppressed_by_overlap_resolution",
-                        emission_reason="broad_retain_span_contains_transformed_children",
+                        emission_reason="broad_disclose_span_contains_transformed_children",
                         suppressed_by_unit_id=representative_id,
                     )
                 else:
@@ -570,7 +570,7 @@ class CloudRequestBuilder:
                     # so strict validation fails with the actual cause.
                     manifest.update(
                         emission_status="omitted_request_builder_error",
-                        emission_reason="retain_content_missing_without_overlap_representative",
+                        emission_reason="disclose_content_missing_without_overlap_representative",
                     )
             unit = next(
                 (item for item in allocated_units if str(item.unit_id) == manifest["unit_id"]),

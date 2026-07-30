@@ -31,8 +31,16 @@
 | 其他类型 | `local -> abstract -> Disclose` |
 
 搜索从 `local` 开始，邻居生成和穷举搜索都只能在该 IU 的合法分支内移动。
-`Disclose` 在代码和历史结果中继续序列化为 `retain`，以兼容已有结果格式；
-两者表示同一个终止动作。
+终止动作统一使用 `disclose` 序列化；代码中不再保留旧的终止状态名。
+
+命名在所有层级保持一致：
+
+- 枚举：`InformationAction.DISCLOSE`
+- 状态值与 JSON：`disclose`
+- 全量披露基准：`AllDisclosePolicy` / `all_disclose`
+- 搜索锚点、审计字段、效用对比字段和请求边界原因码均使用 `disclose`
+
+旧状态字符串不再作为合法输入，历史结果需要先迁移为 `disclose` 再读取。
 
 数值型判定按以下优先级执行：
 

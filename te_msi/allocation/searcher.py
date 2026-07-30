@@ -38,7 +38,7 @@ IDENTITY_CATEGORIES = {
 }
 
 
-# Each IU belongs to exactly one branch. ``retain`` is the compatibility
+# Each IU belongs to exactly one branch. ``disclose`` is the canonical
 # serialization of the terminal Disclose action.
 ABSTRACT_ACTION_BRANCH = tuple(action.value for action in LOCAL_ABSTRACT_DISCLOSE)
 OBFUSCATE_ACTION_BRANCH = tuple(action.value for action in LOCAL_OBFUSCATE_DISCLOSE)
@@ -296,7 +296,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         neighbor_mode: str = "ordered_forward",
         initial_action_strategy: str = "local_first",
         max_generated_states: int | None = None,
-        evaluate_all_retain_anchor: bool = False,
+        evaluate_all_disclose_anchor: bool = False,
         boundary_materializer: BaseCloudBoundaryMaterializer | None = None,
     ) -> None:
         if max_evaluations is not None and max_evaluations < 1:
@@ -321,7 +321,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         self.max_generated_states = (
             int(max_generated_states) if max_generated_states is not None else None
         )
-        self.evaluate_all_retain_anchor = bool(evaluate_all_retain_anchor)
+        self.evaluate_all_disclose_anchor = bool(evaluate_all_disclose_anchor)
         self.boundary_materializer = boundary_materializer or MinimalCloudBoundaryMaterializer()
 
     def search_outcome(
@@ -601,9 +601,9 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                     next_policy, _ = prepare_state(next_state_tuple)
                 except RequestArtifactValidationError as exc:
                     # Some independently assigned actions cannot coexist at a
-                    # single source span. For example, retaining a parent span
+                    # single source span. For example, disclosing a parent span
                     # verbatim while keeping a nested child LOCAL is impossible
-                    # to materialize without either violating RETAIN semantics
+                    # to materialize without either violating DISCLOSE semantics
                     # or leaking the LOCAL value. Such a state is outside the
                     # valid cloud-request search space, not a fatal run error.
                     reject_boundary_state(
@@ -660,49 +660,49 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         search_prepared_count = len(prepared)
         utility_diagnostics_before_anchor = self._utility_diagnostics(utility_estimator)
         anchor_metadata: dict[str, Any] = {}
-        if self.evaluate_all_retain_anchor:
-            all_retain_state = tuple("retain" for _ in units)
-            anchor_was_prepared = all_retain_state in prepared
-            anchor_was_utility_cached = all_retain_state in utility_cache
+        if self.evaluate_all_disclose_anchor:
+            all_disclose_state = tuple("disclose" for _ in units)
+            anchor_was_prepared = all_disclose_state in prepared
+            anchor_was_utility_cached = all_disclose_state in utility_cache
             anchor_metadata = {
-                "evaluate_all_retain_anchor": True,
-                "all_retain_anchor_status": "pending",
+                "evaluate_all_disclose_anchor": True,
+                "all_disclose_anchor_status": "pending",
                 "utility_threshold": float(utility_threshold),
-                "all_retain_anchor_cache_hit": anchor_was_utility_cached,
+                "all_disclose_anchor_cache_hit": anchor_was_utility_cached,
             }
             try:
-                all_retain_policy, all_retain_observation = prepare_state(all_retain_state)
-                all_retain_utility_estimate = evaluate_utility(
-                    all_retain_state,
-                    all_retain_policy,
-                    all_retain_observation,
+                all_disclose_policy, all_disclose_observation = prepare_state(all_disclose_state)
+                all_disclose_utility_estimate = evaluate_utility(
+                    all_disclose_state,
+                    all_disclose_policy,
+                    all_disclose_observation,
                 )
-                all_retain_exposure = float(all_retain_policy.exposure.total_exposure)
-                all_retain_utility = float(all_retain_utility_estimate.utility)
-                feasible_under_all_retain = all_retain_utility >= float(utility_threshold)
+                all_disclose_exposure = float(all_disclose_policy.exposure.total_exposure)
+                all_disclose_utility = float(all_disclose_utility_estimate.utility)
+                feasible_under_all_disclose = all_disclose_utility >= float(utility_threshold)
                 anchor_metadata.update(
                     {
-                        "all_retain_anchor_status": "ok",
-                        "all_retain_exposure": all_retain_exposure,
-                        "all_retain_utility": all_retain_utility,
-                        "all_retain_utility_passed": feasible_under_all_retain,
-                        "constraint_feasible_under_all_retain": feasible_under_all_retain,
+                        "all_disclose_anchor_status": "ok",
+                        "all_disclose_exposure": all_disclose_exposure,
+                        "all_disclose_utility": all_disclose_utility,
+                        "all_disclose_utility_passed": feasible_under_all_disclose,
+                        "constraint_feasible_under_all_disclose": feasible_under_all_disclose,
                         "utility_feasibility": (
-                            "feasible_under_all_retain"
-                            if feasible_under_all_retain
-                            else "infeasible_under_all_retain"
+                            "feasible_under_all_disclose"
+                            if feasible_under_all_disclose
+                            else "infeasible_under_all_disclose"
                         ),
-                        "all_retain_anchor_exposure_cache_hit": anchor_was_prepared,
+                        "all_disclose_anchor_exposure_cache_hit": anchor_was_prepared,
                     }
                 )
             except Exception as exc:
                 anchor_metadata.update(
                     {
-                        "all_retain_anchor_status": "error",
-                        "constraint_feasible_under_all_retain": None,
+                        "all_disclose_anchor_status": "error",
+                        "constraint_feasible_under_all_disclose": None,
                         "utility_feasibility": "unknown_anchor_error",
-                        "all_retain_anchor_error": f"{type(exc).__name__}: {exc}",
-                        "all_retain_anchor_exposure_cache_hit": anchor_was_prepared,
+                        "all_disclose_anchor_error": f"{type(exc).__name__}: {exc}",
+                        "all_disclose_anchor_exposure_cache_hit": anchor_was_prepared,
                     }
                 )
             utility_diagnostics_after_anchor = self._utility_diagnostics(utility_estimator)
@@ -731,8 +731,8 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                     "search_api_calls": search_api_calls,
                     "anchor_api_calls": anchor_api_calls,
                     "total_api_calls": total_api_calls,
-                    "all_retain_anchor_api_called": bool(anchor_api_calls),
-                    "all_retain_anchor_cache_hit": bool(
+                    "all_disclose_anchor_api_called": bool(anchor_api_calls),
+                    "all_disclose_anchor_cache_hit": bool(
                         anchor_was_utility_cached
                         or estimator_cache_hits
                         or response_cache_hits
@@ -827,7 +827,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 "baseline_action_mapping": {
                     "redact_numeric": "obfuscate",
                     "abstract": "abstract",
-                    "disclose": "retain",
+                    "disclose": "disclose",
                 },
                 "failure_aware_repair": self._failure_aware_diagnostics(utility_estimator),
                 **anchor_metadata,
@@ -1093,10 +1093,10 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
     def _transition_type(old_action: str, new_action: str) -> str:
         if old_action == new_action:
             return "same"
-        if new_action == "retain":
-            return "to_retain"
-        if old_action == "retain":
-            return "from_retain"
+        if new_action == "disclose":
+            return "to_disclose"
+        if old_action == "disclose":
+            return "from_disclose"
         if old_action == "local" and new_action in TRANSFORMED_ACTIONS:
             return "local_to_transformed"
         if old_action in TRANSFORMED_ACTIONS and new_action == "local":

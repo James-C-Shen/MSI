@@ -13,7 +13,7 @@ ACTION_WEIGHTS = {
     "local": 0.0,
     "abstract": 0.35,
     "obfuscate": 0.55,
-    "retain": 1.0,
+    "disclose": 1.0,
 }
 
 

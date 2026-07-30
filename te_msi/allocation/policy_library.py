@@ -62,21 +62,21 @@ class BootstrapPolicyWrapper(BaseRulePolicy):
         if category in IDENTITY_CATEGORIES:
             return "local"
         if category == "task_goal":
-            return "retain"
+            return "disclose"
         if dependency >= 0.70:
-            return "retain"
+            return "disclose"
         if dependency >= 0.35:
             return "obfuscate"
         return "local"
 
 
-class AllRetainPolicy(BaseRulePolicy):
+class AllDisclosePolicy(BaseRulePolicy):
     def __init__(self) -> None:
-        super().__init__("all_retain")
+        super().__init__("all_disclose")
 
     def select_action(self, unit: dict[str, Any], task: dict[str, Any]) -> str:
         del unit, task
-        return "retain"
+        return "disclose"
 
 
 class PrivacyFirstPolicy(BaseRulePolicy):
@@ -91,7 +91,7 @@ class PrivacyFirstPolicy(BaseRulePolicy):
         if category in IDENTITY_CATEGORIES:
             return "local"
         if category == "task_goal":
-            return "retain"
+            return "disclose"
         if category == "negated_medical_history":
             return "obfuscate"
         if category == "symptom":
@@ -121,10 +121,10 @@ class UtilityFirstPolicy(BaseRulePolicy):
         if category in IDENTITY_CATEGORIES:
             return "local"
         if category == "task_goal":
-            return "retain"
+            return "disclose"
         if category == "negated_medical_history":
             return "obfuscate"
-        return "retain" if _dependency(unit) >= 0.35 else "local"
+        return "disclose" if _dependency(unit) >= 0.35 else "local"
 
 
 class AbstractClinicalPolicy(BaseRulePolicy):
@@ -138,7 +138,7 @@ class AbstractClinicalPolicy(BaseRulePolicy):
         if category in IDENTITY_CATEGORIES:
             return "local"
         if category == "task_goal":
-            return "retain"
+            return "disclose"
         if category in {"age", "gender", "negated_medical_history", "lab_result", "vital_sign", "duration", "severity"}:
             return "obfuscate"
         if category in {"symptom", "medical_history", "diagnosis", "suspected_diagnosis"}:
@@ -160,7 +160,7 @@ class OperationalizeAbstractPolicy(BaseRulePolicy):
         del task
         if _is_baseline_entity(unit):
             return "abstract"
-        return "retain"
+        return "disclose"
 
 
 class OperationalizeRedactPolicy(BaseRulePolicy):
@@ -173,7 +173,7 @@ class OperationalizeRedactPolicy(BaseRulePolicy):
         del task
         if _is_baseline_entity(unit):
             return "obfuscate"
-        return "retain"
+        return "disclose"
 
 
 def _candidate_for_action(candidates: list[ActionCandidate], action: InformationAction) -> ActionCandidate | None:
@@ -242,7 +242,7 @@ def build_policy_from_rule(
 def get_default_policies() -> list[BaseRulePolicy]:
     return [
         BootstrapPolicyWrapper(),
-        AllRetainPolicy(),
+        AllDisclosePolicy(),
         PrivacyFirstPolicy(),
         UtilityFirstPolicy(),
         AbstractClinicalPolicy(),

@@ -18,7 +18,7 @@ from te_msi.parser.task_semantic_parser import RuleBasedTaskSemanticParser
 from te_msi.allocation.actions import InformationAction
 from te_msi.schemas import InformationUnit, Task
 
-# Deprecated public alias retained for historical imports.
+# Deprecated public alias preserved for historical imports.
 Action = InformationAction
 
 __all__ = [

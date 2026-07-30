@@ -119,8 +119,8 @@ def _legacy_estimate(unit: dict[str, Any], allocated_unit: dict[str, Any]) -> tu
     strategy = str(transform.get("strategy", "") or "").strip().lower()
     if action == "local" or not visible:
         score, reason = 0.0, "local_only"
-    elif action == "retain":
-        score, reason = 1.0, "retain_raw_content"
+    elif action == "disclose":
+        score, reason = 1.0, "disclose_raw_content"
     elif parse_bool(transform.get("preserves_exact_value"), default=False):
         score, reason = 1.0, "transform_preserves_exact_value"
     elif raw and raw == transformed:
@@ -259,7 +259,7 @@ def estimate_fast_recoverability_v2(
     warnings: list[str] = []
     action = normalize_action(allocated_unit.get("action", "local"))
     strict = _get(config, "recoverability_unknown_strategy_policy", "warn") == "error"
-    if action not in {"local", "abstract", "obfuscate", "retain"}:
+    if action not in {"local", "abstract", "obfuscate", "disclose"}:
         if strict:
             raise ValueError(f"unknown_action:{allocated_unit.get('action')}")
         warnings.append(f"unknown_action:{allocated_unit.get('action')}"); action = "unknown"
@@ -387,8 +387,8 @@ def estimate_fast_recoverability_v2(
         elif target is not None:
             observation, observation_kind = target, "copied_target_proxy"
             source = "local_hidden_request_aware_proxy" if action == "local" else "uncalibrated_observation_proxy"
-        if action == "retain" and not target_exact:
-            warnings.extend(["retain_not_observed_in_target_channel", "retain_not_observed_in_request"])
+        if action == "disclose" and not target_exact:
+            warnings.extend(["disclose_not_observed_in_target_channel", "disclose_not_observed_in_request"])
         if parse_bool(transform.get("preserves_exact_value"), False) and not target_exact:
             warnings.extend(["exact_preserving_not_observed_in_target_channel", "exact_preserving_not_observed_in_request"])
 

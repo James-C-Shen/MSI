@@ -34,9 +34,9 @@ class ActionCandidate:
             self.transformed_content = None
         elif not self.visible_to_cloud:
             raise ValueError(f"{self.action.value.upper()} ActionCandidate must be visible_to_cloud")
-        elif self.action is InformationAction.RETAIN and self.transformed_content is not None:
+        elif self.action is InformationAction.DISCLOSE and self.transformed_content is not None:
             # A source-reconstruction unit may represent an empty structural
-            # span.  Retaining it is valid (and is a no-op); only transformed
+            # span. Disclosing it is valid (and is a no-op); only transformed
             # actions need non-empty replacement text.
             return
         elif not str(self.transformed_content or "").strip():
@@ -87,11 +87,11 @@ class AllocatedInformationUnit:
             return
         if not self.visible_to_cloud:
             raise ValueError(f"{self.action.value.upper()} information must be visible_to_cloud")
-        if self.action is InformationAction.RETAIN:
+        if self.action is InformationAction.DISCLOSE:
             if self.transformed_content is None:
                 self.transformed_content = self.raw_content
             elif self.transformed_content != self.raw_content:
-                raise ValueError("RETAIN transformed_content must equal raw_content")
+                raise ValueError("DISCLOSE transformed_content must equal raw_content")
             return
         if not str(self.transformed_content or "").strip():
             raise ValueError(f"{self.action.value.upper()} information requires transformed_content")

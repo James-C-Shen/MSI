@@ -52,7 +52,7 @@ def build_target_locator(
     # Structured descriptors are normally safe attacker knowledge.  A parser
     # can nevertheless produce a target whose literal value equals its label
     # (for example raw="race", semantic_category="race").  Withhold only the
-    # colliding descriptor and retain the final whole-locator fail-closed guard.
+    # colliding descriptor and preserve the final whole-locator fail-closed guard.
     for field in (
         "semantic_category", "action", "transform_strategy", "task_role", "emission_status",
     ):

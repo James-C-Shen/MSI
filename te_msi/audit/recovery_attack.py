@@ -148,7 +148,7 @@ def run_recovery_attack(
     }
     if strict_guard and not locator_guard["passed"]:
         raise ValueError(f"Recovery target locator leakage: {locator_guard['reason']}")
-    if action not in {"local", "abstract", "obfuscate", "retain"}:
+    if action not in {"local", "abstract", "obfuscate", "disclose"}:
         return RecoveryAttackResult(
             **base, supported=False, attacked=False, target_probability=None,
             target_rank=None, top1_success=None, top5_success=None, reciprocal_rank=None,

@@ -2,7 +2,7 @@
 
 PAPILLON emits a free-form cloud request rather than an MSI action map.  These
 helpers derive a conservative, auditable action map from the *actual* request:
-an upstream PII item is RETAIN only when its raw value is present at the cloud
+an upstream PII item is DISCLOSE only when its raw value is present at the cloud
 boundary; otherwise it is LOCAL.  Fast-TIE still consumes the full request, so
 recoverability and metadata exposure remain request-aware.
 """
@@ -32,7 +32,7 @@ def delegation_policy_from_request(
         unit_id = str(unit.get("id", unit.get("uid", "")))
         raw = str(unit.get("raw_content", unit.get("text", "")) or "")
         visible = _contains(cloud_request, raw)
-        action = "retain" if visible else "local"
+        action = "disclose" if visible else "local"
         transform = transform_information_unit(unit, action)
         allocated_units.append({
             "unit_id": unit_id,
@@ -68,7 +68,7 @@ def delegation_observation(
     """Serialize the actual external request as a Fast-TIE cloud observation."""
     visible = []
     emission_manifest = []
-    action_counts = {"local": 0, "abstract": 0, "obfuscate": 0, "retain": 0}
+    action_counts = {"local": 0, "abstract": 0, "obfuscate": 0, "disclose": 0}
     for unit in allocation_policy.get("allocated_units", []):
         action = str(unit.get("action") or "local")
         action_counts[action] = action_counts.get(action, 0) + 1

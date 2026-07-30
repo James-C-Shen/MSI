@@ -131,7 +131,7 @@ class OperationalizeOpenUtilityJudge:
 
     def judge(self, user_message: str, reference_response: str, candidate_response: str) -> dict[str, Any]:
         if not reference_response.strip():
-            raise ValueError("Open-ended utility evaluation requires a non-empty all-retain reference response")
+            raise ValueError("Open-ended utility evaluation requires a non-empty all-disclose reference response")
         key = _open_cache_key(self.model, user_message, reference_response, candidate_response)
         cached = self.cache.get(key) if self.cache is not None else None
         if cached is not None and isinstance(cached.get("evaluation"), dict):

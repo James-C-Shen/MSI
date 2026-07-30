@@ -67,7 +67,7 @@ def build_judge_payload(
         "correct_answer": sample.get("gold", {}).get("correct_answer", ""),
         "options": sample.get("gold", {}).get("options", []),
         "candidate_response": candidate_response,
-        "all_retain_reference_response": reference_response,
+        "all_disclose_reference_response": reference_response,
         "policy_name": policy_name,
     }
     if input_mode == "raw":

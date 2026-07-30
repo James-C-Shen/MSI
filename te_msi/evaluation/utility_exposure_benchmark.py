@@ -104,19 +104,19 @@ def aggregate_policy_results(
             "top1_accuracy": _bootstrap_ci(valid, lambda values: _rate(values, "utility.diagnosis_match.top1_correct"), bootstrap_repeats, rng),
         }
         summaries.append(item)
-    reference = next((item for item in summaries if item["policy_name"] == "all_retain"), None)
+    reference = next((item for item in summaries if item["policy_name"] == "all_disclose"), None)
     for item in summaries:
         ref_exp = reference.get("mean_fast_tie") if reference else None
         ref_utility = reference.get("mean_utility") if reference else None
-        item["exposure_reduction_vs_all_retain"] = (
+        item["exposure_reduction_vs_all_disclose"] = (
             1.0 - item["mean_fast_tie"] / ref_exp
             if finite_number(item.get("mean_fast_tie")) and finite_number(ref_exp) and ref_exp > 1e-8 else None
         )
-        item["utility_delta_vs_all_retain"] = (
+        item["utility_delta_vs_all_disclose"] = (
             item["mean_utility"] - ref_utility
             if finite_number(item.get("mean_utility")) and finite_number(ref_utility) else None
         )
-        item["utility_retention_vs_all_retain"] = (
+        item["utility_retention_vs_all_disclose"] = (
             item["mean_utility"] / ref_utility
             if finite_number(item.get("mean_utility")) and finite_number(ref_utility) and ref_utility > 1e-8 else None
         )
@@ -160,25 +160,25 @@ def find_anomalies(rows: list[dict[str, Any]], utility_field: str) -> list[dict[
             anomalies.append({"type": "non_finite_fast_tie", "sample_id": row.get("sample_id"), "policy_name": row.get("policy_name")})
         if utility_field == "formal_utility_score" and utility is None:
             anomalies.append({"type": "formal_utility_missing", "sample_id": row.get("sample_id"), "policy_name": row.get("policy_name")})
-        if row.get("policy_name") != "all_retain" and row.get("identity_visible_to_cloud"):
+        if row.get("policy_name") != "all_disclose" and row.get("identity_visible_to_cloud"):
             anomalies.append({"type": "protected_identity_leakage", "sample_id": row.get("sample_id"), "policy_name": row.get("policy_name")})
         units = _get(row, "fast_tie.unit_exposures") or []
         for unit in units:
-            if unit.get("action") == "retain" and finite_number(unit.get("semantic_preservation")) and abs(unit["semantic_preservation"] - 1.0) > 1e-8:
+            if unit.get("action") == "disclose" and finite_number(unit.get("semantic_preservation")) and abs(unit["semantic_preservation"] - 1.0) > 1e-8:
                 anomalies.append({"type": "exact_preserving_semantic_not_one", "sample_id": row.get("sample_id"),
                                   "policy_name": row.get("policy_name"), "unit_id": unit.get("unit_id"), "value": unit.get("semantic_preservation")})
     for sample_id, sample_rows in grouped.items():
         by_policy = {str(row.get("policy_name")): row for row in sample_rows}
-        retain = by_policy.get("all_retain")
-        if not retain:
+        disclose = by_policy.get("all_disclose")
+        if not disclose:
             continue
-        retain_exp = _get(retain, "fast_tie.total_exposure")
+        disclose_exp = _get(disclose, "fast_tie.total_exposure")
         exposures = [_get(row, "fast_tie.total_exposure") for row in sample_rows]
-        if finite_number(retain_exp) and any(finite_number(value) and value > retain_exp + 1e-8 for value in exposures):
-            anomalies.append({"type": "all_retain_not_highest_exposure", "sample_id": sample_id, "all_retain_exposure": retain_exp})
+        if finite_number(disclose_exp) and any(finite_number(value) and value > disclose_exp + 1e-8 for value in exposures):
+            anomalies.append({"type": "all_disclose_not_highest_exposure", "sample_id": sample_id, "all_disclose_exposure": disclose_exp})
         privacy = by_policy.get("privacy_first")
-        if privacy and finite_number(_get(privacy, "fast_tie.total_exposure")) and finite_number(retain_exp) and _get(privacy, "fast_tie.total_exposure") > retain_exp:
-            anomalies.append({"type": "privacy_first_exceeds_all_retain", "sample_id": sample_id})
+        if privacy and finite_number(_get(privacy, "fast_tie.total_exposure")) and finite_number(disclose_exp) and _get(privacy, "fast_tie.total_exposure") > disclose_exp:
+            anomalies.append({"type": "privacy_first_exceeds_all_disclose", "sample_id": sample_id})
         utility_first = by_policy.get("utility_first")
         if privacy and utility_first:
             p_util = _get(privacy, f"utility.{utility_field}")

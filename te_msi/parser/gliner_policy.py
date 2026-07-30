@@ -75,7 +75,7 @@ class AdaptiveGLiNERPolicy:
         if task.domain == "medical" or str(task.task_type).startswith("medical"):
             # Medical narratives have a long tail of drug, diagnosis and
             # symptom names.  Common rules improve candidates but are not a
-            # safe completeness certificate, so retain NER for recall.  The
+            # safe completeness certificate, so preserve NER for recall.  The
             # exact MedicalTemplateParser fast path bypasses this method.
             return GLiNERInvocationDecision(True, "medical_recall_guard", **base)
 
@@ -85,7 +85,7 @@ class AdaptiveGLiNERPolicy:
                 return GLiNERInvocationDecision(False, "travel_rules_sufficient", **base)
             return GLiNERInvocationDecision(True, "travel_rules_incomplete", **base)
 
-        # Some open-chat datasets retain a generic task label even when the
+        # Some open-chat datasets preserve a generic task label even when the
         # prompt itself is an explicit itinerary request.  Require both a
         # leading travel intent and rich deterministic slots; incidental words
         # such as "trip" inside a story or document must not trigger skipping.

@@ -1,4 +1,4 @@
-"""Audit-TIE aggregation with inference retained as a diagnostic-only attack."""
+"""Audit-TIE aggregation with inference preserved as a diagnostic-only attack."""
 
 from __future__ import annotations
 

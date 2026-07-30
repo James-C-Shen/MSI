@@ -87,7 +87,7 @@ def _action(strategy: str) -> str:
     if strategy in _LOCAL:
         return "local"
     if strategy in _EXACT:
-        return "retain" if strategy == "raw_content" else "any"
+        return "disclose" if strategy == "raw_content" else "any"
     if strategy in _UNSUPPORTED:
         return "unknown"
     return "obfuscate" if _family(strategy) in {"bucket", "mask", "generalization"} else "abstract"

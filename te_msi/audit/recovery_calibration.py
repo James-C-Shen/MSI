@@ -189,7 +189,7 @@ def calibrate_recovery_channels(
         "global_temperature": temperatures,
         "per_category_temperatures": per_category_temperatures,
         # Explicit names make it impossible to mistake target-channel and
-        # full-observation temperatures while retaining the v2 map for readers.
+        # full-observation temperatures while preserving the v2 map for readers.
         "prior_global_temperature": temperatures.get("prior"),
         "target_global_temperature": temperatures.get("target"),
         "observation_global_temperature": temperatures.get("observation"),

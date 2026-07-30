@@ -32,7 +32,7 @@ class PlaceholderUtilityEstimator(BaseUtilityEstimator):
 class DependencyCoverageUtilityEstimator(BaseUtilityEstimator):
     """Deterministic utility metric over dependency-weighted visible content."""
 
-    QUALITY = {"local": 0.0, "obfuscate": 0.65, "abstract": 0.8, "retain": 1.0}
+    QUALITY = {"local": 0.0, "obfuscate": 0.65, "abstract": 0.8, "disclose": 1.0}
 
     def __init__(self, *, surrogate: bool = False) -> None:
         self.surrogate = bool(surrogate)
