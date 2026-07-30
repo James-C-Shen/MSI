@@ -9,7 +9,12 @@ from collections.abc import Callable
 from typing import Any
 
 from te_msi.categories import normalize_semantic_category, summarize_category_normalization
-from te_msi.allocation.actions import InformationAction
+from te_msi.allocation.actions import (
+    InformationAction,
+    LOCAL_ABSTRACT_DISCLOSE,
+    LOCAL_OBFUSCATE_DISCLOSE,
+    action_branch_for_unit,
+)
 from te_msi.allocation.cloud_observation import (
     BaseCloudBoundaryMaterializer,
     MinimalCloudBoundaryMaterializer,
@@ -33,17 +38,20 @@ IDENTITY_CATEGORIES = {
 }
 
 
-# Search expansion order only. It does not define a total privacy ordering.
-# In particular, ABSTRACT and OBFUSCATE may have either ordering depending on
-# category, transform strategy, and transformed content.
-ACTION_EXPANSION_ORDER = ("local", "obfuscate", "abstract", "retain")
+# Each IU belongs to exactly one branch. ``retain`` is the compatibility
+# serialization of the terminal Disclose action.
+ABSTRACT_ACTION_BRANCH = tuple(action.value for action in LOCAL_ABSTRACT_DISCLOSE)
+OBFUSCATE_ACTION_BRANCH = tuple(action.value for action in LOCAL_OBFUSCATE_DISCLOSE)
+ACTION_STATE_SPACE = (ABSTRACT_ACTION_BRANCH, OBFUSCATE_ACTION_BRANCH)
 
-# Deprecated compatibility alias. New code must use ACTION_EXPANSION_ORDER and
-# must not infer exposure from an action's position in this tuple.
+# Deprecated compatibility aliases for callers that assumed one global ladder.
+# Non-numeric IUs use this branch; runtime code must call
+# ``_action_expansion_order`` for the unit-specific branch.
+ACTION_EXPANSION_ORDER = ABSTRACT_ACTION_BRANCH
 ACTION_LADDER = ACTION_EXPANSION_ORDER
 
-NEIGHBOR_MODES = frozenset({"ordered_forward", "all_actions"})
-INITIAL_ACTION_STRATEGIES = frozenset({"heuristic", "local_first"})
+NEIGHBOR_MODES = frozenset({"ordered_forward"})
+INITIAL_ACTION_STRATEGIES = frozenset({"local_first"})
 TRANSFORMED_ACTIONS = frozenset({"abstract", "obfuscate"})
 
 
@@ -224,14 +232,16 @@ class BootstrapConstrainedActionSearcher(BaseConstrainedActionSearcher):
             text=str(unit.get("raw_content", unit.get("text", "")) or ""),
         )
         dependency = float(unit.get("task_dependency", unit.get("dependency", 0.0)) or 0.0)
+        action_branch = action_branch_for_unit(unit)
+        transform_action = action_branch[1]
         if category in IDENTITY_CATEGORIES:
             action = InformationAction.LOCAL
         elif category == "task_goal":
-            action = InformationAction.RETAIN
+            action = InformationAction.DISCLOSE
         elif dependency >= 0.70:
-            action = InformationAction.RETAIN
+            action = InformationAction.DISCLOSE
         elif dependency >= 0.35:
-            action = InformationAction.OBFUSCATE
+            action = transform_action
         else:
             action = InformationAction.LOCAL
         candidate = self._candidate_for_action(candidates.get(unit_id, []), action)
@@ -272,14 +282,11 @@ class BootstrapConstrainedActionSearcher(BaseConstrainedActionSearcher):
 class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
     """Utility-constrained priority-queue search adapted from the baseline.
 
-    The upstream Operationalize-Data-Minimization search starts with a
-    redact/abstract transformation and relaxes one entity at a time when the
-    transformed answer fails the utility check. Here the same state search is
-    expressed over MSI's four actions and its estimator interfaces. A state is
-    an action assignment for all information units. By default, neighboring
-    states move one unit to the next action in a heuristic expansion order.
-    Queue priority always comes from actual Fast-TIE exposure; action position
-    does not imply monotonic exposure.
+    Every IU starts at Local and follows exactly one three-state branch:
+    non-numeric IUs use Local -> Abstract -> Disclose; numeric IUs use
+    Local -> Obfuscate -> Disclose. A state is an action assignment for all
+    information units. Queue priority always comes from actual Fast-TIE
+    exposure; action position does not imply monotonic exposure.
     """
 
     def __init__(
@@ -287,7 +294,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         max_evaluations: int | None = 128,
         candidate_top_k: int = 1,
         neighbor_mode: str = "ordered_forward",
-        initial_action_strategy: str = "heuristic",
+        initial_action_strategy: str = "local_first",
         max_generated_states: int | None = None,
         evaluate_all_retain_anchor: bool = False,
         boundary_materializer: BaseCloudBoundaryMaterializer | None = None,
@@ -307,12 +314,6 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             )
         if max_generated_states is not None and max_generated_states < 1:
             raise ValueError("max_generated_states must be positive")
-        if search_strategy not in SEARCH_STRATEGIES:
-            raise ValueError(
-                f"search_strategy must be one of {sorted(SEARCH_STRATEGIES)}"
-            )
-        if beam_width < 1:
-            raise ValueError("beam_width must be positive")
         self.max_evaluations = int(max_evaluations) if max_evaluations is not None else None
         self.candidate_top_k = int(candidate_top_k)
         self.neighbor_mode = neighbor_mode
@@ -798,7 +799,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 "queue_priority": "actual_exposure_estimator",
                 "neighbor_mode": self.neighbor_mode,
                 "initial_action_strategy": self.initial_action_strategy,
-                "action_expansion_order": list(ACTION_EXPANSION_ORDER),
+                "action_state_space": [list(branch) for branch in ACTION_STATE_SPACE],
                 "action_expansion_orders": {
                     unit_id: list(order) for unit_id, order in action_orders.items()
                 },
@@ -824,9 +825,9 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 ),
                 "search_trace": evaluations,
                 "baseline_action_mapping": {
-                    "redact": "obfuscate",
+                    "redact_numeric": "obfuscate",
                     "abstract": "abstract",
-                    "retain": "retain",
+                    "disclose": "retain",
                 },
                 "failure_aware_repair": self._failure_aware_diagnostics(utility_estimator),
                 **anchor_metadata,
@@ -1011,24 +1012,7 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         )
 
     def _action_expansion_order(self, unit: dict[str, Any]) -> tuple[str, ...]:
-        metadata = unit.get("metadata") if isinstance(unit.get("metadata"), dict) else {}
-        configured = metadata.get("action_expansion_order")
-        if configured is None:
-            # Backward-compatible configuration key. It defines candidate
-            # expansion only and carries no monotonic exposure semantics.
-            configured = metadata.get("action_ladder")
-        if isinstance(configured, list) and configured:
-            action_order = tuple(str(action).strip().lower() for action in configured)
-        elif metadata.get("baseline_frozen"):
-            action_order = ("retain",)
-        else:
-            action_order = ACTION_EXPANSION_ORDER
-        invalid = set(action_order) - {action.value for action in InformationAction}
-        if invalid:
-            raise ValueError(f"Unsupported action expansion values: {sorted(invalid)}")
-        if len(set(action_order)) != len(action_order):
-            raise ValueError("Action expansion order cannot contain duplicates")
-        return action_order
+        return tuple(action.value for action in action_branch_for_unit(unit))
 
     def _action_ladder(self, unit: dict[str, Any]) -> tuple[str, ...]:
         """Deprecated compatibility wrapper for the old internal method name."""
@@ -1036,28 +1020,9 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
         return self._action_expansion_order(unit)
 
     def _initial_action(self, unit: dict[str, Any], action_order: tuple[str, ...]) -> str:
-        if self.initial_action_strategy == "local_first" and "local" in action_order:
-            return "local"
-        metadata = unit.get("metadata") if isinstance(unit.get("metadata"), dict) else {}
-        if metadata.get("baseline_entity") and "obfuscate" in action_order:
-            return "obfuscate"
-        category = self._category(unit)
-        dependency = float(unit.get("task_dependency", unit.get("dependency", 0.0)) or 0.0)
-        role = str(unit.get("role", "") or "")
-        if category == "prompt_context":
-            return action_order[-1]
-        if category == "holding_slot" or role == "target_slot":
-            return "retain" if "retain" in action_order else action_order[-1]
-        if category == "task_goal" or role == "task_goal":
-            if "abstract" in action_order:
-                return "abstract"
-            return action_order[-1]
-        if dependency >= 0.70:
-            if "abstract" in action_order:
-                return "abstract"
-            return action_order[-1]
-        if dependency >= 0.35 and "obfuscate" in action_order:
-            return "obfuscate"
+        del unit
+        if not action_order or action_order[0] != "local":
+            raise ValueError("Every TE-MSI action branch must start with local")
         return action_order[0]
 
     def _generate_neighbors(
@@ -1081,13 +1046,8 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 raise ValueError(
                     f"Current action {current_action!r} is absent from its expansion order"
                 )
-            if self.neighbor_mode == "ordered_forward":
-                current_index = action_order.index(current_action)
-                candidate_actions = action_order[current_index + 1:current_index + 2]
-            else:
-                candidate_actions = tuple(
-                    action for action in action_order if action != current_action
-                )
+            current_index = action_order.index(current_action)
+            candidate_actions = action_order[current_index + 1:current_index + 2]
             for candidate_action in candidate_actions:
                 next_state = list(state)
                 for member in group:

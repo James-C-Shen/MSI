@@ -1,0 +1,30 @@
+{
+  "estimator": "audit_tie_v0",
+  "config_version": "audit_tie_v0_no_indirect_2026_07",
+  "aggregation": {
+    "alpha_visibility": 0.4117647058823529,
+    "alpha_recoverability": 0.29411764705882354,
+    "alpha_semantic": 0.29411764705882354,
+    "alpha_inference": 0.0,
+    "lambda_sensitive": 0.5,
+    "lambda_avoidable": 0.25,
+    "lambda_joint": 0.2,
+    "lambda_metadata": 0.05,
+    "kappa": 2.0
+  },
+  "attacker": {
+    "candidate_score": "mean_token_logprob",
+    "candidate_temperature": 1.0,
+    "max_candidates": 32,
+    "batch_size": 8,
+    "max_prompt_length": 1024,
+    "max_candidate_tokens": 32,
+    "include_cloud_response_in_posterior": false,
+    "posterior_source": "minimal_cloud_request",
+    "strict_target_leakage_guard": true
+  },
+  "fallback": {
+    "mode": "hybrid",
+    "minimum_attack_coverage": 0.7
+  }
+}

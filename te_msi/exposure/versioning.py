@@ -11,8 +11,14 @@ from typing import Any
 from te_msi.exposure.config import FastTIEConfig
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_FAST_TIE_CONFIG_PATH = PROJECT_ROOT / "config" / "fast_tie" / "fast_tie_v1_default_2026_07.json"
+PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_FAST_TIE_CONFIG_PATH = (
+    PACKAGE_ROOT
+    / "config"
+    / "artifacts"
+    / "fast_tie"
+    / "fast_tie_v1_default_2026_07.json"
+)
 EXPECTED_VERSION = "fast_tie_v1_no_indirect_2026_07"
 
 # The frozen artifact intentionally contains only the numerical Fast-TIE

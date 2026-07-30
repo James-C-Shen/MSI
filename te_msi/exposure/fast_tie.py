@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 from pathlib import Path
@@ -180,6 +181,16 @@ class FastTIEEstimator:
             )
         else:
             self.semantic_backend = None
+        # The estimator is reused across many search states for one request.
+        # Cache only action-independent normalization/grouping and deterministic
+        # semantic features; keys include the complete source context.
+        self._static_context_cache: dict[str, dict[str, Any]] = {}
+        self._allocated_group_cache: dict[str, list[dict[str, Any]]] = {}
+        self._semantic_feature_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self.static_cache_hits = 0
+        self.static_cache_misses = 0
+        self.semantic_cache_hits = 0
+        self.semantic_cache_misses = 0
         if self.config.strict_real_semantic_backend and self.semantic_backend is None:
             raise ValueError(
                 "strict_real_semantic_backend=True requires enable_semantic_embeddings "
@@ -187,6 +198,167 @@ class FastTIEEstimator:
             )
         if self.config.strict_real_semantic_backend:
             self.preload()
+
+    @staticmethod
+    def _cache_key(value: Any) -> str:
+        return json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+
+    def _static_context(
+        self,
+        task: dict[str, Any],
+        information_units: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Normalize and group source units once for all search states."""
+
+        key = self._cache_key(
+            {
+                "domain": task.get("domain"),
+                "task_type": task.get("task_type"),
+                "information_units": information_units,
+            }
+        )
+        cached = self._static_context_cache.get(key)
+        if cached is not None:
+            self.static_cache_hits += 1
+            return cached
+
+        normalized_units = normalize_information_units(
+            information_units,
+            domain=task.get("domain"),
+            task_type=task.get("task_type"),
+            copy_units=True,
+        )
+        assign_entity_groups(
+            normalized_units,
+            domain=task.get("domain"),
+            task_type=task.get("task_type"),
+        )
+        source_by_id = {_unit_id(unit): dict(unit) for unit in normalized_units}
+        context = {
+            "normalized_units": normalized_units,
+            "category_summary": summarize_category_normalization(normalized_units),
+            "source_by_id": source_by_id,
+            "ordered_ids": list(source_by_id),
+        }
+        self._static_context_cache[key] = context
+        self.static_cache_misses += 1
+        return context
+
+    def _cached_allocated_entity_groups(
+        self,
+        allocated_list: list[dict[str, Any]],
+        *,
+        domain: str | None,
+        task_type: str | None,
+    ) -> list[dict[str, Any]]:
+        """Reuse action-independent entity grouping for an allocation shape."""
+
+        signature = self._cache_key(
+            {
+                "domain": domain,
+                "task_type": task_type,
+                "units": [
+                    {
+                        "unit_id": unit.get("unit_id", unit.get("id", "")),
+                        "mention_id": unit.get("mention_id"),
+                        "raw_content": unit.get("raw_content", unit.get("text", "")),
+                        "semantic_category": unit.get(
+                            "semantic_category",
+                            unit.get("category"),
+                        ),
+                    }
+                    for unit in allocated_list
+                ],
+            }
+        )
+        cached = self._allocated_group_cache.get(signature)
+        if cached is None:
+            grouped = copy.deepcopy(allocated_list)
+            assign_entity_groups(grouped, domain=domain, task_type=task_type)
+            cached = [
+                {
+                    "mention_id": unit.get("mention_id"),
+                    "entity_group_id": unit.get("entity_group_id"),
+                    "entity_grouping": copy.deepcopy(
+                        (unit.get("metadata") or {}).get("entity_grouping", {})
+                    ),
+                }
+                for unit in grouped
+            ]
+            self._allocated_group_cache[signature] = cached
+        for unit, grouping in zip(allocated_list, cached):
+            unit["mention_id"] = grouping.get("mention_id")
+            unit["entity_group_id"] = grouping.get("entity_group_id")
+            metadata = unit.get("metadata")
+            if not isinstance(metadata, dict):
+                metadata = {}
+                unit["metadata"] = metadata
+            metadata["entity_grouping"] = copy.deepcopy(
+                grouping.get("entity_grouping") or {}
+            )
+        return allocated_list
+
+    def _semantic_preservation_cached(
+        self,
+        source: dict[str, Any],
+        allocated: dict[str, Any],
+    ) -> tuple[float, dict[str, Any]]:
+        key = self._cache_key(
+            {
+                "source": {
+                    "raw_content": source.get("raw_content"),
+                    "semantic_category": source.get("semantic_category"),
+                    "metadata": source.get("metadata", {}).get("category_normalization")
+                    if isinstance(source.get("metadata"), dict)
+                    else None,
+                },
+                "allocated": {
+                    "action": allocated.get("action"),
+                    "transformed_content": allocated.get("transformed_content"),
+                    "visible_to_cloud": allocated.get("visible_to_cloud"),
+                    "semantic_category": allocated.get("semantic_category"),
+                },
+                "semantic_enabled": self.config.enable_semantic_embeddings,
+                "semantic_weights": {
+                    "embedding": self.config.semantic_embedding_weight,
+                    "strategy": self.config.semantic_strategy_weight,
+                },
+            }
+        )
+        cached = self._semantic_feature_cache.get(key)
+        if cached is not None:
+            self.semantic_cache_hits += 1
+            return cached[0], copy.deepcopy(cached[1])
+        backend = self.semantic_backend if self.config.enable_semantic_embeddings else None
+        semantic, metadata = estimate_semantic_preservation(
+            source,
+            allocated,
+            backend,
+            self.config,
+        )
+        self._semantic_feature_cache[key] = (
+            float(semantic),
+            copy.deepcopy(metadata),
+        )
+        self.semantic_cache_misses += 1
+        return semantic, metadata
+
+    def diagnostics(self) -> dict[str, Any]:
+        return {
+            "static_context_cache_entries": len(self._static_context_cache),
+            "static_context_cache_hits": self.static_cache_hits,
+            "static_context_cache_misses": self.static_cache_misses,
+            "allocated_group_cache_entries": len(self._allocated_group_cache),
+            "semantic_feature_cache_entries": len(self._semantic_feature_cache),
+            "semantic_feature_cache_hits": self.semantic_cache_hits,
+            "semantic_feature_cache_misses": self.semantic_cache_misses,
+        }
 
     def preload(self) -> None:
         """Eagerly load the optional semantic backend for visible startup progress."""

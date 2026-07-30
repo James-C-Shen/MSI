@@ -9,8 +9,14 @@ from pathlib import Path
 from typing import Any
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_UTILITY_CONFIG_PATH = PROJECT_ROOT / "config" / "utility" / "utility_v1_default_2026_07.json"
+PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_UTILITY_CONFIG_PATH = (
+    PACKAGE_ROOT
+    / "config"
+    / "artifacts"
+    / "utility"
+    / "utility_v1_default_2026_07.json"
+)
 EXPECTED_VERSION = "utility_v1_default_2026_07"
 
 

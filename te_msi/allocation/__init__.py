@@ -5,7 +5,13 @@ from __future__ import annotations
 from importlib import import_module
 from typing import Any
 
-from te_msi.allocation.actions import InformationAction, action_value, normalize_action
+from te_msi.allocation.actions import (
+    InformationAction,
+    action_branch_for_unit,
+    action_value,
+    is_numeric_information_unit,
+    normalize_action,
+)
 
 
 _EXPORTS = {
@@ -64,5 +70,10 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
-    "InformationAction", "normalize_action", "action_value", *_EXPORTS,
+    "InformationAction",
+    "normalize_action",
+    "action_value",
+    "is_numeric_information_unit",
+    "action_branch_for_unit",
+    *_EXPORTS,
 ]

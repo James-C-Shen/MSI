@@ -1,2 +1,0 @@
-A: starting super().__init__
-B: importing SentenceTransformer

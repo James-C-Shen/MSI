@@ -9,8 +9,14 @@ from pathlib import Path
 from typing import Any
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_AUDIT_CONFIG_PATH = PROJECT_ROOT / "config" / "audit" / "audit_tie_v0_default_2026_07.json"
+PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_AUDIT_CONFIG_PATH = (
+    PACKAGE_ROOT
+    / "config"
+    / "artifacts"
+    / "audit"
+    / "audit_tie_v0_default_2026_07.json"
+)
 EXPECTED_VERSION = "audit_tie_v0_no_indirect_2026_07"
 
 
