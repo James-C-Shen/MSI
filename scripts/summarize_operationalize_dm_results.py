@@ -41,6 +41,25 @@ def _baseline_lookup(path: Path | None) -> dict[str, tuple[float | None, float |
     return lookup
 
 
+def _baseline_records(path: Path | None) -> list[dict[str, Any]]:
+    if path is None or not path.exists():
+        return []
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    records: list[dict[str, Any]] = []
+    for dataset, policies in (summary.get("dataset_policy_summary") or {}).items():
+        for policy_name, metrics in policies.items():
+            records.append({
+                "dataset": str(dataset),
+                "policy_name": str(policy_name),
+                "rows": metrics.get("rows"),
+                "mean_fast_tie": metrics.get("mean_fast_tie"),
+                "mean_utility": metrics.get("mean_utility"),
+                "exposure_reduction_vs_all_retain": metrics.get("exposure_reduction_vs_all_retain"),
+                "utility_retention_vs_all_retain": metrics.get("utility_retention_vs_all_retain"),
+            })
+    return records
+
+
 def _ratio(value: float | None, reference: float | None) -> float | None:
     if value is None or reference in (None, 0.0):
         return None
@@ -58,6 +77,7 @@ def main() -> None:
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     baseline = _baseline_lookup(Path(args.baseline_summary) if args.baseline_summary else None)
+    baseline_records = _baseline_records(Path(args.baseline_summary) if args.baseline_summary else None)
     records: list[dict[str, Any]] = []
     for path in sorted(
         search_root.glob("budget_*/search_results.jsonl"),
@@ -84,6 +104,11 @@ def main() -> None:
                 if (row.get("fast_tie") or {}).get("total_exposure") is not None
             ]
             utility_values = [value for row in subset if (value := _search_utility(row)) is not None]
+            audit_values = [
+                float((row.get("audit_tie") or {}).get("total_exposure"))
+                for row in subset
+                if (row.get("audit_tie") or {}).get("total_exposure") is not None
+            ]
             mean_fast = _mean(fast_values)
             mean_utility = _mean(utility_values)
             baseline_fast, baseline_utility = baseline.get(dataset, (None, None))
@@ -124,6 +149,8 @@ def main() -> None:
                     if (row["fallback_policy"].get("utility") or {}).get("utility") is not None
                 ]),
                 "mean_fast_tie": mean_fast,
+                "mean_audit_tie": _mean(audit_values),
+                "audit_tie_rows": len(audit_values),
                 "mean_utility": mean_utility,
                 "utility_pass_rate": _mean([
                     float(bool((row.get("utility") or {}).get("passed"))) for row in subset
@@ -136,6 +163,14 @@ def main() -> None:
                     else None
                 ),
                 "utility_retention_vs_all_retain": _ratio(mean_utility, baseline_utility),
+                "audit_rerank_change_rate": _mean([
+                    float((row.get("audit_rerank") or {}).get("selected_fast_tie_rank", 1) > 1)
+                    for row in subset
+                    if (row.get("audit_rerank") or {}).get("selected_fast_tie_rank") is not None
+                ]),
+                "utility_failure_count": sum(
+                    not bool((row.get("utility") or {}).get("passed")) for row in subset
+                ),
             })
 
     json_path = output_dir / "dataset_budget_summary.json"
@@ -146,7 +181,19 @@ def main() -> None:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(records)
-    print(json.dumps({"rows": len(records), "output_dir": str(output_dir)}, ensure_ascii=False, indent=2))
+    baseline_json = output_dir / "baseline_policy_summary.json"
+    baseline_csv = output_dir / "baseline_policy_summary.csv"
+    baseline_json.write_text(json.dumps(baseline_records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    baseline_fields = list(baseline_records[0]) if baseline_records else ["dataset", "policy_name"]
+    with baseline_csv.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=baseline_fields)
+        writer.writeheader()
+        writer.writerows(baseline_records)
+    print(json.dumps({
+        "rows": len(records),
+        "baseline_rows": len(baseline_records),
+        "output_dir": str(output_dir),
+    }, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

@@ -32,7 +32,11 @@ from te_msi.parser.entity_grouping import assign_entity_groups
 AUDIT_ESTIMATOR_TYPE = "attack_based_exposure_measurement"
 TASK_GOAL_CATEGORIES = {
     "task_goal",
+    "task",
+    "instruction",
+    "prompt_content",
     "prompt_context",
+    "content",
 }
 TASK_CONTEXT_ROLES = {"task_goal", "task_context"}
 

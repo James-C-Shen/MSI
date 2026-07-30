@@ -86,6 +86,48 @@ MEDICAL_CATEGORIES = {
     "medication", "allergy", "lab_result", "vital_sign",
 }
 
+MOJIBAKE_MARKERS = ("\ufffd", "\u00c2", "\u00c3", "\u00e2\u20ac", "\u00ef\u00bf\u00bd")
+
+
+def _mojibake_score(text: str) -> int:
+    return sum(text.count(marker) for marker in MOJIBAKE_MARKERS)
+
+
+def repair_mojibake(text: str) -> str:
+    """Repair common UTF-8-as-Latin-1/CP1252 corruption conservatively.
+
+    Valid legal punctuation (for example U+00A7 and U+2019) is intentionally
+    left untouched. A decoded candidate is accepted only when it reduces
+    known mojibake markers.
+    """
+    best = text
+    best_score = _mojibake_score(text)
+    if best_score == 0:
+        return text
+    for encoding in ("cp1252", "latin1"):
+        try:
+            candidate = text.encode(encoding).decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            continue
+        score = _mojibake_score(candidate)
+        if score < best_score:
+            best = candidate
+            best_score = score
+    return best
+
+
+def _repair_record_text(value: Any) -> Any:
+    if isinstance(value, str):
+        return repair_mojibake(value)
+    if isinstance(value, list):
+        return [_repair_record_text(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            repair_mojibake(key) if isinstance(key, str) else key: _repair_record_text(item)
+            for key, item in value.items()
+        }
+    return value
+
 
 def _first_text(record: dict[str, Any], keys: Iterable[str]) -> str:
     for key in keys:
@@ -198,6 +240,8 @@ def normalize_operationalize_record(
     """Convert one upstream record into the TE-MSI benchmark schema."""
     dataset = _canonical_dataset(dataset)
     spec = DATASET_SPECS[dataset]
+    original_prompt = _first_text(record, spec["prompt_keys"])
+    record = _repair_record_text(record)
     prompt = _first_text(record, spec["prompt_keys"])
     if not prompt:
         raise ValueError(f"{dataset} record {line_number} has no prompt text")
@@ -309,6 +353,14 @@ def normalize_operationalize_record(
         "metadata": {
             "dataset": dataset,
             "source": "Operationalize-Data-Minimization/Prefiltered datasets",
+            "source_text_repair": {
+                "applied": bool(original_prompt and original_prompt != prompt),
+                "remaining_mojibake_markers": _mojibake_score(prompt),
+                "legal_punctuation_codepoints": {
+                    "section_sign": prompt.count(chr(0x00A7)),
+                    "right_single_quote": prompt.count(chr(0x2019)),
+                },
+            },
             "baseline_abstraction_prompt": build_baseline_abstraction_prompt(prompt, pii_dict.keys()),
         },
     }

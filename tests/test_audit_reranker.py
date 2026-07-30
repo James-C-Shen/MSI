@@ -30,6 +30,7 @@ class _StubAuditEstimator:
 def _candidate(rank: int, action: str, fast_exposure: float) -> dict:
     return {
         "fast_tie_rank": rank,
+        "feasible_discovery_rank": 3 - rank,
         "allocation_policy": {
             "allocated_units": [{"unit_id": "I1", "action": action}],
         },
@@ -45,5 +46,6 @@ def test_audit_reranker_selects_lowest_audit_exposure() -> None:
     )
 
     assert result["selected_fast_tie_rank"] == 2
+    assert result["selected_feasible_discovery_rank"] == 1
     assert result["selected_audit_tie"]["total_exposure"] == 0.2
     assert result["candidate_count"] == 2

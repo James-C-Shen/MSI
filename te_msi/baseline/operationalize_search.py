@@ -17,6 +17,7 @@ from te_msi.baseline.operationalize_utility import OperationalizeOpenUtilityJudg
 from te_msi.exposure.fast_tie import FastTIEEstimator
 from te_msi.pipeline.request_emission import enforce_cloud_boundary_consistency
 from te_msi.pipeline.result_fusion import fuse_with_local_model
+from te_msi.utility.cache import JSONLCache
 
 
 def policy_state_key(policy: AllocationPolicy) -> str:
@@ -152,6 +153,7 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
         self.max_phase2_refiner_calls_per_item = int(max_phase2_refiner_calls_per_item)
         self.cloud_calls = 0
         self.cache_hits = 0
+        self.persistent_cache_hits = 0
         self.response_cache_hits = 0
         self.local_refine_calls = 0
         self.cloud_generation_seconds = 0.0
@@ -181,6 +183,7 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
 
     def seed_response(self, policy: AllocationPolicy, response: str, request: str) -> None:
         self.response_cache[policy_state_key(policy)] = (response, request)
+        self.request_response_cache[self._request_key(request)] = response
 
     def estimate(self, cloud_observation: CloudObservation, policy: AllocationPolicy) -> UtilityEstimate:
         started = time.perf_counter()
@@ -341,7 +344,9 @@ class CloudSearchUtilityEstimator(BaseUtilityEstimator):
             "failure_aware_skipped_low_redact": self.failure_aware_skipped_low_redact,
             "failure_aware_skipped_budget": self.failure_aware_skipped_budget,
             "cache_hits": self.cache_hits,
+            "persistent_cache_hits": self.persistent_cache_hits,
             "response_cache_hits": self.response_cache_hits,
+            "request_response_cache_hits": self.request_response_cache_hits,
             "cache_entries": len(self.cache),
             "seeded_responses": len(self.response_cache),
             "timing": {

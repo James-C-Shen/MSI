@@ -75,6 +75,7 @@ class AuditTIEReranker:
             evaluations.append(
                 {
                     "fast_tie_rank": candidate.get("fast_tie_rank"),
+                    "feasible_discovery_rank": candidate.get("feasible_discovery_rank"),
                     "fast_tie_total_exposure": _candidate_fast_exposure(candidate),
                     "utility": _candidate_utility(candidate),
                     "audit_tie": audit,
@@ -109,6 +110,7 @@ class AuditTIEReranker:
             "selected_candidate": selected["candidate"],
             "selected_audit_tie": selected["audit_tie"],
             "selected_fast_tie_rank": selected.get("fast_tie_rank"),
+            "selected_feasible_discovery_rank": selected.get("feasible_discovery_rank"),
             "selected_audit_rank": selected.get("audit_rank", 1),
             "candidate_count": len(evaluations),
             "finite_candidate_count": len(valid),

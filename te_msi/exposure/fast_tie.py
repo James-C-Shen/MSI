@@ -225,21 +225,12 @@ class FastTIEEstimator:
         allocation = _allocation_dict(allocation_policy)
         requested_aggregation_level = self.config.exposure_aggregation_level
         observation = _observation_dict(cloud_observation)
-        normalized_units = normalize_information_units(
-            information_units,
-            domain=task.get("domain"),
-            task_type=task.get("task_type"),
-            copy_units=True,
-        )
-        assign_entity_groups(
-            normalized_units,
-            domain=task.get("domain"),
-            task_type=task.get("task_type"),
-        )
-        category_summary = summarize_category_normalization(normalized_units)
-        source_by_id = {_unit_id(unit): dict(unit) for unit in normalized_units}
+        static_context = self._static_context(task, information_units)
+        normalized_units = static_context["normalized_units"]
+        category_summary = static_context["category_summary"]
+        source_by_id = static_context["source_by_id"]
         allocated_list = allocation.get("allocated_units", [])
-        assign_entity_groups(
+        self._cached_allocated_entity_groups(
             allocated_list,
             domain=task.get("domain"),
             task_type=task.get("task_type"),
@@ -432,12 +423,9 @@ class FastTIEEstimator:
                 "observation_recoverability_absolute": absolute_observation,
             })
             warnings.extend(f"recoverability:{unit_id}:{value}" for value in rec_estimate.warnings)
-            semantic_backend = self.semantic_backend if self.config.enable_semantic_embeddings else None
-            semantic, semantic_metadata = estimate_semantic_preservation(
+            semantic, semantic_metadata = self._semantic_preservation_cached(
                 source,
                 allocated,
-                semantic_backend,
-                self.config,
             )
             if semantic_metadata.get("backend_error") or semantic_metadata.get("fallback_used"):
                 warnings.append(f"semantic_backend_failed:{unit_id}")

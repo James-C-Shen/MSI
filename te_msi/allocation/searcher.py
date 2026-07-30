@@ -307,6 +307,12 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
             )
         if max_generated_states is not None and max_generated_states < 1:
             raise ValueError("max_generated_states must be positive")
+        if search_strategy not in SEARCH_STRATEGIES:
+            raise ValueError(
+                f"search_strategy must be one of {sorted(SEARCH_STRATEGIES)}"
+            )
+        if beam_width < 1:
+            raise ValueError("beam_width must be positive")
         self.max_evaluations = int(max_evaluations) if max_evaluations is not None else None
         self.candidate_top_k = int(candidate_top_k)
         self.neighbor_mode = neighbor_mode
@@ -774,6 +780,10 @@ class OperationalizePriorityQueueSearcher(BaseConstrainedActionSearcher):
                 "candidate_top_k": self.candidate_top_k,
                 "fast_tie_candidate_count": len(candidate_snapshots),
                 "fast_tie_candidates": candidate_snapshots,
+                "candidate_rank_semantics": {
+                    "fast_tie_rank": "ascending_fast_tie_total_exposure_then_descending_utility",
+                    "feasible_discovery_rank": "priority_queue_feasible_state_discovery_order",
+                },
                 "evaluations": len(evaluations),
                 "exposure_evaluations": search_prepared_count,
                 "visited_states": len(visited),

@@ -62,6 +62,27 @@ def _mean(values: list[float]) -> float | None:
     return sum(values) / len(values) if values else None
 
 
+def _utility_feasible_recall(results: list[dict[str, Any]]) -> float | None:
+    oracle_feasible = [
+        (result.get("search") or {}).get("optimality", {})
+        for result in results
+        if (result.get("search") or {}).get("optimality", {}).get("complete")
+        and (result.get("search") or {}).get("optimality", {}).get("optimal_feasible")
+    ]
+    if not oracle_feasible:
+        return None
+    return sum(bool(item.get("heuristic_feasible")) for item in oracle_feasible) / len(oracle_feasible)
+
+
+def _audit_attacker_diagnostics(audit_reranker: AuditTIEReranker | None) -> dict[str, Any] | None:
+    if audit_reranker is None:
+        return None
+    diagnostics = dict(audit_reranker.estimator.scorer.diagnostics())
+    cache = getattr(audit_reranker.estimator, "cache", None)
+    diagnostics["cache"] = cache.diagnostics() if cache is not None else None
+    return diagnostics
+
+
 def _build_parser(args: argparse.Namespace) -> NERLLMInformationParser:
     parser = NERLLMInformationParser(
         gliner_model_name=args.gliner_model_path,
@@ -196,6 +217,7 @@ def _build_audit_reranker(
 
 
 def main() -> None:
+    run_started = time.perf_counter()
     load_project_env()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True)
@@ -262,6 +284,11 @@ def main() -> None:
     parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--base-url-env", default="OPENAI_BASE_URL")
     parser.add_argument("--utility-cache", default=None)
+    parser.add_argument(
+        "--search-utility-cache",
+        default=None,
+        help="Persistent cache for complete per-state utility estimates",
+    )
     parser.add_argument("--cloud-response-cache", default=None)
     parser.add_argument(
         "--reference-response-cache",
@@ -347,6 +374,8 @@ def main() -> None:
         raise ValueError("Generation limit must be positive and search limit cannot be negative")
     if args.max_generated_states is not None and args.max_generated_states < 1:
         raise ValueError("--max-generated-states must be positive")
+    if args.beam_width < 1:
+        raise ValueError("--beam-width must be positive")
     if args.audit_top_k < 0:
         raise ValueError("--audit-top-k cannot be negative")
     if args.audit_batch_size is not None and args.audit_batch_size < 1:
@@ -404,6 +433,17 @@ def main() -> None:
         )
     rows_to_process_count = len(rows)
     cache_path = Path(args.utility_cache) if args.utility_cache else output_dir / "gpt4o_utility_cache.jsonl"
+    search_utility_cache_path = (
+        Path(args.search_utility_cache)
+        if args.search_utility_cache
+        else output_dir / "search_utility_cache.jsonl"
+    )
+    cloud_response_cache_path = (
+        Path(args.cloud_response_cache)
+        if args.cloud_response_cache
+        else output_dir / "cloud_response_cache.jsonl"
+    )
+    search_utility_cache = JSONLCache(search_utility_cache_path)
 
     open_judge = None
     if any(str(row.get("dataset", "")).lower() in OPEN_DATASETS for row in rows):
@@ -637,6 +677,8 @@ def main() -> None:
                             initial_action_strategy=args.initial_action_strategy,
                             max_generated_states=args.max_generated_states,
                             evaluate_all_retain_anchor=args.evaluate_all_retain_anchor,
+                            search_strategy=args.search_strategy,
+                            beam_width=args.beam_width,
                         )
                         search_started = time.perf_counter()
                         outcome = searcher.search_outcome(
@@ -685,6 +727,10 @@ def main() -> None:
                                 "evaluated_states": exhaustive.get("evaluated_states"),
                                 "heuristic_exposure": heuristic_exposure,
                                 "heuristic_utility": float(policy.utility.utility) if policy.utility is not None else None,
+                                "heuristic_feasible": bool(
+                                    policy.utility is not None
+                                    and policy.utility.utility >= args.utility_threshold
+                                ),
                                 "optimal_feasible": bool(exhaustive.get("feasible")),
                                 "optimal_exposure": optimal_exposure,
                                 "optimal_utility": exhaustive.get("optimal_utility"),
@@ -849,6 +895,7 @@ def main() -> None:
                             ),
                             "diagnostics": {
                                 "exposure_calls": exposure_estimator.calls,
+                                "exposure": exposure_estimator.diagnostics(),
                                 "utility": utility_estimator.diagnostics(),
                                 "local_refine": local_client is not None,
                                 "dependency_enrichment": dependency_diagnostics,
@@ -988,6 +1035,11 @@ def main() -> None:
             "audit_selection_rate": _mean([
                 float(bool(result.get("audit_tie"))) for result in results
             ]) if audit_reranker is not None else None,
+            "audit_rerank_change_rate": _mean([
+                float((result.get("audit_rerank") or {}).get("selected_fast_tie_rank", 1) > 1)
+                for result in results
+                if (result.get("audit_rerank") or {}).get("selected_fast_tie_rank") is not None
+            ]) if audit_reranker is not None else None,
             "mean_candidates_evaluated": _mean([
                 float((result.get("audit_rerank") or {}).get("candidate_count", 0))
                 for result in results
@@ -998,11 +1050,7 @@ def main() -> None:
                 for result in results
                 if (result.get("audit_rerank") or {}).get("selected_fast_tie_rank") is not None
             ]),
-            "attacker": (
-                audit_reranker.estimator.scorer.diagnostics()
-                if audit_reranker is not None
-                else None
-            ),
+            "attacker": _audit_attacker_diagnostics(audit_reranker),
         },
         "mean_states_evaluated": _mean([
             float((result.get("search") or {}).get("evaluations", 0)) for result in results
@@ -1026,11 +1074,22 @@ def main() -> None:
                 for result in results
                 if (result.get("search") or {}).get("optimality", {}).get("exposure_gap") is not None
             ], default=None),
+            "mean_relative_exposure_gap": _mean([
+                float((result.get("search") or {}).get("optimality", {}).get("relative_exposure_gap"))
+                for result in results
+                if (result.get("search") or {}).get("optimality", {}).get("relative_exposure_gap") is not None
+            ]),
+            "utility_feasible_recall": _utility_feasible_recall(results),
         },
         "cloud_model_load_count": cloud_client.model_load_count,
         "cloud_api_calls": cloud_client.api_calls,
         "cloud_backend": cloud_client.diagnostics(),
+        "elapsed_seconds": elapsed_seconds,
+        "mean_seconds_per_successful_sample": (
+            elapsed_seconds / len(results) if results else None
+        ),
         "semantic_model_load_count": int(getattr(fast_tie.semantic_backend, "model_load_count", 0)),
+        "fast_tie": fast_tie.diagnostics(),
         "dependency_enrichment": {
             "mode": args.dependency_mode,
             "model_load_count": dependency_enricher.model_load_count,

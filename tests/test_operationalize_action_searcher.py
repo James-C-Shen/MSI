@@ -84,6 +84,36 @@ class RepairedInitialStateUtility:
         )
 
 
+class RepairedInitialStateUtility:
+    """Model a state whose cloud failure is repaired by the local refiner."""
+
+    def estimate(self, cloud_observation, policy) -> UtilityEstimate:
+        del cloud_observation
+        repaired = policy.allocated_units[0].action == InformationAction.OBFUSCATE
+        return UtilityEstimate(
+            utility=1.0 if repaired else 0.0,
+            details={
+                "baseline_utility": 0.0,
+                "baseline_utility_pass": False,
+                "refiner_called": repaired,
+                "refiner_skip_reason": "called" if repaired else "below_redact_gate",
+                "refiner_changed_answer": repaired,
+                "repair_success": repaired,
+                "redact_equivalent_rate": 1.0 if repaired else 0.0,
+                "redact_equivalent_count": 1 if repaired else 0,
+                "full_pii_denominator": 1,
+            },
+        )
+
+
+class LaterFeasibleStateHasLowerExposure:
+    def estimate(self, cloud_observation, policy) -> ExposureEstimate:
+        del cloud_observation
+        action = policy.allocated_units[0].action
+        exposure = 0.8 if action == InformationAction.ABSTRACT else 0.2
+        return ExposureEstimate(total_exposure=exposure, details={})
+
+
 class AnchorUtility:
     def __init__(self, retain_utility: float, *, fail_on_retain: bool = False) -> None:
         self.retain_utility = retain_utility

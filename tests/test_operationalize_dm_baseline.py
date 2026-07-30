@@ -8,7 +8,30 @@ from te_msi.allocation.schemas import AllocatedInformationUnit
 from te_msi.baseline.operationalize_dm import (
     build_baseline_abstraction_prompt,
     normalize_operationalize_record,
+    repair_mojibake,
 )
+
+
+def test_mojibake_repair_preserves_valid_legal_punctuation() -> None:
+    text = "See \u00a7 418.1065 and workmen\u2019s compensation."
+    assert repair_mojibake(text) == text
+    corrupted = "See \u00c2\u00a7 418.1065 and workmen\u00e2\u20ac\u2122s compensation."
+    assert repair_mojibake(corrupted) == text
+
+
+def test_casehold_normalization_reports_source_text_repair() -> None:
+    row = normalize_operationalize_record(
+        {
+            "original_message": "See \u00c2\u00a7 1. <HOLDING>",
+            "choices": ["one", "two"],
+            "correct_choice": 0,
+        },
+        "casehold",
+    )
+    assert row["prompt"] == "See \u00a7 1. <HOLDING>"
+    repair = row["task"]["metadata"]["source_text_repair"]
+    assert repair["applied"] is True
+    assert repair["remaining_mojibake_markers"] == 0
 from te_msi.baseline.operationalize_utility import evaluate_official_choice
 from te_msi.pipeline.action_comparison import (
     ActionComparisonRunner,

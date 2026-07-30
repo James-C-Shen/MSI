@@ -254,6 +254,85 @@ def test_failure_aware_repair_enforces_gate_and_budget() -> None:
     assert low_gate.details["refiner_skip_reason"] == "below_redact_gate"
 
 
+def test_failure_aware_repair_only_calls_refiner_after_baseline_failure() -> None:
+    row = {
+        "dataset": "casehold",
+        "prompt": "Choose an answer.",
+        "task": {"task_type": "legal_holding_selection", "instruction": "choose"},
+        "gold": {"options": ["Option A", "Option B"], "correct_choice": 1},
+        "information_units": [{"id": "I1", "raw_content": "Alice", "span": [0, 5]}],
+    }
+    cloud = type("Cloud", (), {"generate": lambda self, request: "Option A"})()
+    local = FakeLocalClient()
+    estimator = CloudSearchUtilityEstimator(
+        row,
+        cloud,
+        local_client=local,
+        original_prompt=row["prompt"],
+        task=row["task"],
+        information_units=row["information_units"],
+        failure_aware_repair=True,
+        repair_utility_threshold=0.8,
+        phase2_refine_min_redact_rate=0.7,
+        max_phase2_refiner_calls_per_item=1,
+    )
+
+    repaired = estimator.estimate(CloudObservation({}, [], {}), _policy())
+    assert repaired.utility == 1.0
+    assert repaired.details["baseline_utility"] == 0.0
+    assert repaired.details["refiner_called"] is True
+    assert repaired.details["repair_success"] is True
+    assert repaired.details["redact_equivalent_rate"] == 1.0
+    assert repaired.details["full_pii_denominator"] == 1
+
+    budget_skipped = estimator.estimate(
+        CloudObservation({}, [], {}),
+        _policy_with_action(InformationAction.LOCAL, "local-only request"),
+    )
+    assert budget_skipped.utility == 0.0
+    assert budget_skipped.details["refiner_called"] is False
+    assert budget_skipped.details["refiner_skip_reason"] == "refiner_budget_exhausted"
+    assert local.generate_count == 1
+    assert estimator.diagnostics()["failure_aware_repair_successes"] == 1
+    assert estimator.diagnostics()["failure_aware_skipped_budget"] == 1
+
+
+def test_failure_aware_repair_skips_passing_and_low_redact_states() -> None:
+    row = {
+        "dataset": "casehold",
+        "prompt": "Choose an answer.",
+        "task": {"task_type": "legal_holding_selection", "instruction": "choose"},
+        "gold": {"options": ["Option A", "Option B"], "correct_choice": 1},
+        "information_units": [{"id": "I1", "raw_content": "Alice", "span": [0, 5]}],
+    }
+    local = FakeLocalClient()
+    passing = CloudSearchUtilityEstimator(
+        row,
+        type("Cloud", (), {"generate": lambda self, request: "Option B"})(),
+        local_client=local,
+        failure_aware_repair=True,
+        repair_utility_threshold=0.8,
+    )
+    passing_result = passing.estimate(CloudObservation({}, [], {}), _policy())
+    assert passing_result.details["refiner_skip_reason"] == "baseline_utility_passed"
+    assert local.generate_count == 0
+
+    low_redact = CloudSearchUtilityEstimator(
+        row,
+        type("Cloud", (), {"generate": lambda self, request: "Option A"})(),
+        local_client=local,
+        failure_aware_repair=True,
+        repair_utility_threshold=0.8,
+        phase2_refine_min_redact_rate=0.7,
+    )
+    low_redact_result = low_redact.estimate(
+        CloudObservation({}, [], {}),
+        _policy_with_action(InformationAction.ABSTRACT, "abstract request"),
+    )
+    assert low_redact_result.details["refiner_skip_reason"] == "below_redact_gate"
+    assert local.generate_count == 0
+
+
 def test_search_utility_seeded_response_is_reported_as_response_cache_hit() -> None:
     row = {
         "dataset": "casehold",
@@ -275,3 +354,40 @@ def test_search_utility_seeded_response_is_reported_as_response_cache_hit() -> N
     assert result.utility == 1.0
     assert estimator.diagnostics()["cloud_calls"] == 0
     assert estimator.diagnostics()["response_cache_hits"] == 1
+
+
+def test_search_utility_persistent_cache_reuses_complete_estimate(tmp_path) -> None:
+    from te_msi.utility.cache import JSONLCache
+
+    row = {
+        "sample_id": "cache-sample",
+        "dataset": "casehold",
+        "prompt": "Choose an answer.",
+        "task": {"task_type": "legal_holding_selection", "instruction": "choose"},
+        "gold": {"options": ["Option A", "Option B"], "correct_choice": 1},
+    }
+    policy = _policy()
+    cache_path = tmp_path / "search-utility.jsonl"
+    first = CloudSearchUtilityEstimator(
+        row,
+        type("Cloud", (), {"generate": lambda self, request: "Option B", "model": "test"})(),
+        persistent_utility_cache=JSONLCache(cache_path),
+    )
+    first.estimate(CloudObservation({}, [], {}), policy)
+
+    class FailingCloud:
+        model = "test"
+
+        def generate(self, request: str) -> str:
+            raise AssertionError(f"persistent cache must avoid cloud call: {request}")
+
+    second = CloudSearchUtilityEstimator(
+        row,
+        FailingCloud(),
+        persistent_utility_cache=JSONLCache(cache_path),
+    )
+    result = second.estimate(CloudObservation({}, [], {}), policy)
+
+    assert result.utility == 1.0
+    assert second.diagnostics()["persistent_cache_hits"] == 1
+    assert second.diagnostics()["cloud_calls"] == 0
