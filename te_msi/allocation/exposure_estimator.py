@@ -13,20 +13,6 @@ class BaseExposureEstimator:
         raise NotImplementedError
 
 
-class PlaceholderExposureEstimator(BaseExposureEstimator):
-    """Placeholder for the future True Information Exposure estimator."""
-
-    def estimate(self, cloud_observation: CloudObservation, policy: AllocationPolicy) -> ExposureEstimate:
-        del cloud_observation, policy
-        return ExposureEstimate(
-            total_exposure=0.0,
-            details={
-                "status": "placeholder",
-                "message": "True Information Exposure estimator is not implemented yet.",
-            },
-        )
-
-
 class RequestBoundFastTIEExposureEstimator(BaseExposureEstimator):
     """Run Fast-TIE against the exact request later used by Utility/cloud."""
 

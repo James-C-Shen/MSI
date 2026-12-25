@@ -3,25 +3,23 @@
 from __future__ import annotations
 
 from typing import Any
-import warnings
+import os
+from contextlib import ExitStack
 
 from te_msi.categories import normalize_information_units, summarize_category_normalization
 from te_msi.allocation.candidate_generator import ActionCandidateGenerator
 from te_msi.allocation.cloud_observation import MinimalCloudBoundaryMaterializer
 from te_msi.allocation.exposure_estimator import RequestBoundFastTIEExposureEstimator
 from te_msi.allocation.schemas import (
-    ActionCandidate, AllocationPolicy, CloudObservation, MSIStatus, TEMSIPipelineResult,
+    ActionCandidate, MSIStatus, TEMSIPipelineResult,
 )
 from te_msi.allocation.msi_representation import materialize_msi_representation
-from te_msi.allocation.searcher import BootstrapConstrainedActionSearcher, OperationalizePriorityQueueSearcher
-from te_msi.allocation.utility_estimator import DependencyCoverageUtilityEstimator, OfflineUtilitySurrogate
-from te_msi.exposure.config import FastTIEConfig
+from te_msi.allocation.searcher import OperationalizePriorityQueueSearcher
+from te_msi.allocation.utility_estimator import EndTaskUtility, OfflineUtilitySurrogate
 from te_msi.exposure.fast_tie import FastTIEEstimator
 from te_msi.exposure.versioning import build_runtime_fast_tie_config, frozen_fast_tie_metadata, load_fast_tie_config
 from te_msi.pipeline.runtime import build_cloud_client, build_local_client
-from te_msi.pipeline.request_builder import CloudRequestBuilder, RequestMode
-from te_msi.pipeline.request_emission import CloudRequestArtifact, enforce_cloud_boundary_consistency
-from te_msi.pipeline.result_fusion import fuse_with_local_model
+from te_msi.pipeline.request_emission import enforce_cloud_boundary_consistency
 
 
 TE_MSI_THREAT_MODEL = {
@@ -78,35 +76,6 @@ def summarize_action_candidates(candidates: dict[str, list[ActionCandidate]]) ->
     }
 
 
-def build_minimal_cloud_request(
-    cloud_observation: CloudObservation,
-    original_instruction: str,
-    *,
-    allocation_policy: AllocationPolicy | None = None,
-    return_manifest: bool = False,
-) -> str | CloudRequestArtifact:
-    """Deprecated compatibility wrapper for the canonical minimal builder."""
-
-    del original_instruction
-    warnings.warn(
-        "build_minimal_cloud_request() is deprecated; use "
-        "CloudRequestBuilder.build().",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    if allocation_policy is None:
-        if return_manifest:
-            raise ValueError("allocation_policy is required when return_manifest=True")
-        return cloud_observation.request_text
-    artifact = CloudRequestBuilder().build(
-        task=cloud_observation.task,
-        allocated_units=allocation_policy.allocated_units,
-        mode=RequestMode.MINIMAL,
-        strict_validation=True,
-    )
-    return artifact if return_manifest else artifact.request_text
-
-
 class TEMSIPipeline:
     def __init__(
         self,
@@ -120,8 +89,7 @@ class TEMSIPipeline:
         debug_domain: bool = False,
         debug_calibration: bool = False,
         dry_run: bool = False,
-        skip_local_refine: bool = False,
-        action_search_algorithm: str = "bootstrap",
+        max_evaluations: int = 16,
         strict_category_normalization: bool = False,
         max_unknown_category_rate: float = 0.01,
         fast_tie_config_path: str | None = None,
@@ -154,8 +122,6 @@ class TEMSIPipeline:
         local_max_new_tokens: int = 512,
         load_in_4bit: bool = False,
     ) -> None:
-        if action_search_algorithm not in {"bootstrap", "operationalize_pq"}:
-            raise ValueError(f"Unknown action_search_algorithm: {action_search_algorithm}")
         self.checkpoint_dir = checkpoint_dir
         self.backbone_path = backbone_path
         self.cloud_model_path = cloud_model_path
@@ -166,8 +132,7 @@ class TEMSIPipeline:
         self.debug_domain = debug_domain
         self.debug_calibration = debug_calibration
         self.dry_run = dry_run
-        self.skip_local_refine = skip_local_refine
-        self.action_search_algorithm = action_search_algorithm
+        self.max_evaluations = max_evaluations
         self.strict_category_normalization = strict_category_normalization
         self.max_unknown_category_rate = max_unknown_category_rate
         self.fast_tie_config_path = fast_tie_config_path
@@ -208,6 +173,8 @@ class TEMSIPipeline:
         task_type: str,
         instruction: str,
         domain: str = "auto",
+        evaluation: dict | None = None,
+        allow_external_judge: bool = False,
     ) -> TEMSIPipelineResult:
         parsed = parse_prompt_with_existing_pipeline(
             prompt=prompt,
@@ -231,15 +198,11 @@ class TEMSIPipeline:
             copy_units=True,
         )
         category_summary = summarize_category_normalization(units)
-        utility_threshold = float(task.get("utility_threshold", self.utility_threshold) or self.utility_threshold)
-
-        candidate_generator = ActionCandidateGenerator()
-        candidates = candidate_generator.generate(units, task)
-        searcher = (
-            OperationalizePriorityQueueSearcher()
-            if self.action_search_algorithm == "operationalize_pq"
-            else BootstrapConstrainedActionSearcher()
-        )
+        utility_threshold = self.utility_threshold
+        if not 0 <= utility_threshold <= 1:
+            raise ValueError("Utility threshold must be in [0, 1]")
+        candidates = ActionCandidateGenerator().generate(units, task)
+        searcher = OperationalizePriorityQueueSearcher(max_evaluations=self.max_evaluations)
         frozen_fast_tie_config = load_fast_tie_config(self.fast_tie_config_path)
         fast_tie_config = build_runtime_fast_tie_config(
             frozen_fast_tie_config,
@@ -266,18 +229,65 @@ class TEMSIPipeline:
             units,
             boundary_materializer,
         )
-        utility_estimator = (
-            OfflineUtilitySurrogate()
-            if self.dry_run else DependencyCoverageUtilityEstimator()
-        )
-        outcome = searcher.search_outcome(
-            task=task,
-            units=units,
-            candidates=candidates,
-            exposure_estimator=exposure_estimator,
-            utility_estimator=utility_estimator,
-            utility_threshold=utility_threshold,
-        )
+        with ExitStack() as stack:
+            if self.dry_run:
+                utility_estimator = OfflineUtilitySurrogate()
+            else:
+                from te_msi.utility.scoring import OperationalizeOpenUtilityJudge
+
+                row = dict(evaluation or {}, prompt=prompt)
+                judge = None
+                if row.get("dataset") in {"medqa", "casehold"}:
+                    gold = row.get("gold") or {}
+                    options = gold.get("options")
+                    index = gold.get("correct_choice")
+                    if (not isinstance(options, list) or len(options) < 2
+                            or type(index) is not int or not 0 <= index < len(options)):
+                        raise ValueError("Provide gold.options and a zero-based gold.correct_choice")
+                elif row.get("dataset") in {"wildchat", "sharegpt"}:
+                    if not allow_external_judge or not row.get("reference_response", "").strip():
+                        raise ValueError("Open tasks require reference_response and --allow-external-judge")
+                    judge = OperationalizeOpenUtilityJudge(
+                        api_key=os.getenv("OPENAI_API_KEY", ""),
+                        model=os.getenv("OPENAI_UTILITY_JUDGE_MODEL", "gpt-4o"),
+                        base_url=os.getenv("OPENAI_BASE_URL"),
+                    )
+                else:
+                    raise ValueError("Expected medqa, casehold, wildchat or sharegpt")
+                cloud_client = build_cloud_client(
+                    backend=self.cloud_backend,
+                    model_path=self.cloud_model_path,
+                    model=self.cloud_model,
+                    api_key_env=self.cloud_api_key_env,
+                    base_url=self.cloud_base_url,
+                    device=self.device,
+                    torch_dtype=self.torch_dtype,
+                    max_new_tokens=self.cloud_max_new_tokens,
+                    max_tokens=self.cloud_max_tokens,
+                    temperature=self.cloud_temperature,
+                    timeout=self.cloud_timeout,
+                    max_retries=self.cloud_max_retries,
+                    response_cache_path=self.cloud_response_cache,
+                    thinking_mode=self.cloud_thinking_mode,
+                    thinking_parameter=self.cloud_thinking_parameter,
+                    enforce_model_identity=self.cloud_enforce_model_identity,
+                    load_in_4bit=self.load_in_4bit,
+                )
+                stack.callback(cloud_client.unload)
+                local_client = build_local_client(
+                    model_path=self.local_model_path,
+                    device=self.device,
+                    torch_dtype=self.torch_dtype,
+                    max_new_tokens=self.local_max_new_tokens,
+                    load_in_4bit=self.load_in_4bit,
+                )
+                stack.callback(local_client.unload)
+                utility_estimator = EndTaskUtility(cloud_client, local_client, task, units, row, judge)
+            outcome = searcher.search_outcome(
+                task=task, units=units, candidates=candidates,
+                exposure_estimator=exposure_estimator, utility_estimator=utility_estimator,
+                utility_threshold=utility_threshold,
+            )
         policy = outcome.selected_policy
         artifact, cloud_observation = boundary_materializer.materialize(
             task=task,
@@ -318,68 +328,8 @@ class TEMSIPipeline:
             cloud_response = "[DRY_RUN] Cloud inference skipped."
             final_response = "[DRY_RUN] Local refinement skipped."
         else:
-            cloud_client = build_cloud_client(
-                backend=self.cloud_backend,
-                model_path=self.cloud_model_path,
-                model=self.cloud_model,
-                api_key_env=self.cloud_api_key_env,
-                base_url=self.cloud_base_url,
-                device=self.device,
-                torch_dtype=self.torch_dtype,
-                max_new_tokens=self.cloud_max_new_tokens,
-                max_tokens=self.cloud_max_tokens,
-                temperature=self.cloud_temperature,
-                timeout=self.cloud_timeout,
-                max_retries=self.cloud_max_retries,
-                response_cache_path=self.cloud_response_cache,
-                thinking_mode=self.cloud_thinking_mode,
-                thinking_parameter=self.cloud_thinking_parameter,
-                enforce_model_identity=self.cloud_enforce_model_identity,
-                load_in_4bit=self.load_in_4bit,
-            )
-            cloud_diagnostics = None
-            local_diagnostics = None
-            try:
-                # Last fail-closed check immediately before the only outbound
-                # cloud operation in the main pipeline.
-                enforce_cloud_boundary_consistency(
-                    policy, cloud_observation, minimal_cloud_request, artifact.emission_manifest,
-                )
-                cloud_response = cloud_client.generate(minimal_cloud_request)
-                diagnostics_fn = getattr(cloud_client, "diagnostics", None)
-                cloud_diagnostics = diagnostics_fn() if diagnostics_fn else {
-                    "backend": "hf",
-                    "model_path": self.cloud_model_path,
-                    "generate_count": getattr(cloud_client, "generate_count", None),
-                }
-            finally:
-                cloud_client.unload()
-            if self.skip_local_refine:
-                final_response = cloud_response
-            else:
-                local_client = build_local_client(
-                    model_path=self.local_model_path,
-                    device=self.device,
-                    torch_dtype=self.torch_dtype,
-                    max_new_tokens=self.local_max_new_tokens,
-                    load_in_4bit=self.load_in_4bit,
-                )
-                try:
-                    final_response = fuse_with_local_model(
-                        local_model_client=local_client,
-                        original_prompt=prompt,
-                        task=task,
-                        information_units=units,
-                        allocation_policy=policy,
-                        cloud_response=cloud_response,
-                    )
-                    local_diagnostics = {
-                        "backend": "hf",
-                        "model_path": self.local_model_path,
-                        "generate_count": getattr(local_client, "generate_count", None),
-                    }
-                finally:
-                    local_client.unload()
+            cloud_response = policy.utility.details["cloud_response"]
+            final_response = policy.utility.details["final_response"]
 
         return TEMSIPipelineResult(
             task=task,
@@ -428,11 +378,8 @@ class TEMSIPipeline:
                     "semantic_local_files_only": fast_tie_config.semantic_local_files_only,
                     "exposure_aggregation_level": fast_tie_config.exposure_aggregation_level,
                 },
-                "skip_local_refine": self.skip_local_refine,
                 "cloud_backend": self.cloud_backend,
                 "cloud_model": self.cloud_model,
-                "cloud_diagnostics": cloud_diagnostics if not self.dry_run else None,
-                "local_diagnostics": local_diagnostics if not self.dry_run else None,
                 "threat_model": dict(TE_MSI_THREAT_MODEL),
             },
         )

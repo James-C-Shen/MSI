@@ -14,14 +14,11 @@ Outputs JSON with each IU and its predicted dependency score.
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
-from pathlib import Path
 
 import torch
 
-from te_msi.models.dependency_model import DependencyModel  # noqa: E402
 from te_msi.categories import (  # noqa: E402
     normalize_information_units as normalize_canonical_information_units,
     summarize_category_normalization,
@@ -441,76 +438,3 @@ def run_dependency_inference(
         )
         output["information_units"].append(entry)
     return output
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Run TE-MSI dependency inference on a prompt"
-    )
-    parser.add_argument("--prompt", required=True, help="Raw user prompt")
-    parser.add_argument("--task-type", default=None, help="Task type label")
-    parser.add_argument("--task-id", default="inf-001", help="Task identifier")
-    parser.add_argument(
-        "--instruction",
-        default="Answer the question based on the provided information.",
-        help="Task instruction",
-    )
-    parser.add_argument("--checkpoint", default=None, help="Path to trained model checkpoint")
-    parser.add_argument("--checkpoint-dir", default="checkpoints", help="Root directory for domain checkpoints")
-    parser.add_argument("--domain", default="auto", help="Domain override: auto, travel, medical, or legal")
-    parser.add_argument("--allow-fallback", action="store_true", help="Allow explicit fallback routing for generic domains")
-    parser.add_argument("--debug-domain", action="store_true", help="Print domain routing details")
-    parser.add_argument("--debug-calibration", action="store_true", help="Include raw/calibrated dependency debug fields per IU")
-    parser.add_argument(
-        "--strict-category-normalization",
-        action="store_true",
-        help="Fail when an Information Unit category is not in the canonical vocabulary",
-    )
-    parser.add_argument(
-        "--max-unknown-category-rate",
-        type=float,
-        default=0.01,
-        help="Warn when the normalized unknown-category rate exceeds this value",
-    )
-    parser.add_argument("--mixed-policy", choices=["primary-only", "max"], default="primary-only")
-    parser.add_argument(
-        "--backbone-path",
-        default="sentence-transformers/all-MiniLM-L6-v2",
-        help="Local path or HuggingFace name of the encoder backbone",
-    )
-    parser.add_argument(
-        "--parser", default="rule", choices=["rule"], help="Parser type"
-    )
-    parser.add_argument(
-        "--device", default="auto", help="Device (cpu, cuda, auto)"
-    )
-    parser.add_argument(
-        "--no-cuda-fallback",
-        action="store_true",
-        help="If set, raise error when CUDA unavailable; otherwise fall back to CPU",
-    )
-    args = parser.parse_args()
-    output = run_dependency_inference(
-        prompt=args.prompt,
-        task_type=args.task_type,
-        instruction=args.instruction,
-        task_id=args.task_id,
-        checkpoint=args.checkpoint,
-        checkpoint_dir=args.checkpoint_dir,
-        domain=args.domain,
-        allow_fallback=args.allow_fallback,
-        debug_domain=args.debug_domain,
-        debug_calibration=args.debug_calibration,
-        mixed_policy=args.mixed_policy,
-        backbone_path=args.backbone_path,
-        parser_type=args.parser,
-        device=args.device,
-        no_cuda_fallback=args.no_cuda_fallback,
-        strict_category_normalization=args.strict_category_normalization,
-        max_unknown_category_rate=args.max_unknown_category_rate,
-    )
-    print(json.dumps(output, ensure_ascii=False, indent=2))
-
-
-if __name__ == "__main__":
-    main()

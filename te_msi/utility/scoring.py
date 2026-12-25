@@ -1,4 +1,4 @@
-"""Dataset-aligned utility evaluation for the Operationalize baseline."""
+"""Dataset-aligned utility evaluation for TE-MSI."""
 
 from __future__ import annotations
 
@@ -97,7 +97,7 @@ def _open_cache_key(model: str, user_message: str, reference: str, candidate: st
 
 
 class OperationalizeOpenUtilityJudge:
-    """GPT-4o PASS/FAIL judge matching the upstream baseline prompt."""
+    """Continuous reference-based utility judge."""
 
     def __init__(
         self,

@@ -50,7 +50,7 @@ class HFChatModelClient:
         self.model_path = model_path
         self.device = device
         self.torch_dtype = torch_dtype
-        self.device_map = device_map
+        self.device_map = {"": device} if device_map == "auto" else device_map
         self.trust_remote_code = trust_remote_code
         self.max_new_tokens = max_new_tokens
         self.load_in_4bit = bool(load_in_4bit)

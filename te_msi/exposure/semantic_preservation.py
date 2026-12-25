@@ -14,7 +14,10 @@ similarity.  All embeddings are cached and shared across policies.
 from __future__ import annotations
 
 import logging
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    import torch
 
 import numpy as np
 
@@ -308,7 +311,6 @@ class MiniLMSimilarityBackend:
     # ------------------------------------------------------------------
 
     def _load_transformers_backend(self) -> None:
-        import torch
         from transformers import AutoModel, AutoTokenizer
 
         self.tokenizer = AutoTokenizer.from_pretrained(

@@ -53,7 +53,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cloud-max-new-tokens", type=int, default=int(_env("MSI_CLOUD_MAX_NEW_TOKENS", "512")))
     parser.add_argument("--load-in-4bit", action=argparse.BooleanOptionalAction, default=_env("MSI_LOAD_IN_4BIT", "false").lower() in {"1", "true", "yes", "on"})
     parser.add_argument("--utility-threshold", type=float, default=float(_env("MSI_UTILITY_THRESHOLD", "0.8")))
-    parser.add_argument("--action-search", choices=["bootstrap", "operationalize_pq"], default=_env("MSI_ACTION_SEARCH", "operationalize_pq"))
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true", help="Check local pipeline without LLM calls")
+    mode.add_argument("--evaluation", type=Path, help="JSON with dataset and gold or reference_response")
+    parser.add_argument("--allow-external-judge", action="store_true",
+                        help="Send original prompt, reference and refined answers to the evaluator")
+    parser.add_argument("--max-evaluations", type=int, default=16)
     parser.add_argument("--fast-tie-config-path", default=_env("MSI_FAST_TIE_CONFIG_PATH"))
     parser.add_argument("--recoverability-mode", choices=["legacy_v1", "request_aware_v2", "learned_gbt_v1"], default=_env("MSI_RECOVERABILITY_MODE", "request_aware_v2"))
     parser.add_argument("--recoverability-total-component", choices=["legacy_proxy", "observation_absolute", "residual_over_direct", "diagnostic_only"], default=_env("MSI_RECOVERABILITY_TOTAL_COMPONENT", "residual_over_direct"))
@@ -68,7 +73,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--semantic-local-files-only", action=argparse.BooleanOptionalAction, default=_env("MSI_SEMANTIC_LOCAL_FILES_ONLY", "true").lower() in {"1", "true", "yes", "on"})
     parser.add_argument("--exposure-aggregation-level", choices=["mention", "entity"], default=_env("MSI_EXPOSURE_AGGREGATION_LEVEL", "entity"))
     parser.add_argument("--strict-request-aware-recoverability", action="store_true")
-    parser.add_argument("--skip-local-refine", action="store_true", help="Return the cloud answer without trusted local refinement")
     parser.add_argument("--strict-category-normalization", action="store_true")
     parser.add_argument("--max-unknown-category-rate", type=float, default=float(_env("MSI_MAX_UNKNOWN_CATEGORY_RATE", "0.01")))
     parser.add_argument("--output", "--out", dest="output")
@@ -91,8 +95,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         device=args.device,
         torch_dtype=args.torch_dtype,
         utility_threshold=args.utility_threshold,
-        skip_local_refine=args.skip_local_refine,
-        action_search_algorithm=args.action_search,
+        dry_run=args.dry_run,
+        max_evaluations=args.max_evaluations,
         strict_category_normalization=args.strict_category_normalization,
         max_unknown_category_rate=args.max_unknown_category_rate,
         fast_tie_config_path=args.fast_tie_config_path,
@@ -130,6 +134,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         task_type=args.task_type,
         instruction=args.instruction,
         domain=args.domain,
+        evaluation=json.loads(args.evaluation.read_text(encoding="utf-8")) if args.evaluation else None,
+        allow_external_judge=args.allow_external_judge,
     ).to_dict()
     rendered = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     if args.output:

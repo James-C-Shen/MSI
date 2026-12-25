@@ -1,161 +1,46 @@
-# TE-MSI 端到端推理
+# TE-MSI
 
-本仓库只保留 TE-MSI（True-Exposure-aware Minimum Sufficient Information）
-端到端推理所需的核心代码、冻结配置和命令行入口，不包含实验脚本、训练脚本、
-测试接口、样例数据或历史文档。
-
-## 推理链路
-
-```text
-用户 Prompt
-  -> 本地领域路由与 Information Unit（IU）解析
-  -> 本地任务依赖度与隐私风险估计
-  -> IU 类型判定与动作候选生成
-  -> Fast-TIE 约束搜索
-  -> 云请求构造与边界一致性校验
-  -> OpenAI-compatible API 或本地 Hugging Face 模型
-  -> 可信本地模型融合
-  -> JSON 结果
-```
-
-原始 Prompt 仅用于本地解析与最终融合。发往云端的唯一内容是经过
-`CloudRequestBuilder` 构造并通过一致性校验的最小请求。
-
-## 两分支动作空间
-
-每个 IU 只允许进入一条三状态分支：
-
-| IU 类型 | 合法状态链 |
-| --- | --- |
-| 数值型 | `local -> obfuscate -> Disclose` |
-| 其他类型 | `local -> abstract -> Disclose` |
-
-搜索从 `local` 开始，邻居生成和穷举搜索都只能在该 IU 的合法分支内移动。
-终止动作统一使用 `disclose` 序列化；代码中不再保留旧的终止状态名。
-
-命名在所有层级保持一致：
-
-- 枚举：`InformationAction.DISCLOSE`
-- 状态值与 JSON：`disclose`
-- 全量披露基准：`AllDisclosePolicy` / `all_disclose`
-- 搜索锚点、审计字段、效用对比字段和请求边界原因码均使用 `disclose`
-
-旧状态字符串不再作为合法输入，历史结果需要先迁移为 `disclose` 再读取。
-
-数值型判定按以下优先级执行：
-
-1. IU 或 `metadata` 中的 `is_numeric=true`；
-2. `value_type`、`data_type`、`information_type` 或 `scalar_type` 明确标记为
-   number、integer、float、decimal、quantity、measurement、amount、currency、
-   percentage 等；
-3. 原始值本身是 Python 数值；
-4. 语义类别属于年龄、日期、时长、出发时间、预算、酒店星级、化验结果、
-   生命体征、收入、债务或资产。
-
-电话号码、账号和证件号属于标识符，不会仅因包含数字而进入数值分支。
+《Only What Matters》中的离线搜索与云边协同推理主流程。系统在本地解析信息单元、估计任务依赖度和隐私风险，按 TIE 从低到高尝试候选策略。数值信息可分桶，其他信息可抽象。每次请求通过边界校验后交给目标模型，再由本地模型结合原文修正。首个达到效用阈值的策略结束搜索。
 
 ## 安装
 
-Python 版本要求为 3.10 或更高。
+使用 Python 3.10+。在项目根目录执行以下命令。
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -e ".[models,api]"
+python -m pip install -e '.[models,api]'
+cp -n .env.example .env
 ```
 
-Windows PowerShell 激活命令：
+将可信的领域权重放在 `checkpoints/<domain>/best_model.pt`，在 `.env` 中填写 MiniLM 和本地修正模型路径。权重和数据需自行准备。已配置好依赖的服务器可直接激活 `msi` 环境。
 
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
+## 快速检查
 
-模型权重和依赖度 checkpoint 需要预先放在服务器本地。正式推理不会自动下载
-模型；离线部署时请确保所有路径均指向本地目录。
-
-## 配置
-
-复制环境变量模板并填写密钥、模型和 checkpoint 路径：
+下面的 Bash 示例只加载本地依赖度模型和嵌入模型，不请求大语言模型。示例使用合成数据。
 
 ```bash
-cp .env.example .env
+export MSI_DEPENDENCY_BACKBONE_PATH="$HOME/models/all-MiniLM-L6-v2"
+export MSI_EMBEDDING_MODEL_PATH="$MSI_DEPENDENCY_BACKBONE_PATH"
+args=(--prompt 'A patient has fever. Which symptom is present? A. Fever B. Cough'
+      --task-type medical_recommendation --instruction 'Choose A or B.'
+      --domain medical --device cpu --max-evaluations 2)
+python -m te_msi "${args[@]}" --dry-run
 ```
 
-关键配置：
+## 端到端推理
 
-```dotenv
-MSI_CLOUD_BACKEND=openai
-OPENAI_API_KEY=...
-MSI_CLOUD_MODEL=gpt-4.1-nano
-MSI_CLOUD_BASE_URL=https://api.openai.com/v1
-MSI_LOCAL_MODEL_PATH=/models/local-refiner
-MSI_DEPENDENCY_BACKBONE_PATH=/models/all-MiniLM-L6-v2
-MSI_DEVICE=cuda
-MSI_ACTION_SEARCH=operationalize_pq
-```
-
-如使用兼容 OpenAI 协议的其他服务，只需调整 API key 环境变量、base URL 和
-模型名。完全本地推理可设置 `MSI_CLOUD_BACKEND=hf`，并提供
-`MSI_CLOUD_MODEL_PATH`。
-
-## 运行
-
-安装后推荐使用正式 CLI：
+继续在同一终端运行。下面用本地 Qwen 分别模拟目标模型和修正模型。选择题的正确选项从 0 开始编号。
 
 ```bash
-te-msi-infer \
-  --prompt "患者 65 岁，血压 165/95，请给出诊疗建议。" \
-  --task-type medical_recommendation \
-  --instruction "给出诊疗建议" \
-  --domain medical \
-  --checkpoint-dir /models/checkpoints \
+mkdir -p outputs
+echo '{"dataset":"medqa","gold":{"options":["Fever","Cough"],"correct_choice":0}}' > outputs/eval.json
+export MSI_LOCAL_MODEL_PATH="$HOME/models/Qwen2.5-0.5B-Instruct"
+python -m te_msi "${args[@]}" --evaluation outputs/eval.json \
+  --cloud-backend hf --cloud-model-path "$MSI_LOCAL_MODEL_PATH" \
+  --torch-dtype fp32 --cloud-max-new-tokens 12 --local-max-new-tokens 12 \
   --output outputs/result.json
 ```
 
-也可以直接运行模块入口：
+使用真实云端时，在 `.env` 设置 `OPENAI_API_KEY`、`MSI_CLOUD_MODEL` 和网关地址 `MSI_CLOUD_BASE_URL`，把上面的 `--cloud-backend hf --cloud-model-path "$MSI_LOCAL_MODEL_PATH"` 换成 `--cloud-backend openai`。每个候选都可能发起请求。示例的生成长度仅用于快速检查。
 
-```bash
-python -m te_msi \
-  --prompt-file request.txt \
-  --task-type travel_planning \
-  --instruction "根据用户约束生成旅行方案" \
-  --domain travel
-```
-
-可用 `--skip-local-refine` 跳过可信本地融合，但仍会执行解析、动作搜索、Fast-TIE
-估计、云边界校验和云端推理。
-
-## 输出
-
-结果 JSON 的主要字段包括：
-
-- `information_units`：解析后的 IU、依赖度和隐私风险；
-- `allocation_policy`：每个 IU 的动作、变换文本和云端可见性；
-- `minimal_cloud_request`：实际发送到云端的请求；
-- `request_emission_manifest`：源 IU 到云请求的逐项映射；
-- `request_emission_consistency`：云边界一致性结果；
-- `msi_status` 与 `msi_representation`：MSI 状态和正式表示；
-- `cloud_response`：云模型响应；
-- `final_response`：可信本地融合后的最终响应；
-- `metadata`：模型、配置哈希、Fast-TIE 和运行诊断信息。
-
-若搜索不可行或效用无法正式评估，结果会显式标记为 `infeasible` 或
-`unevaluated`，不会把占位效用或 dry-run 结果报告成正式 MSI。
-
-## 核心目录
-
-```text
-te_msi/
-  allocation/   动作分支、候选生成和约束搜索
-  parser/       IU 与任务解析
-  dependency/   任务依赖度推理和校准
-  privacy/      隐私风险估计
-  exposure/     Fast-TIE 暴露估计
-  pipeline/     云请求、模型客户端和端到端编排
-  utility/      任务效用估计
-  config/       环境变量与打包后的冻结配置
-```
-
-核心入口为 `te_msi.cli:main`，程序化入口为
-`te_msi.pipeline.te_msi_pipeline.TEMSIPipeline`。
+- MedQA 和 CaseHOLD 使用本地选项评分。WildChat 和 ShareGPT 需要在评估 JSON 中填写 `dataset` 和完整提示词对应的 `reference_response`，并显式启用 `--allow-external-judge`。该选项会将原文、参考答案和修正答案发给评测服务，请仅用于允许外发的数据。
+- `--utility-threshold` 默认 0.8，`--max-evaluations` 默认 16。查看 `final_response` 和 `msi_status`。演练结果为 `unevaluated`，预算内未达标为 `infeasible`，回退答案不能作为 MSI。输出含原文，请在本地保管。
