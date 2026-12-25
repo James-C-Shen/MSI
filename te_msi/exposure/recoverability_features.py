@@ -8,9 +8,9 @@ import re
 import string
 from typing import Any
 
-from te_msi.audit.recoverability_candidate_universe import lookup_candidate_universe
-from te_msi.audit.recoverability_gbt_split import infer_dataset
-from te_msi.audit.utils import stable_hash
+import hashlib
+import json
+
 from te_msi.categories import normalize_semantic_category
 from te_msi.exposure.direct_visibility import (
     _contains_complete_value,
@@ -72,6 +72,61 @@ FORBIDDEN_MODEL_FEATURE_TOKENS = (
     "sample_id", "entity_id", "policy_name", "raw_content", "transformed_content",
     "request_text", "prompt", "target_injected", "candidate_position",
 )
+
+
+EXPECTED_DATASETS = ("medqa", "casehold", "sharegpt", "wildchat")
+
+
+def infer_dataset(row: dict[str, Any]) -> str:
+    """Resolve one of the four benchmark datasets without inspecting raw text."""
+    declared = str(row.get("dataset") or row.get("dataset_name") or "").strip().lower()
+    aliases = {
+        "medqa": "medqa",
+        "casehold": "casehold",
+        "case_hold": "casehold",
+        "sharegpt": "sharegpt",
+        "share_gpt": "sharegpt",
+        "wildchat": "wildchat",
+        "wild_chat": "wildchat",
+    }
+    if declared in aliases:
+        return aliases[declared]
+    sample_id = str(row.get("sample_id") or "").strip().lower()
+    for dataset in EXPECTED_DATASETS:
+        if sample_id.startswith(f"{dataset}_"):
+            return dataset
+    raise ValueError(f"Unable to infer benchmark dataset for sample_id={row.get('sample_id')!r}")
+
+
+def lookup_candidate_universe(
+    artifact: dict[str, Any] | None,
+    *,
+    dataset: str,
+    category: str,
+    attacker_profile_id: str,
+) -> dict[str, Any]:
+    if not artifact:
+        return {
+            "configured_candidate_count": None,
+            "effective_candidate_count": None,
+            "available_decoy_count": None,
+            "support_bucket": "unavailable",
+        }
+    key = f"{str(dataset).lower()}|{category}|{attacker_profile_id}"
+    value = (artifact.get("entries") or {}).get(key)
+    if value is None:
+        return {
+            "configured_candidate_count": artifact.get("configured_candidate_count"),
+            "effective_candidate_count": None,
+            "available_decoy_count": None,
+            "support_bucket": "unavailable",
+        }
+    return dict(value)
+
+
+def stable_hash(value: Any) -> str:
+    payload = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _text(value: Any) -> str:
@@ -318,37 +373,6 @@ def extract_recoverability_features_from_runtime(
     return _channels(context)
 
 
-def extract_recoverability_features_from_audit_row(
-    source_row: dict[str, Any],
-    audit_row: dict[str, Any],
-    *,
-    unit_id: str,
-    candidate_universe: dict[str, Any] | None,
-    attacker_profile_id: str,
-) -> dict[str, Any]:
-    allocated_units = (source_row.get("allocation_policy") or {}).get("allocated_units") or []
-    allocated = next((unit for unit in allocated_units if _unit_id(unit) == str(unit_id)), None)
-    source_units = source_row.get("information_units") or source_row.get("parser_information_units") or []
-    source = next((unit for unit in source_units if _unit_id(unit) == str(unit_id)), None)
-    if allocated is None:
-        raise ValueError(f"Allocated unit {unit_id!r} is missing from source policy row")
-    source = source or allocated
-    audit_unit = next((
-        unit for unit in ((audit_row.get("audit_tie") or {}).get("unit_exposures") or [])
-        if str(unit.get("unit_id")) == str(unit_id)
-    ), {})
-    direct_metadata = (audit_unit.get("metadata") or {}).get("direct_visibility")
-    return extract_recoverability_features_from_runtime(
-        task=source_row.get("task") or {}, source_unit=source, allocated_unit=allocated,
-        minimal_cloud_request=source_row.get("minimal_cloud_request"),
-        emission_manifest=source_row.get("request_emission_manifest") or [],
-        all_source_units=source_units, all_allocated_units=allocated_units,
-        candidate_universe=candidate_universe, attacker_profile_id=attacker_profile_id,
-        dataset=source_row.get("dataset") or infer_dataset(source_row),
-        direct_visibility=audit_unit.get("direct_visibility"), direct_visibility_metadata=direct_metadata,
-    )
-
-
 def feature_schema_artifact() -> dict[str, Any]:
     artifact = {
         "version": FEATURE_SCHEMA_VERSION,
@@ -376,10 +400,3 @@ def feature_schema_artifact() -> dict[str, Any]:
     }
     artifact["schema_hash"] = stable_hash(artifact)
     return artifact
-
-
-def validate_feature_columns(feature_names: list[str] | tuple[str, ...]) -> list[str]:
-    return [
-        name for name in feature_names
-        if any(token in str(name).lower() for token in FORBIDDEN_MODEL_FEATURE_TOKENS)
-    ]

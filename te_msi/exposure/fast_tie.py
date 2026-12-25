@@ -38,7 +38,7 @@ from te_msi.exposure.semantic_preservation import (
 )
 from te_msi.exposure.utils import clamp, safe_float
 from te_msi.parser.entity_grouping import assign_entity_groups
-from te_msi.audit.attacker_knowledge import get_attacker_knowledge_profile
+from te_msi.exposure.attacker_knowledge import get_attacker_knowledge_profile
 
 
 VALID_ACTIONS = {"local", "abstract", "obfuscate", "disclose"}

@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path
 from typing import Any
 
 import joblib
 
-from te_msi.exposure.recoverability_features import feature_schema_artifact
 from te_msi.exposure.recoverability_gbt import (
     GBTRecoverabilityArtifactMetadata,
     GBTRecoverabilityEstimator,
@@ -22,28 +20,6 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def save_gbt_estimator(estimator: GBTRecoverabilityEstimator, path: str) -> str:
-    artifact_path = Path(path)
-    artifact_path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump({
-        "models": estimator.models,
-        "calibrators": estimator.calibrators,
-        "metadata": estimator.metadata.to_dict(),
-        "channel_features": estimator.channel_features,
-    }, artifact_path, compress=3)
-    artifact_hash = _sha256(artifact_path)
-    estimator.metadata.artifact_hash = artifact_hash
-    sidecar = artifact_path.parent
-    (sidecar / "artifact.sha256").write_text(f"{artifact_hash}  {artifact_path.name}\n", encoding="utf-8")
-    (sidecar / "metadata.json").write_text(
-        json.dumps(estimator.metadata.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
-    )
-    (sidecar / "feature_schema.json").write_text(
-        json.dumps(feature_schema_artifact(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
-    )
-    return artifact_hash
 
 
 def load_gbt_estimator(path: str, **compatibility: Any) -> GBTRecoverabilityEstimator:

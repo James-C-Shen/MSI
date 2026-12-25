@@ -53,9 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cloud-max-new-tokens", type=int, default=int(_env("MSI_CLOUD_MAX_NEW_TOKENS", "512")))
     parser.add_argument("--load-in-4bit", action=argparse.BooleanOptionalAction, default=_env("MSI_LOAD_IN_4BIT", "false").lower() in {"1", "true", "yes", "on"})
     parser.add_argument("--utility-threshold", type=float, default=float(_env("MSI_UTILITY_THRESHOLD", "0.8")))
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--dry-run", action="store_true", help="Check local pipeline without LLM calls")
-    mode.add_argument("--evaluation", type=Path, help="JSON with dataset and gold or reference_response")
+    parser.add_argument("--evaluation", required=True, type=Path, help="JSON with dataset and gold or reference_response")
     parser.add_argument("--allow-external-judge", action="store_true",
                         help="Send original prompt, reference and refined answers to the evaluator")
     parser.add_argument("--max-evaluations", type=int, default=16)
@@ -95,7 +93,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         device=args.device,
         torch_dtype=args.torch_dtype,
         utility_threshold=args.utility_threshold,
-        dry_run=args.dry_run,
         max_evaluations=args.max_evaluations,
         strict_category_normalization=args.strict_category_normalization,
         max_unknown_category_rate=args.max_unknown_category_rate,
@@ -134,7 +131,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         task_type=args.task_type,
         instruction=args.instruction,
         domain=args.domain,
-        evaluation=json.loads(args.evaluation.read_text(encoding="utf-8")) if args.evaluation else None,
+        evaluation=json.loads(args.evaluation.read_text(encoding="utf-8")),
         allow_external_judge=args.allow_external_judge,
     ).to_dict()
     rendered = json.dumps(result, ensure_ascii=False, indent=2) + "\n"

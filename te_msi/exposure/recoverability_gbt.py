@@ -7,12 +7,8 @@ import math
 from typing import Any, Iterable
 
 import numpy as np
-from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import HistGradientBoostingRegressor
-from sklearn.impute import SimpleImputer
 from sklearn.isotonic import IsotonicRegression
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder
 
 from te_msi.exposure.recoverability_features import (
     FEATURE_SCHEMA_VERSION,
@@ -32,11 +28,6 @@ def _sigmoid(value: float) -> float:
         return 1.0 / (1.0 + math.exp(-value))
     exponential = math.exp(value)
     return exponential / (1.0 + exponential)
-
-
-def probability_to_logit(value: float, epsilon: float = 1e-4) -> float:
-    probability = min(1.0 - epsilon, max(epsilon, float(value)))
-    return math.log(probability / (1.0 - probability))
 
 
 @dataclass
@@ -98,43 +89,6 @@ class GBTRecoverabilityEstimate:
         return asdict(self)
 
 
-def _one_hot_encoder() -> OneHotEncoder:
-    try:
-        return OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-    except TypeError:  # pragma: no cover - compatibility with old sklearn
-        return OneHotEncoder(handle_unknown="ignore", sparse=False)
-
-
-def _feature_kinds(schema: dict[str, Any], feature_names: tuple[str, ...]) -> tuple[list[int], list[int], list[int]]:
-    categorical_names = set(schema["categorical_features"])
-    boolean_names = set(schema["boolean_features"])
-    categorical = [index for index, name in enumerate(feature_names) if name in categorical_names]
-    boolean = [index for index, name in enumerate(feature_names) if name in boolean_names]
-    numeric = [index for index, name in enumerate(feature_names) if index not in categorical and index not in boolean]
-    return categorical, numeric, boolean
-
-
-def _pipeline(feature_names: tuple[str, ...], hyperparameters: dict[str, Any]) -> Pipeline:
-    schema = feature_schema_artifact()
-    categorical, numeric, boolean = _feature_kinds(schema, feature_names)
-    preprocessing = ColumnTransformer(
-        transformers=[
-            ("categorical", Pipeline([
-                ("imputer", SimpleImputer(strategy="most_frequent")),
-                ("one_hot", _one_hot_encoder()),
-            ]), categorical),
-            ("numeric", SimpleImputer(strategy="median"), numeric),
-            ("boolean", SimpleImputer(strategy="most_frequent"), boolean),
-        ],
-        remainder="drop",
-        sparse_threshold=0.0,
-    )
-    return Pipeline([
-        ("preprocess", preprocessing),
-        ("model", HistGradientBoostingRegressor(random_state=1729, **hyperparameters)),
-    ])
-
-
 def _matrix(rows: Iterable[dict[str, Any]], feature_names: tuple[str, ...]) -> np.ndarray:
     schema = feature_schema_artifact()
     categorical_names = set(schema["categorical_features"])
@@ -184,44 +138,6 @@ class GBTRecoverabilityEstimator:
         }
         self.gbt_predict_calls = 0
 
-    @classmethod
-    def fit(
-        cls,
-        rows: list[dict[str, Any]],
-        *,
-        metadata: GBTRecoverabilityArtifactMetadata,
-        hyperparameters: dict[str, dict[str, Any]] | None = None,
-    ) -> "GBTRecoverabilityEstimator":
-        if not rows:
-            raise ValueError("Cannot train Recoverability GBT with no rows")
-        defaults = {
-            "learning_rate": 0.05, "max_iter": 30, "max_leaf_nodes": 15,
-            "max_depth": 4, "min_samples_leaf": 5, "l2_regularization": 0.1,
-        }
-        models: dict[str, Pipeline] = {}
-        counts: dict[str, int] = {}
-        for channel in CHANNELS:
-            label_name = f"label_p_{'obs' if channel == 'observation' else channel}"
-            eligible = [
-                row for row in rows
-                if row.get(label_name) is not None
-                and not (channel == "target" and row.get("deterministic_target"))
-                and not (channel == "observation" and row.get("deterministic_observation"))
-            ]
-            if not eligible:
-                raise ValueError(f"No non-deterministic training rows for {channel}")
-            parameters = {**defaults, **(hyperparameters or {}).get(channel, {})}
-            model = _pipeline(cls.channel_features[channel], parameters)
-            x_values = _matrix((row[f"{channel}_features"] for row in eligible), cls.channel_features[channel])
-            y_values = np.asarray([probability_to_logit(row[label_name]) for row in eligible])
-            weights = np.asarray([float(row.get("sample_weight", 1.0)) for row in eligible])
-            model.fit(x_values, y_values, model__sample_weight=weights)
-            models[channel] = model
-            counts[channel] = len(eligible)
-            metadata.channel_hyperparameters[channel] = parameters
-        metadata.training_counts = counts
-        return cls(models, metadata)
-
     def _predict_channel_uncalibrated(
         self,
         channel: str,
@@ -242,38 +158,6 @@ class GBTRecoverabilityEstimator:
         if calibrator is None:
             return value
         return min(1.0, max(0.0, float(calibrator.predict([value])[0])))
-
-    def fit_calibrators(
-        self,
-        validation_rows: list[dict[str, Any]],
-        *,
-        min_samples: int = 100,
-    ) -> None:
-        """Fit post-hoc probability calibrators on the held-out validation split."""
-
-        counts: dict[str, int] = {}
-        for channel in CHANNELS:
-            label_name = f"label_p_{'obs' if channel == 'observation' else channel}"
-            eligible = [
-                row for row in validation_rows
-                if row.get(label_name) is not None
-                and not (channel == "target" and row.get("deterministic_target"))
-                and not (channel == "observation" and row.get("deterministic_observation"))
-            ]
-            counts[channel] = len(eligible)
-            if len(eligible) < min_samples:
-                self.calibrators[channel] = None
-                continue
-            predictions = [
-                self._predict_channel_uncalibrated(channel, row[f"{channel}_features"])
-                for row in eligible
-            ]
-            labels = [float(row[label_name]) for row in eligible]
-            weights = [float(row.get("sample_weight", 1.0)) for row in eligible]
-            calibrator = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip")
-            calibrator.fit(predictions, labels, sample_weight=weights)
-            self.calibrators[channel] = calibrator
-        self.metadata.student_calibration_counts = counts
 
     def predict(
         self,
@@ -314,11 +198,6 @@ class GBTRecoverabilityEstimator:
             candidate_count_policy=self.metadata.candidate_count_policy,
         )
 
-    def predict_batch(self, rows: Iterable[dict[str, Any]]) -> list[GBTRecoverabilityEstimate]:
-        # This API deliberately preserves hard-rule semantics per row. A future
-        # optimization may group only the non-deterministic channel matrices.
-        return [self.predict(**row) for row in rows]
-
     def assert_compatible(
         self,
         *,
@@ -347,10 +226,6 @@ class GBTRecoverabilityEstimator:
             mismatches.append("feature_schema_hash does not match runtime schema")
         if mismatches:
             raise ValueError("Incompatible Recoverability GBT artifact: " + "; ".join(mismatches))
-
-    def save(self, path: str) -> str:
-        from te_msi.exposure.recoverability_gbt_artifact import save_gbt_estimator
-        return save_gbt_estimator(self, path)
 
     @classmethod
     def load(cls, path: str, **compatibility: Any) -> "GBTRecoverabilityEstimator":

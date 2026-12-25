@@ -15,7 +15,7 @@ from te_msi.allocation.schemas import (
 )
 from te_msi.allocation.msi_representation import materialize_msi_representation
 from te_msi.allocation.searcher import OperationalizePriorityQueueSearcher
-from te_msi.allocation.utility_estimator import EndTaskUtility, OfflineUtilitySurrogate
+from te_msi.allocation.utility_estimator import EndTaskUtility
 from te_msi.exposure.fast_tie import FastTIEEstimator
 from te_msi.exposure.versioning import build_runtime_fast_tie_config, frozen_fast_tie_metadata, load_fast_tie_config
 from te_msi.pipeline.runtime import build_cloud_client, build_local_client
@@ -88,7 +88,6 @@ class TEMSIPipeline:
         utility_threshold: float = 0.8,
         debug_domain: bool = False,
         debug_calibration: bool = False,
-        dry_run: bool = False,
         max_evaluations: int = 16,
         strict_category_normalization: bool = False,
         max_unknown_category_rate: float = 0.01,
@@ -131,7 +130,6 @@ class TEMSIPipeline:
         self.utility_threshold = utility_threshold
         self.debug_domain = debug_domain
         self.debug_calibration = debug_calibration
-        self.dry_run = dry_run
         self.max_evaluations = max_evaluations
         self.strict_category_normalization = strict_category_normalization
         self.max_unknown_category_rate = max_unknown_category_rate
@@ -230,59 +228,56 @@ class TEMSIPipeline:
             boundary_materializer,
         )
         with ExitStack() as stack:
-            if self.dry_run:
-                utility_estimator = OfflineUtilitySurrogate()
-            else:
-                from te_msi.utility.scoring import OperationalizeOpenUtilityJudge
+            from te_msi.utility.scoring import OperationalizeOpenUtilityJudge
 
-                row = dict(evaluation or {}, prompt=prompt)
-                judge = None
-                if row.get("dataset") in {"medqa", "casehold"}:
-                    gold = row.get("gold") or {}
-                    options = gold.get("options")
-                    index = gold.get("correct_choice")
-                    if (not isinstance(options, list) or len(options) < 2
-                            or type(index) is not int or not 0 <= index < len(options)):
-                        raise ValueError("Provide gold.options and a zero-based gold.correct_choice")
-                elif row.get("dataset") in {"wildchat", "sharegpt"}:
-                    if not allow_external_judge or not row.get("reference_response", "").strip():
-                        raise ValueError("Open tasks require reference_response and --allow-external-judge")
-                    judge = OperationalizeOpenUtilityJudge(
-                        api_key=os.getenv("OPENAI_API_KEY", ""),
-                        model=os.getenv("OPENAI_UTILITY_JUDGE_MODEL", "gpt-4o"),
-                        base_url=os.getenv("OPENAI_BASE_URL"),
-                    )
-                else:
-                    raise ValueError("Expected medqa, casehold, wildchat or sharegpt")
-                cloud_client = build_cloud_client(
-                    backend=self.cloud_backend,
-                    model_path=self.cloud_model_path,
-                    model=self.cloud_model,
-                    api_key_env=self.cloud_api_key_env,
-                    base_url=self.cloud_base_url,
-                    device=self.device,
-                    torch_dtype=self.torch_dtype,
-                    max_new_tokens=self.cloud_max_new_tokens,
-                    max_tokens=self.cloud_max_tokens,
-                    temperature=self.cloud_temperature,
-                    timeout=self.cloud_timeout,
-                    max_retries=self.cloud_max_retries,
-                    response_cache_path=self.cloud_response_cache,
-                    thinking_mode=self.cloud_thinking_mode,
-                    thinking_parameter=self.cloud_thinking_parameter,
-                    enforce_model_identity=self.cloud_enforce_model_identity,
-                    load_in_4bit=self.load_in_4bit,
+            row = dict(evaluation or {}, prompt=prompt)
+            judge = None
+            if row.get("dataset") in {"medqa", "casehold"}:
+                gold = row.get("gold") or {}
+                options = gold.get("options")
+                index = gold.get("correct_choice")
+                if (not isinstance(options, list) or len(options) < 2
+                        or type(index) is not int or not 0 <= index < len(options)):
+                    raise ValueError("Provide gold.options and a zero-based gold.correct_choice")
+            elif row.get("dataset") in {"wildchat", "sharegpt"}:
+                if not allow_external_judge or not row.get("reference_response", "").strip():
+                    raise ValueError("Open tasks require reference_response and --allow-external-judge")
+                judge = OperationalizeOpenUtilityJudge(
+                    api_key=os.getenv("OPENAI_API_KEY", ""),
+                    model=os.getenv("OPENAI_UTILITY_JUDGE_MODEL", "gpt-4o"),
+                    base_url=os.getenv("OPENAI_BASE_URL"),
                 )
-                stack.callback(cloud_client.unload)
-                local_client = build_local_client(
-                    model_path=self.local_model_path,
-                    device=self.device,
-                    torch_dtype=self.torch_dtype,
-                    max_new_tokens=self.local_max_new_tokens,
-                    load_in_4bit=self.load_in_4bit,
-                )
-                stack.callback(local_client.unload)
-                utility_estimator = EndTaskUtility(cloud_client, local_client, task, units, row, judge)
+            else:
+                raise ValueError("Expected medqa, casehold, wildchat or sharegpt")
+            cloud_client = build_cloud_client(
+                backend=self.cloud_backend,
+                model_path=self.cloud_model_path,
+                model=self.cloud_model,
+                api_key_env=self.cloud_api_key_env,
+                base_url=self.cloud_base_url,
+                device=self.device,
+                torch_dtype=self.torch_dtype,
+                max_new_tokens=self.cloud_max_new_tokens,
+                max_tokens=self.cloud_max_tokens,
+                temperature=self.cloud_temperature,
+                timeout=self.cloud_timeout,
+                max_retries=self.cloud_max_retries,
+                response_cache_path=self.cloud_response_cache,
+                thinking_mode=self.cloud_thinking_mode,
+                thinking_parameter=self.cloud_thinking_parameter,
+                enforce_model_identity=self.cloud_enforce_model_identity,
+                load_in_4bit=self.load_in_4bit,
+            )
+            stack.callback(cloud_client.unload)
+            local_client = build_local_client(
+                model_path=self.local_model_path,
+                device=self.device,
+                torch_dtype=self.torch_dtype,
+                max_new_tokens=self.local_max_new_tokens,
+                load_in_4bit=self.load_in_4bit,
+            )
+            stack.callback(local_client.unload)
+            utility_estimator = EndTaskUtility(cloud_client, local_client, task, units, row, judge)
             outcome = searcher.search_outcome(
                 task=task, units=units, candidates=candidates,
                 exposure_estimator=exposure_estimator, utility_estimator=utility_estimator,
@@ -321,15 +316,8 @@ class TEMSIPipeline:
                 else "unevaluated_policy"
             )
 
-        if self.dry_run:
-            # Dry-run is a pre-flight static check: it exercises parsing,
-            # allocation, transforms, cloud observation, and request building
-            # without loading cloud/local LLM weights or evaluating utility.
-            cloud_response = "[DRY_RUN] Cloud inference skipped."
-            final_response = "[DRY_RUN] Local refinement skipped."
-        else:
-            cloud_response = policy.utility.details["cloud_response"]
-            final_response = policy.utility.details["final_response"]
+        cloud_response = policy.utility.details["cloud_response"]
+        final_response = policy.utility.details["final_response"]
 
         return TEMSIPipelineResult(
             task=task,
@@ -352,7 +340,6 @@ class TEMSIPipeline:
                 "category_normalization_summary": category_summary,
                 "cloud_model_path": self.cloud_model_path,
                 "local_model_path": self.local_model_path,
-                "dry_run": self.dry_run,
                 "utility_estimator": (policy.utility.details if policy.utility else {}).get("estimator"),
                 "utility_is_surrogate": bool((policy.utility.details if policy.utility else {}).get("is_surrogate")),
                 "is_msi_representation": outcome.feasible,
